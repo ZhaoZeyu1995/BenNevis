@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""
+Fetch mini-librispeech's corpus and language models, without Kaldi.
+
+Replaces `local/download_and_untar.sh` and `local/download_lm.sh`, the
+last two things stage 0 took from the Kaldi checkout.
+
+**It downloads 21MB of language model where Kaldi downloaded 815MB, and
+that is the point of rewriting it rather than a liberty taken while
+doing so.** Kaldi fetches three n-gram models -- `3-gram.arpa.gz` at
+759,636,181 bytes, `3-gram.pruned.1e-7` at 34,094,057 and
+`3-gram.pruned.3e-7` at 13,654,242 -- and symlinks them to `lm_tglarge`,
+`lm_tgmed` and `lm_tgsmall`. This recipe reads **`tgsmall` alone**:
+`run/format_lm.sh --suffix tgsmall` is the only consumer, and
+`run/format_lm.sh` already dropped the `tgmed` graph Kaldi's
+`format_lms.sh` built because nothing read it. So 793MB of the 815MB was
+fetched, cached and never opened. At the 68 KB/s openslr has been
+measured at from a CI runner that is over three hours, and it is 793MB of
+a 10GB Actions cache budget the corpus caches already compete for.
+`--all-lms` restores Kaldi's behaviour for anyone who wants the larger
+models; the default is what the recipe uses.
+
+**It shells out to `wget` rather than using `urllib`, deliberately.**
+Three reasons, and the first is the one that matters: the nightly points
+`WGETRC` at `.github/wgetrc` to coarsen the progress meter to
+`dot:giga`, which is what lets a whole recipe's output fit inside the
+~2MB live log buffer while keeping the transfer *rate* -- and the rate is
+what showed openslr serving at 68 KB/s. A Python downloader would have
+to reimplement both halves of that. Second, `run.sh` passes URLs with no
+scheme (`www.openslr.org/resources/31`), which `wget` resolves and
+`urllib` rejects. Third, `wget` is already required by the recipe's
+environment, so this adds no dependency.
+
+The untarring drops Kaldi's `-v`. A verbose extraction of
+`train-clean-5` is some 1,500 lines of the log budget the paragraph above
+exists to protect, and the file list is recoverable from the archive.
+
+Usage
+-----
+    local/download.py --corpus ./corpus \\
+        --data-url www.openslr.org/resources/31 \\
+        --lm-url www.openslr.org/resources/11 \\
+        --lm-dir data/local/lm
+
+Authors:
+ * Zeyu Zhao (The University of Edinburgh) 2024
+"""
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+from typing import Dict, List, Optional
+
+#: The corpus parts this recipe uses, with the archive size Kaldi expects.
+#: Kaldi checks each archive against *either* size rather than its own, so
+#: a mismatch here is reported rather than fatal -- see `_size_ok`.
+PARTS: Dict[str, int] = {
+    "dev-clean-2": 126046265,
+    "train-clean-5": 332954390,
+}
+
+#: Every language-model file, with the exact size Kaldi expects.
+LM_FILES: Dict[str, int] = {
+    "3-gram.arpa.gz": 759636181,
+    "3-gram.pruned.1e-7.arpa.gz": 34094057,
+    "3-gram.pruned.3e-7.arpa.gz": 13654242,
+    "librispeech-lexicon.txt": 5627653,
+    "librispeech-vocab.txt": 1737588,
+}
+
+#: What the recipe actually opens. See the module docstring.
+NEEDED_LM_FILES = (
+    "3-gram.pruned.3e-7.arpa.gz",
+    "librispeech-lexicon.txt",
+    "librispeech-vocab.txt",
+)
+
+#: The names `format_lm.sh` and `prepare_dict.py` look for, and the file
+#: each is a symlink to. Kaldi makes all five; one per file fetched is
+#: made here, so a name that was not downloaded is absent rather than
+#: dangling.
+LM_LINKS: Dict[str, str] = {
+    "lm_tglarge.arpa.gz": "3-gram.arpa.gz",
+    "lm_tgmed.arpa.gz": "3-gram.pruned.1e-7.arpa.gz",
+    "lm_tgsmall.arpa.gz": "3-gram.pruned.3e-7.arpa.gz",
+    "librispeech-lexicon.txt": "librispeech-lexicon.txt",
+    "librispeech-vocab.txt": "librispeech-vocab.txt",
+}
+
+
+def _wget(url: str, output: Path) -> bool:
+    """
+    Fetch one URL to one path with `wget`.
+
+    Arguments
+    ---------
+    url: str
+        The URL, which may have no scheme.
+    output: Path
+        Where to write it.
+
+    Returns
+    -------
+    bool
+        Whether `wget` exited zero.
+    """
+    completed = subprocess.run(
+        ["wget", "--no-check-certificate", "-O", str(output), url],
+        check=False,
+    )
+    return completed.returncode == 0
+
+
+def _size_ok(path: Path, expected: int, known: List[int]) -> bool:
+    """
+    Whether a file on disc is the size it should be.
+
+    Arguments
+    ---------
+    path: Path
+        The file.
+    expected: int
+        The size for this particular name.
+    known: List[int]
+        Every size this kind of file is known to have. Kaldi accepts any
+        of them, and that tolerance is kept: rejecting a good archive
+        because a recorded constant is stale would delete it and
+        re-download it, which on a 332MB file over openslr is the most
+        expensive possible way to be wrong. A size that is known but not
+        the expected one is reported.
+
+    Returns
+    -------
+    bool
+        Whether to accept the file as complete.
+    """
+    actual = path.stat().st_size
+    if actual == expected:
+        return True
+    if actual in known:
+        print(
+            f"warning: {path} is {actual} bytes, which is a known size but "
+            f"not the {expected} expected for it; accepting it",
+            file=sys.stderr,
+        )
+        return True
+    return False
+
+
+def fetch_part(corpus: Path, url: str, part: str) -> bool:
+    """
+    Download and unpack one corpus part, unless it is already there.
+
+    Arguments
+    ---------
+    corpus: Path
+        The directory holding the archives and `LibriSpeech/`.
+    url: str
+        The base URL.
+    part: str
+        One of `PARTS`.
+
+    Returns
+    -------
+    bool
+        Whether the part is now unpacked.
+
+    Notes
+    -----
+    The `.complete` sentinel inside the unpacked part is Kaldi's and is
+    kept, because the corpus cache restores the unpacked tree and this is
+    what stops a cached run paying for the download again.
+    """
+    if part not in PARTS:
+        print(
+            f"expected a corpus part to be one of {' '.join(PARTS)}, "
+            f"but got '{part}'",
+            file=sys.stderr,
+        )
+        return False
+
+    if (corpus / "LibriSpeech" / part / ".complete").is_file():
+        print(f"part {part} was already successfully extracted, nothing to do")
+        return True
+
+    archive = corpus / f"{part}.tar.gz"
+    known = sorted(set(PARTS.values()))
+    if archive.is_file() and not _size_ok(archive, PARTS[part], known):
+        print(
+            f"removing {archive}: its size {archive.stat().st_size} is not "
+            f"that of any known archive",
+            file=sys.stderr,
+        )
+        archive.unlink()
+
+    if not archive.is_file():
+        print(f"downloading {part}.tar.gz; this may take some time")
+        if not _wget(f"{url}/{part}.tar.gz", archive):
+            print(f"error downloading {part}.tar.gz", file=sys.stderr)
+            return False
+
+    # No `-v`: see the module docstring on the log budget.
+    completed = subprocess.run(
+        ["tar", "-xzf", str(archive.name)], cwd=corpus, check=False
+    )
+    if completed.returncode != 0:
+        print(f"error un-tarring {archive}", file=sys.stderr)
+        return False
+
+    (corpus / "LibriSpeech" / part / ".complete").touch()
+    print(f"successfully downloaded and un-tarred {archive}")
+    return True
+
+
+def fetch_lms(corpus: Path, url: str, lm_dir: Path, names) -> bool:
+    """
+    Download the language-model files and make the recipe's symlinks.
+
+    Arguments
+    ---------
+    corpus: Path
+        Where the files are stored, so the corpus cache covers them.
+    url: str
+        The base URL.
+    lm_dir: Path
+        Where the symlinks go, usually `data/local/lm`.
+    names: Iterable[str]
+        Which of `LM_FILES` to fetch.
+
+    Returns
+    -------
+    bool
+        Whether every requested file is present at its expected size.
+    """
+    corpus.mkdir(parents=True, exist_ok=True)
+    lm_dir.mkdir(parents=True, exist_ok=True)
+    wanted = list(names)
+
+    for name in wanted:
+        expected = LM_FILES[name]
+        target = corpus / name
+        if target.is_file() and _size_ok(target, expected, [expected]):
+            print(f"'{name}' already exists and appears to be complete")
+            continue
+        print(f"downloading '{name}' into '{corpus}'")
+        if not _wget(f"{url}/{name}", target):
+            print(f"error downloading {name}", file=sys.stderr)
+            return False
+        if not target.is_file() or target.stat().st_size != expected:
+            print(f"{name}: file size mismatch", file=sys.stderr)
+            return False
+
+    resolved = corpus.resolve()
+    for link, name in LM_LINKS.items():
+        if name not in wanted:
+            continue
+        path = lm_dir / link
+        if path.is_symlink() or path.exists():
+            path.unlink()
+        path.symlink_to(resolved / name)
+    return True
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Download mini-librispeech's corpus and language models."
+    )
+    parser.add_argument("--corpus", type=Path, required=True)
+    parser.add_argument("--data-url", required=True)
+    parser.add_argument("--lm-url", required=True)
+    parser.add_argument("--lm-dir", type=Path, required=True)
+    parser.add_argument(
+        "--parts",
+        nargs="+",
+        default=list(PARTS),
+        help="which corpus parts to fetch",
+    )
+    parser.add_argument(
+        "--all-lms",
+        action="store_true",
+        help="fetch every n-gram model, as Kaldi did. The default fetches "
+        "only those the recipe reads, which is 21MB rather than 815MB.",
+    )
+    args = parser.parse_args(argv)
+
+    args.corpus.mkdir(parents=True, exist_ok=True)
+    for part in args.parts:
+        if not fetch_part(args.corpus, args.data_url, part):
+            return 1
+
+    names = list(LM_FILES) if args.all_lms else list(NEEDED_LM_FILES)
+    if not fetch_lms(args.corpus, args.lm_url, args.lm_dir, names):
+        return 1
+
+    total = sum(LM_FILES[name] for name in names)
+    print(f"{parser.prog}: language models ready ({total / 2**20:.0f}MiB)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

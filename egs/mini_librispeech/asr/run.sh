@@ -73,23 +73,29 @@ fi
 
 if [ ${stage} -le 0 ] && [ ${stop_stage} -ge 0 ]; then
     echo "$0: stage 0: download the corpus and the language model"
-    mkdir -p ${corpus}
-    for part in dev-clean-2 train-clean-5; do
-        local/download_and_untar.sh ${corpus} ${data_url} ${part} || exit 1;
-    done
-    local/download_lm.sh ${lm_url} ${corpus} data/local/lm || exit 1;
+    # local/download.py, not Kaldi's two scripts. It fetches the three
+    # language-model files this recipe reads rather than all five: the
+    # 759MB 3-gram and the 34MB pruned-1e-7 are symlinked to lm_tglarge
+    # and lm_tgmed, which nothing opens -- see that script's header, and
+    # pass --all-lms to restore Kaldi's behaviour.
+    local/download.py --corpus ${corpus} --data-url ${data_url} \
+        --lm-url ${lm_url} --lm-dir data/local/lm \
+        --parts dev-clean-2 train-clean-5 || exit 1;
 fi
 
 if [ ${stage} -le 1 ] && [ ${stop_stage} -ge 1 ]; then
     echo "$0: stage 1: data, dict and lang"
+    # local/data_prep.py and local/prepare_dict.py, not Kaldi's. Both
+    # were symlinks into egs/librispeech/s5/local/, and with them stage 1
+    # needed no Kaldi checkout at all. The dictionary script is stages 3
+    # and 4 of Kaldi's: the grapheme-to-phoneme stages need Sequitur and
+    # Subversion, only matter for words outside the supplied lexicon, and
+    # the recipe already skipped them with --stage 3.
     for part in dev-clean-2 train-clean-5; do
-        local/data_prep.sh ${corpus}/LibriSpeech/${part} \
+        local/data_prep.py ${corpus}/LibriSpeech/${part} \
             data/$(echo ${part} | sed s/-/_/g) || exit 1;
     done
-    # --stage 3 skips the grapheme-to-phoneme stages, which need Sequitur and
-    # only matter for words outside the supplied lexicon.
-    local/prepare_dict.sh --stage 3 --nj ${nj} --cmd run.pl \
-        data/local/lm data/local/lm data/local/dict_nosp || exit 1;
+    local/prepare_dict.py data/local/lm data/local/dict_nosp || exit 1;
     # prepare_lang.sh in Python. The settings are prepare_lang.sh's own
     # defaults and are passed explicitly rather than left implicit,
     # because stage 3 and stage 10 both have to state them and
@@ -224,13 +230,13 @@ fi
 # where that gets tested: five hours of audio, a 200k-word lexicon and a real
 # 3-gram, so there are errors for the two to disagree about.
 #
-# The settings are this recipe's, not yesno's, and both differ:
-# prepare_lang.sh is called with its defaults here, so optional silence is
-# 0.5 and phones are position-dependent. Getting either wrong builds a
-# lexicon FST that is wrong rather than one that fails.
+# The settings are this recipe's, not yesno's, and both differ: stage 1
+# builds the lexicon with --sil-prob 0.5 and position-dependent phones,
+# so these must say the same. Getting either wrong builds a lexicon FST
+# that is wrong rather than one that fails.
 #
-# lm_tgsmall.arpa.gz is download_lm.sh's symlink to 3-gram.pruned.3e-7,
-# which is the model format_lms.sh builds data/lang_test_tgsmall from.
+# lm_tgsmall.arpa.gz is local/download.py's symlink to 3-gram.pruned.3e-7,
+# which is the model run/format_lm.sh builds data/lang_test_tgsmall from.
 if [ ${stage} -le 10 ] && [ ${stop_stage} -ge 10 ]; then
     echo "$0: stage 10: decode again with k2, for comparison"
     for topo in ${topos}; do
