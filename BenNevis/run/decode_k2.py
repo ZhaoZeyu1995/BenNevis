@@ -210,15 +210,18 @@ def main(argv=None) -> int:
     # both files and fails if they drift apart.
     parser.add_argument(
         "--lexicon-structure",
-        choices=("tree", "flower"),
-        default="tree",
+        choices=("flower", "tree"),
+        default="flower",
         help="how to build the lexicon FST the graph is composed from. "
-        "`tree` shares common prefixes, which is the shape "
-        "determinisation would produce and which takes the "
-        "word-boundary state's out-degree from 206,510 to 195 on "
-        "mini-librispeech; `flower` is Kaldi's shape and is here so that "
-        "one run can decode the same checkpoint both ways and the "
-        "difference is a measurement rather than an expectation",
+        "`flower` is Kaldi's shape and the default. `tree` shares common "
+        "prefixes, which takes the word-boundary state's out-degree from "
+        "206,510 to 195 -- but it cannot resolve which word a path "
+        "spells until its last arc, so composing it with an n-gram "
+        "carries the grammar's state through every shared prefix and the "
+        "build time grows with the grammar's state count. Measured: flat "
+        "for the flower, 9.8s at 64 grammar states for the tree, against "
+        "mini-librispeech's 249,532. Kept so the measurement is "
+        "repeatable, not because it is usable there",
     )
     parser.add_argument("--beam", type=float, default=32.0)
     parser.add_argument("--max_active", type=int, default=5000)
