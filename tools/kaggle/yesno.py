@@ -70,6 +70,20 @@ PINNED_TORCH = "2.15.0"
 REPOSITORY = "https://github.com/ZhaoZeyu1995/BenNevis"
 RECIPE = "egs/yesno/asr"
 
+#: Which ref to clone. **Overridable, and the first run is why.** It
+#: cloned `master` while the one change this kernel needed -- `env.sh`
+#: tolerating a missing venv -- was still on a branch, so the run died on
+#: the old code with everything else about it working: both T4s found, the
+#: k2 CUDA wheel discovered and installed, the dependencies installed, the
+#: clone done. A kernel that can only ever test `master` cannot be used to
+#: test the change it is being written alongside.
+#:
+#: Note Kaggle has no way to set a kernel's environment from
+#: `kernel-metadata.json`, so on Kaggle this is substituted into the copy
+#: that is pushed, the way the username is. The variable is for a local or
+#: Colab run.
+BRANCH = os.environ.get("BENNEVIS_BRANCH", "master")
+
 #: Cloned outside /kaggle/working, which is what Kaggle packages as the
 #: kernel's output: `smoke.py` cloned into it and `kaggle kernels output`
 #: then downloaded a git checkout instead of the log.
@@ -217,9 +231,15 @@ def main() -> int:
 
     os.makedirs(os.path.dirname(CHECKOUT), exist_ok=True)
     if not os.path.isdir(CHECKOUT):
-        if run(["git", "clone", "--depth", "1", REPOSITORY, CHECKOUT]):
-            report("FAIL", "could not clone the repository")
+        if run(
+            ["git", "clone", "--depth", "1", "--branch", BRANCH, REPOSITORY, CHECKOUT]
+        ):
+            report("FAIL", f"could not clone {REPOSITORY} at {BRANCH}")
             return 1
+    # Said out loud: the first run failed on code that was not the code
+    # being tested, and the log named the branch nowhere.
+    run(["git", "log", "-1", "--format=%h %s"], cwd=CHECKOUT)
+    report("branch", BRANCH)
 
     recipe = os.path.join(CHECKOUT, RECIPE)
     environment = dict(os.environ)
