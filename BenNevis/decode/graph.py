@@ -145,6 +145,46 @@ def compose_lg(
     composition. `intersect_dense_pruned` does not require a deterministic
     graph, so nothing downstream needs it.
 
+    **That figure was doubted and is confirmed.** The 56 minutes were
+    measured with `k2.determinize` called *between* the composition and
+    the cleanup -- so on a graph that still had input epsilons, which k2's
+    own documentation says it "expects to be epsilon-free" and otherwise
+    treats epsilon "as a normal symbol". That looked like it might be the
+    whole explanation, since Kaldi's `determinizestar` folds epsilon
+    removal *into* the subset construction. It is not. Re-measured in
+    Kaldi's actual order -- epsilon-free, **disambiguation symbols
+    retained**, `kLogWeightPushing`, strip afterwards -- against the real
+    3-gram and the real 206,510-entry lexicon:
+
+    ==========  ==============  ==============  =======  ========
+      words      our cleaned LG   determinised    ratio      time
+    ==========  ==============  ==============  =======  ========
+         2,000          22,533          29,186    1.30x      0.2s
+         8,000          99,944         215,236    2.15x      4.0s
+        32,000         411,927       1,225,123    2.97x     70.8s
+    ==========  ==============  ==============  =======  ========
+
+    It still **grows** the graph, by a ratio that itself grows with the
+    vocabulary, in time that is roughly quadratic. Stripping the symbols
+    *before* determinising is worse again -- 22,533 arcs become 444,789,
+    a 19.7x blow-up -- which is exactly what those symbols exist to
+    prevent, so that order is not an option either.
+
+    So `k2.determinize` is not `fstdeterminizestar`, and no ordering makes
+    it one: Kaldi's folds epsilon removal into the subset construction
+    *and* is followed by `fstminimizeencoded`, which compacts the result.
+    k2 has neither. Getting Kaldi's 4,481,905-arc `LG` would mean writing
+    both ourselves over a 43-million-arc graph.
+    **And the ceiling is modest.** Of the 2.90x gap against
+    `decode-faster` -- 20m38s against 7m07s at `--nj 8` -- only **1.76x**
+    is arcs evaluated a frame, 32,294 against 18,300. The other **1.64x**
+    is per-arc cost, torch operations against C++ loops, which no graph
+    change touches. Determinisation would remove the need for the label
+    factoring in `viterbi.py`, taking the 18,912 non-emitting residuals
+    out and leaving ~13,382 arcs, *below* Kaldi's -- so the floor is near
+    1.2x rather than parity. That is the arithmetic to weigh before anyone
+    takes this on again.
+
     What this gives up is real and is not a tolerance: Kaldi's
     `--use-log=true` merges paths that share an input string by **adding
     their probabilities**, so its arc weights can be lower than any single
