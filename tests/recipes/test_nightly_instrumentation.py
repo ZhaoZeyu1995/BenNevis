@@ -52,8 +52,11 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "nightly.yml"
 
 def _steps():
     workflow = yaml.safe_load(WORKFLOW.read_text())
-    (job,) = workflow["jobs"].values()
-    return job["steps"]
+    # Every job's steps, flattened. This was `(job,) = ...values()`, which
+    # required the workflow to have exactly one job and so failed outright
+    # when the nightly was split into `train` and `decode`. These tests
+    # find their step by name, so which job holds it is not their subject.
+    return [step for job in workflow["jobs"].values() for step in job["steps"]]
 
 
 def _step(name):
@@ -63,12 +66,34 @@ def _step(name):
     raise AssertionError(f"no step named {name!r}")
 
 
+#: The sampler is a file rather than an inline function because **two
+#: jobs** need it: the nightly is split into `train` and `decode`, and
+#: both have a memory history worth keeping -- training was SIGKILLed in
+#: epochs 4, 4 and 7 before `trim_malloc`, and stage 10 was SIGKILLed
+#: with 1,000 of 1,089 utterances decoded.
+SAMPLER = REPO_ROOT / ".github" / "sample-memory.sh"
+
+
 def _sampler_source():
-    """The `sample_memory` definition exactly as the workflow ships it."""
-    run = _step("Run the recipe")["run"]
-    match = re.search(r"^ *sample_memory\(\) \{.*?^ *\}$", run, re.M | re.S)
-    assert match, "the recipe step defines no sample_memory function"
-    return match.group(0)
+    """The sampler exactly as the workflow ships it."""
+    assert SAMPLER.is_file(), f"no sampler at {SAMPLER}"
+    return SAMPLER.read_text()
+
+
+def _sampler_callers():
+    """
+    Every step that starts the sampler.
+
+    Returns
+    -------
+    list of dict
+        The steps whose `run` invokes the script.
+    """
+    return [
+        step
+        for step in _steps()
+        if ".github/sample-memory.sh" in str(step.get("run", ""))
+    ]
 
 
 class TestItRecordsTheHost:
@@ -92,24 +117,69 @@ class TestItRecordsTheHost:
 class TestItSamplesMemory:
     """A SIGKILL is only readable with free memory sampled beside it."""
 
-    def test_the_sampler_writes_under_artefacts(self):
-        assert "artefacts/memory.log" in _step("Run the recipe")["run"]
-
-    def test_the_sampler_is_stopped_when_the_step_ends(self):
-        run = _step("Run the recipe")["run"]
-        assert "trap " in run and "kill" in run, (
-            "an unkilled background loop keeps the step alive after the "
-            "recipe has finished"
+    def test_both_jobs_sample(self):
+        """
+        Training and decoding have each been SIGKILLed, so each needs its
+        own memory history. One job sampling and the other not is how a
+        kill comes to have no numbers beside it.
+        """
+        jobs = {
+            name
+            for name, job in yaml.safe_load(WORKFLOW.read_text())["jobs"].items()
+            for step in job["steps"]
+            if ".github/sample-memory.sh" in str(step.get("run", ""))
+        }
+        assert jobs == set(yaml.safe_load(WORKFLOW.read_text())["jobs"]), (
+            f"only {sorted(jobs)} sample memory; a job without the sampler "
+            f"reports a SIGKILL with nothing to read beside it"
         )
+
+    def test_the_sampler_is_executable(self):
+        """
+        It is invoked as `.github/sample-memory.sh`, so the mode git
+        records decides whether the step runs at all. Read from the index
+        rather than the working tree, because Windows reports no execute
+        bit for any file.
+        """
+        completed = subprocess.run(
+            ["git", "ls-files", "-s", "--", ".github/sample-memory.sh"],
+            cwd=REPO_ROOT,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if completed.returncode != 0 or not completed.stdout.strip():
+            pytest.skip("git has no index entry for the sampler")
+        assert completed.stdout.split()[0] == "100755", (
+            "the sampler is not committed executable, so every job that "
+            "starts it fails with Permission denied"
+        )
+
+    @pytest.mark.parametrize(
+        "log", ("artefacts/memory.log", "artefacts/memory-prepare.log")
+    )
+    def test_the_sampler_writes_under_artefacts(self, log):
+        assert any(
+            log in str(s["run"]) for s in _sampler_callers()
+        ), f"no step writes the sampler's output to {log}"
+
+    def test_every_caller_stops_the_sampler(self):
+        for step in _sampler_callers():
+            run = str(step["run"])
+            assert "trap " in run and "kill" in run, (
+                f"{step.get('name')!r} leaves the sampler running, which "
+                f"keeps the step alive after the recipe has finished"
+            )
 
     def test_it_samples_the_host_rather_than_the_container(self):
-        sampler = _sampler_source()
-        assert "/proc/meminfo" in sampler
-        docker = _step("Run the recipe")["run"]
-        assert "sample_memory" not in docker.split("docker run")[-1], (
-            "the sampler must not be inside the container, whose view of "
-            "free memory is not what the OOM killer acts on"
-        )
+        assert "/proc/meminfo" in _sampler_source()
+        for step in _sampler_callers():
+            run = str(step["run"])
+            assert "sample-memory.sh" not in run.split("docker run")[-1], (
+                f"{step.get('name')!r} starts the sampler inside the "
+                f"container, whose view of free memory is not what the OOM "
+                f"killer acts on"
+            )
 
     @pytest.mark.skipif(
         sys.platform != "linux",
@@ -120,10 +190,9 @@ class TestItSamplesMemory:
         # The same flags the step sets, because they are what makes a
         # `head -3` in here fatal: SIGPIPE on `ps`, 141 out of the
         # pipeline, and `errexit` ending the loop after one sample.
-        script = "set -euo pipefail\n" f"{_sampler_source()}\n" "sample_memory\n"
         try:
             subprocess.run(
-                ["bash", "-c", script],
+                ["bash", str(SAMPLER)],
                 capture_output=True,
                 text=True,
                 timeout=6,

@@ -51,22 +51,36 @@ env:
   RECIPE: ${{ github.event.inputs.recipe || 'egs/yesno/asr' }}
 
 jobs:
-  recipe:
-    name: recipe end to end
+  train:
+    name: train
     runs-on: ubuntu-latest
-    # Eight topologies at eighty epochs each, plus feature extraction, graph
-    # compilation, decoding and alignment. Below the six-hour ceiling a
-    # hosted runner enforces, but far enough above the expected hour that a
-    # slow day is not mistaken for a hang.
+    # **The nightly is two jobs, and this is the long one.** It was one job
+    # with a 350-minute ceiling covering data preparation, training,
+    # decoding and alignment, and that ceiling was reached or nearly
+    # reached four times: run 45202289714 was cancelled with only stage 10
+    # outstanding, 45511013199 with 900 of 1,089 utterances decoded,
+    # 45715720923 with 600, and 46166589174 finished with 25 minutes to
+    # spare. Two of those lost the decoder comparison the run existed to
+    # make, after paying for the training that produced it.
     #
-    # 350 and not 300, because 300 was set against an estimate of ten
-    # minutes an epoch for mini-librispeech and the measured figure is
-    # twenty. Run 45202289714 was cancelled here with twelve epochs done
-    # and only stage 10 outstanding, having also lost 26 minutes to a
-    # congested openslr -- 34 minutes for a download that usually takes 8.
-    # The corpus cache makes that particular loss a one-off; the epoch time
-    # does not change.
-    timeout-minutes: 350
+    # The cause is structural rather than slow code: a mini-librispeech
+    # epoch costs 20 to 36 minutes with no predictor -- the vendor theory
+    # in CLAUDE.md was tested and refuted -- so eight epochs is 160 to 288
+    # minutes and whether the decode fits afterwards depends on which
+    # machine GitHub hands out. A longer ceiling cannot fix it; a hosted
+    # runner stops at six hours.
+    #
+    # So training ends here and `decode` picks up from the checkpoint. The
+    # two jobs share a corpus cache and `decode` rebuilds stages 0 to 4
+    # for itself, which costs about five minutes and is far cheaper than
+    # shipping the features and the 43-million-arc graph between jobs.
+    # **What makes that safe is `--dither=0`**: the filterbank and the
+    # CMVN statistics are then deterministic, so the features `decode`
+    # computes are the ones training saw. With Kaldi's default dither of
+    # 1.0 this split would silently normalise the decode against different
+    # statistics, which is a second reason that setting is a precondition
+    # rather than a tuning choice.
+    timeout-minutes: 330
     permissions:
       contents: read
       packages: read
@@ -207,34 +221,13 @@ jobs:
           STOP_STAGE: ${{ github.event.inputs.stop_stage }}
         run: |
           set -euo pipefail
-          # Sampled on the host rather than in the container, because the
-          # OOM killer decides on the host's free memory and that is the
-          # number that explains a SIGKILL. The three largest resident
-          # processes go beside it, so a growing `python3` can be told
-          # from a runner that was short of memory to begin with.
-          sample_memory() {
-            while :; do
-              stamp=$(date -u +%H:%M:%S)
-              avail=$(awk '/^MemAvailable:/ {print int($2 / 1024)}' /proc/meminfo)
-              # `NR <= 3` rather than `head -3`: under the `pipefail` set
-              # above, `head` closing the pipe early makes `ps` exit on
-              # SIGPIPE, the pipeline return 141, and `errexit` kill this
-              # loop after a single sample -- leaving a one-line log and a
-              # green step, which is the failure this sampler exists to
-              # avoid.
-              top=$(ps -eo rss=,comm= --sort=-rss |
-                awk 'NR <= 3 {printf "%s=%dMiB ", $2, $1 / 1024}')
-              echo "${stamp} avail=${avail}MiB ${top}"
-              # Overridable so that a test can drive the loop fast enough
-              # to prove it loops; 30s over a five-hour recipe is 600
-              # samples, which is small beside the recipe log.
-              sleep "${SAMPLE_INTERVAL:-30}"
-            done
-          }
-          sample_memory > artefacts/memory.log 2>&1 &
+          .github/sample-memory.sh > artefacts/memory.log 2>&1 &
           sampler=$!
           trap 'kill "${sampler}" 2>/dev/null || true' EXIT
-          opts=()
+          # Training ends this job, so stage 5 is the last stage unless a
+          # dispatch asked for something narrower. STOP_STAGE still wins,
+          # which is what makes `--stop_stage 4` dispatches work.
+          opts=(--stop_stage "${STOP_STAGE:-5}")
           if [ -n "${TOPOS}" ]; then
             opts+=(--topos "${TOPOS}")
           fi
@@ -247,9 +240,17 @@ jobs:
           # not for the scheduled run.
           if [ -n "${STAGE}" ]; then
             opts+=(--stage "${STAGE}")
-          fi
-          if [ -n "${STOP_STAGE}" ]; then
-            opts+=(--stop_stage "${STOP_STAGE}")
+            # A dispatch asking to start at stage 6 or later wants the
+            # decoding half and has nothing for this job to do. Without
+            # this the job would hand run.sh `--stage 6 --stop_stage 5`,
+            # which it refuses -- correctly, since an inverted range that
+            # exited 0 having done nothing would be indistinguishable
+            # from success. So the refusal is right and the job must not
+            # ask the question.
+            if [ "${STAGE}" -gt 5 ]; then
+              echo "stage ${STAGE} is past training; nothing to do here"
+              exit 0
+            fi
           fi
           docker run --rm \
             -v "$PWD:/workspace" \
@@ -303,6 +304,278 @@ jobs:
       # compared its 47.21% with nothing, because the only WER tests
       # there were resolved their recipe from BENNEVIS_YESNO_DIR. Naming
       # the recipe that ran makes its ledger mandatory.
+
+      # The only thing `decode` needs from here. `best.pt` is a symlink
+      # where the platform allows one, so it is resolved into a plain file
+      # rather than uploaded as a link that would arrive dangling --
+      # `cp -L`, and the staging directory keeps the other epochs'
+      # checkpoints out of the artefact, which for eight topologies would
+      # otherwise be most of a gigabyte.
+      - name: Stage the checkpoints
+        if: always()
+        run: |
+          set -euo pipefail
+          mkdir -p artefacts/checkpoints
+          found=0
+          for best in "${RECIPE}"/exp/*/checkpoints/best.pt; do
+            [ -e "${best}" ] || continue
+            name=$(basename "$(dirname "$(dirname "${best}")")")
+            mkdir -p "artefacts/checkpoints/${name}"
+            cp -L "${best}" "artefacts/checkpoints/${name}/best.pt"
+            found=$((found + 1))
+          done
+          # Said out loud, because "training produced nothing" and "the
+          # glob did not match" used to look identical -- the same reason
+          # the score collector reports its own count.
+          echo "staged ${found} checkpoint(s)"
+
+      - name: Upload the checkpoints
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: checkpoints
+          path: artefacts/checkpoints
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Upload the training logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: training-logs
+          path: |
+            artefacts/recipe.log
+            artefacts/host.log
+            artefacts/memory.log
+          if-no-files-found: warn
+          retention-days: 30
+
+  decode:
+    name: decode and compare
+    needs: train
+    # **`always()`, and that is the point of the split rather than a
+    # detail.** The three comparison gates below need only stages 0 to 4,
+    # and CLAUDE.md records that each is `always()` "because the graphs
+    # are built in stage 4 and a run that died in training still has
+    # graphs worth comparing". While they lived in the training job that
+    # was only half true: a job cancelled at its ceiling never reached
+    # them. Here they run in a job that takes well under an hour and runs
+    # whatever training did, so a lost training run costs the WER and
+    # keeps the graph, lexicon and feature comparisons.
+    #
+    # The checkpoint download is therefore allowed to fail, and stages 6
+    # to 10 are skipped when it does rather than failing the job.
+    if: always()
+    runs-on: ubuntu-latest
+    # Stages 0 to 4 are about five minutes, stages 6 to 9 about eight, and
+    # stage 10 twenty-one at --nj 8 against the real TLG. Three times that
+    # is still comfortable, and a ceiling hit here is a cheap retry
+    # instead of a lost training run.
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+
+      # The capture needs to know the corpus name it writes under and which
+      # data directories to read, and those differ per recipe. Kept here
+      # rather than guessed inside capture.py, so adding a recipe is an
+      # explicit edit in one place.
+      - name: Work out the capture arguments
+        run: |
+          # One line per value: $GITHUB_ENV takes KEY=value and nothing
+          # else, so a backslash continuation inside the quotes writes a
+          # second line and the whole step fails with "Unable to process
+          # file command 'env'". Long lines are the lesser evil.
+          case "${RECIPE}" in
+            egs/yesno/asr)
+              args='--corpus yesno --model rnnp --test-set test_yesno --datasets train_yesno test_yesno' ;;
+            egs/mini_librispeech/asr)
+              args='--corpus mini_librispeech --model rnnp --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_tgsmall_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp' ;;
+            *)
+              echo "no capture arguments for ${RECIPE}" >&2; exit 1 ;;
+          esac
+          echo "CAPTURE_ARGS=${args}" >> "$GITHUB_ENV"
+          echo "capture arguments: ${args}"
+
+      - name: Work out the image name
+        run: |
+          owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
+          echo "IMAGE=ghcr.io/${owner}/bennevis-kaldi:latest" >> "$GITHUB_ENV"
+
+      # The package is private unless it has been made public, so this is
+      # needed even though the repository is public.
+      - name: Log in to the registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # Created here, as the runner, before any container writes into the
+      # workspace. The capture step runs as root in Docker and used to create
+      # this directory itself, after which the host-side tar below could not
+      # write into it -- and its `|| true` swallowed the permission error, so
+      # the scores artefact uploaded empty while the job reported success.
+      - name: Make the artefact directory
+        run: mkdir -p artefacts/reference
+
+      # Two runs of the same commit trained at 20m09s and 34m30s an epoch,
+      # and the slower pair was then SIGKILLed in epoch 4. Everything that
+      # could be compared from outside the runner was identical: the same
+      # 894 steps an epoch, the same losses to five decimal places, the
+      # same image but for `charset_normalizer` and `packaging`, the same
+      # apt versions, `OMP_NUM_THREADS=1` throughout. What is left is the
+      # host, and `ubuntu-latest` says nothing about how much memory or
+      # how many cores it came with. So record it, because a third run
+      # that fails the same way with no numbers beside it is a wasted
+      # three hours.
+      - name: Record what the runner is
+        run: |
+          {
+            echo "runner: ${RUNNER_NAME:-unknown}"
+            echo "nproc: $(nproc)"
+            echo "cpu: $(awk -F: '/model name/ {print $2; exit}' /proc/cpuinfo)"
+            grep -E '^(MemTotal|MemAvailable|SwapTotal):' /proc/meminfo
+          } | tee artefacts/host.log
+
+      - name: Pull the Kaldi image
+        run: |
+          docker pull "$IMAGE"
+          # The digest, not the tag, is what goes in the capture manifest: a
+          # reference whose provenance is unknown is not a reference.
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
+          echo "IMAGE_DIGEST=${digest}" >> "$GITHUB_ENV"
+          echo "pulled ${digest}"
+
+      # Both recipes fetch their corpus from openslr, and both skip the
+      # fetch when the data is already in the tree, so a cache turns a
+      # download into a restore. The keys carry a hand-written version
+      # because a cache hit is never re-saved: a corpus that changes
+      # upstream needs a new key, not a new run.
+      - name: Restore the yesno corpus
+        if: env.RECIPE == 'egs/yesno/asr'
+        uses: actions/cache@v4
+        with:
+          path: egs/yesno/asr/waves_yesno
+          key: waves-yesno-v1
+
+      # mini-librispeech fetches 1.2GiB: 120MiB of dev-clean-2, 318MiB of
+      # train-clean-5, and 777MiB of language models of which 724MiB is the
+      # unpruned 3-gram that `download_lm.sh` insists on and this recipe
+      # never decodes with. That is eight minutes on a good day, and all of
+      # it again on a retry -- which is what cost run 45202289714 its whole
+      # two and a half hours when the runner was lost at 56% of the 3-gram.
+      # An earlier comment here put the corpus at 500MB and called it too
+      # big for the cache budget; it is 1.2GiB against a 10GB budget, so
+      # that was wrong on both halves.
+      #
+      # The archives are excluded deliberately. `download_and_untar.sh`
+      # returns on `LibriSpeech/<part>/.complete` before it so much as
+      # looks for the tarball, so the extracted audio suffices by itself
+      # and caching the archives beside it would store the same FLAC twice.
+      # The language models are cached as the gzipped files they arrive as,
+      # because `download_lm.sh` compares each one against an expected byte
+      # count and re-downloads anything that does not match.
+      - name: Restore the mini-librispeech corpus and language models
+        id: mini-librispeech-corpus
+        if: env.RECIPE == 'egs/mini_librispeech/asr'
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            egs/mini_librispeech/asr/corpus
+            !egs/mini_librispeech/asr/corpus/*.tar.gz
+          key: mini-librispeech-corpus-v1
+
+      # Two things keep this step's output readable, because the job log
+      # is capped at about 2MB and a recipe can print far more than that.
+      #
+      # WGETRC coarsens wget's progress meter from a line per 50KiB to a
+      # line per 50MiB; see .github/wgetrc. That is what keeps a recipe
+      # visible while it runs, since the live log holds about 2MB and run
+      # 45202289714 spent all of it on dots -- after which three hours of
+      # recipe were unreadable and "still training" could not be told from
+      # "hung". The tee is the smaller half: a finished job serves its
+      # whole log anyway, so what the artefact adds is a searchable copy
+      # that outlives log retention, Kaldi's per-file `tar -xvzf` chatter
+      # included. It cannot help when the runner itself is lost.
+      #
+      # `tee` and not a redirect, so the log still streams while the
+      # recipe runs. `pipefail` is set above, so a failing recipe still
+      # fails the step.
+
+      - name: Download the checkpoints
+        id: checkpoints
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: checkpoints
+          path: artefacts/checkpoints
+
+      # Put them back where stage 6 looks: it reads
+      # exp/<model>-<topo>/checkpoints/best.pt and nothing else from
+      # training, which is what makes one small artefact enough.
+      - name: Place the checkpoints
+        id: place
+        run: |
+          set -euo pipefail
+          found=0
+          for staged in artefacts/checkpoints/*/best.pt; do
+            [ -e "${staged}" ] || continue
+            name=$(basename "$(dirname "${staged}")")
+            target="${RECIPE}/exp/${name}/checkpoints"
+            mkdir -p "${target}"
+            cp "${staged}" "${target}/best.pt"
+            found=$((found + 1))
+          done
+          echo "placed ${found} checkpoint(s)"
+          echo "count=${found}" >> "$GITHUB_OUTPUT"
+
+      # Stages 0 to 4 again: data, the language directory, the features and
+      # the graphs. Deterministic given --dither=0, so these are the
+      # features training saw -- see the comment on the `train` job.
+      - name: Rebuild the recipe's inputs
+        run: |
+          set -euo pipefail
+          .github/sample-memory.sh > artefacts/memory-prepare.log 2>&1 &
+          sampler=$!
+          trap 'kill "${sampler}" 2>/dev/null || true' EXIT
+          docker run --rm \
+            -v "$PWD:/workspace" \
+            -w "/workspace/${RECIPE}" \
+            -e HOME=/tmp \
+            -e PYTHONPATH=/workspace \
+            -e OMP_NUM_THREADS=1 \
+            -e WGETRC=/workspace/.github/wgetrc \
+            "$IMAGE" \
+            ./run.sh --stop_stage 4 2>&1 | tee artefacts/prepare.log
+
+      # Only when a checkpoint arrived. Without one this job still runs the
+      # comparison gates below, which is the whole reason it is `always()`.
+      - name: Decode and align
+        if: steps.place.outputs.count != '0'
+        env:
+          TOPOS: ${{ github.event.inputs.topos }}
+        run: |
+          set -euo pipefail
+          .github/sample-memory.sh > artefacts/memory.log 2>&1 &
+          sampler=$!
+          trap 'kill "${sampler}" 2>/dev/null || true' EXIT
+          opts=(--stage 6)
+          if [ -n "${TOPOS}" ]; then
+            opts+=(--topos "${TOPOS}")
+          fi
+          docker run --rm \
+            -v "$PWD:/workspace" \
+            -w "/workspace/${RECIPE}" \
+            -e HOME=/tmp \
+            -e PYTHONPATH=/workspace \
+            -e OMP_NUM_THREADS=1 \
+            -e WGETRC=/workspace/.github/wgetrc \
+            "$IMAGE" \
+            ./run.sh "${opts[@]}" 2>&1 | tee artefacts/recipe.log
+
       - name: Check what the recipe produced
         run: |
           docker run --rm \

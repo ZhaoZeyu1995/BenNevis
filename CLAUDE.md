@@ -3024,3 +3024,67 @@ cannot be asserted in tier 1b and the failure modes can.
   was found** -- `read_trn` returns a list of words per utterance and the
   word-count check called `.split()` on it, which no amount of reading
   would have shown and one run against real output did.
+
+- **The nightly is two jobs now, and the reason is arithmetic rather than
+  tidiness.** One job with a 350-minute ceiling covered data preparation,
+  training, decoding and alignment, and that ceiling was reached or nearly
+  reached four times: run 45202289714 cancelled with only stage 10
+  outstanding, 45511013199 with 900 of 1,089 utterances decoded,
+  45715720923 with 600, and 46166589174 finished with **25 minutes to
+  spare**. Two of those lost the decoder comparison the run existed to
+  make, *after* paying for the training that produced it.
+  The cause is structural. A mini-librispeech epoch costs 20 to 36
+  minutes with no predictor -- the vendor theory above was tested and
+  refuted -- so eight epochs is 160 to 288 minutes and whether the decode
+  fits afterwards depends on which machine GitHub hands out. **A longer
+  ceiling cannot fix that**, because a hosted runner stops at six hours.
+  So `train` runs stages 0 to 5 and `decode` picks up from the
+  checkpoint, each with its own budget: 330 minutes and 120.
+  **`decode` rebuilds stages 0 to 4 for itself**, which costs about five
+  minutes, rather than having the features and the 43-million-arc graph
+  shipped between jobs. One artefact crosses the boundary --
+  `exp/<model>-<topo>/checkpoints/best.pt`, which is the only thing
+  stages 6 onward read from training. It is copied with `cp -L`, because
+  `best.pt` is a symlink where the platform allows one and a link would
+  arrive dangling on a path that looks right.
+  **What makes the rebuild sound is `--dither=0`.** The filterbank and
+  the CMVN statistics are then deterministic, so the features `decode`
+  computes are the ones training saw. With Kaldi's default dither of 1.0
+  they are not -- two draws differ by 0.045 mean and 2.59 max in the
+  log-mel domain on yesno -- and the decode would normalise against
+  different statistics than training, quietly, with no symptom but a
+  worse WER. This file already called that setting "a precondition rather
+  than a tuning choice" for the feature comparison; the split is a second
+  reason, and `test_nightly_split.py` fails if either recipe turns it on.
+  **`decode` is `always()`, and that is the point rather than a detail.**
+  The three comparison gates need only stages 0 to 4, and each is
+  `always()` "because the graphs are built in stage 4 and a run that died
+  in training still has graphs worth comparing" -- which was only half
+  true while they lived in the job that trains, since a job cancelled at
+  its ceiling never reached them. They now run in a job that takes well
+  under an hour and runs whatever training did, so a lost training run
+  costs the WER and keeps the lexicon, feature and graph comparisons. The
+  checkpoint download is `continue-on-error` and stages 6 to 10 are
+  skipped when nothing arrived.
+  Two things the split broke that are worth knowing about.
+  **Six test files navigated the workflow by a job name or by there being
+  one job**, four of them with `(job,) = workflow["jobs"].values()` and
+  two with `jobs["recipe"]`, and 49 tests failed at once. That is the
+  **loud** way for a hardcoded job name to fail, and the better of the
+  two: the quiet way is the one `test_recipe_wer.py` exists for, still
+  finding something and checking less than before. They flatten every
+  job's steps now, since each finds its step by name and which job holds
+  it is not its subject.
+  **A dispatch with `stage: 6` would have handed `run.sh`
+  `--stage 6 --stop_stage 5`**, which it refuses -- correctly, because an
+  inverted range that exited 0 having done nothing is indistinguishable
+  from success in CI. The refusal is right and the job must not ask the
+  question, so `train` exits 0 with a message when `STAGE` is past 5.
+  The preamble is shared by duplication rather than by a composite
+  action, so `test_nightly_split.py` asserts the eight shared steps are
+  **identical** between the jobs and `test_nightly_cache.py` does the
+  same for the cache steps -- a drifted copy would have one job pulling a
+  different image from the other, and the comparison would then be
+  against the wrong Kaldi. The memory sampler *is* shared, as
+  `.github/sample-memory.sh`, because both halves have been SIGKILLed and
+  two inline copies is how the two come to record different things.

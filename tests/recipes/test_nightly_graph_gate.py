@@ -37,8 +37,11 @@ STEP = "Compare the Python graphs against Kaldi's"
 
 def _steps():
     workflow = yaml.safe_load(WORKFLOW.read_text())
-    (job,) = workflow["jobs"].values()
-    return job["steps"]
+    # Every job's steps, flattened. This was `(job,) = ...values()`, which
+    # required the workflow to have exactly one job and so failed outright
+    # when the nightly was split into `train` and `decode`. These tests
+    # find their step by name, so which job holds it is not their subject.
+    return [step for job in workflow["jobs"].values() for step in job["steps"]]
 
 
 def _step(name):

@@ -58,15 +58,52 @@ def recipe_options() -> List[str]:
 
 def cache_steps() -> List[Dict]:
     """
-    Every step of the recipe job that uses the cache action.
+    Every step of every job that uses the cache action.
 
     Returns
     -------
     list of dict
-        The steps, in the order the workflow runs them.
+        The steps, in the order the workflow runs them, each carrying the
+        name of its job under `_job` so a duplicate can be told from a
+        drifted copy.
+
+    Notes
+    -----
+    This read `jobs["recipe"]` until the nightly became two jobs, and
+    collection then failed outright with `KeyError: 'recipe'` -- which is
+    the better of the two ways a hardcoded job name can fail. The other
+    is the one `test_recipe_wer.py` was written for: still finding
+    something, and silently checking less than before.
     """
-    steps = load_workflow()["jobs"]["recipe"]["steps"]
-    return [s for s in steps if str(s.get("uses", "")).startswith("actions/cache")]
+    found = []
+    for name, job in load_workflow()["jobs"].items():
+        for step in job["steps"]:
+            if str(step.get("uses", "")).startswith("actions/cache"):
+                found.append({**step, "_job": name})
+    return found
+
+
+def restores_by_job(recipe: str) -> Dict[str, Dict]:
+    """
+    Each job's restore step for one recipe.
+
+    Arguments
+    ---------
+    recipe: str
+        A path under `egs/`, as the dispatch input lists them.
+
+    Returns
+    -------
+    dict
+        Job name to its restore step.
+    """
+    found = {}
+    for step in cache_steps():
+        if step["uses"].endswith("/save@v4"):
+            continue
+        if recipe_of(step) == recipe:
+            found[step["_job"]] = step
+    return found
 
 
 def paths_of(step: Dict) -> List[str]:
@@ -115,15 +152,50 @@ def test_the_workflow_parses():
 @pytest.mark.parametrize("recipe", recipe_options())
 def test_every_recipe_has_its_corpus_cached(recipe):
     """A recipe added without a cache downloads its corpus every run."""
-    restores = [
-        s
-        for s in cache_steps()
-        if not s["uses"].endswith("/save@v4") and recipe_of(s) == recipe
-    ]
-    assert len(restores) == 1, f"{recipe} has {len(restores)} restore steps"
+    restores = restores_by_job(recipe)
+    assert restores, f"{recipe} has no restore step in any job"
 
 
-@pytest.mark.parametrize("step", cache_steps(), ids=lambda s: s["name"])
+@pytest.mark.parametrize("recipe", recipe_options())
+def test_every_job_that_runs_the_recipe_restores_it(recipe):
+    """
+    Both jobs run the recipe -- `train` for stages 0 to 5 and `decode`
+    for stages 0 to 4 and then 6 onward -- so a job without the restore
+    downloads the corpus again. `decode` missing it would cost
+    mini-librispeech's 1.2GiB on every nightly, which is precisely the
+    loss the cache exists to prevent.
+    """
+    jobs = set(load_workflow()["jobs"])
+    assert set(restores_by_job(recipe)) == jobs, (
+        f"{recipe} is restored in {sorted(restores_by_job(recipe))} but the "
+        f"workflow has jobs {sorted(jobs)}"
+    )
+
+
+@pytest.mark.parametrize("recipe", recipe_options())
+def test_the_duplicated_restore_steps_agree(recipe):
+    """
+    The preamble is duplicated across the two jobs, and a drifted copy is
+    this file's original subject: a pair that restores one set of files
+    and stores another looks exactly like a cache that keeps missing.
+    The `if`, the paths and the keys must match to the character.
+    """
+    restores = restores_by_job(recipe)
+    if len(restores) < 2:
+        pytest.skip(f"{recipe} is restored in only one job")
+    reference_name = sorted(restores)[0]
+    reference = restores[reference_name]
+    for name, step in sorted(restores.items())[1:]:
+        for field in ("if", "with"):
+            assert step.get(field) == reference.get(field), (
+                f"the {field!r} of {recipe}'s restore step differs between "
+                f"jobs {reference_name!r} and {name!r}"
+            )
+
+
+@pytest.mark.parametrize(
+    "step", cache_steps(), ids=lambda s: f"{s['_job']}-{s['name']}"
+)
 def test_a_cached_path_belongs_to_its_recipe(step):
     """
     The guard and the path have to name the same recipe.
@@ -137,7 +209,9 @@ def test_a_cached_path_belongs_to_its_recipe(step):
         assert (REPO_ROOT / recipe).is_dir(), f"{recipe} is not in the tree"
 
 
-@pytest.mark.parametrize("step", cache_steps(), ids=lambda s: s["name"])
+@pytest.mark.parametrize(
+    "step", cache_steps(), ids=lambda s: f"{s['_job']}-{s['name']}"
+)
 def test_a_cached_directory_is_one_the_recipe_writes(step):
     """
     The directory's name must appear in the recipe that fills it.
@@ -165,12 +239,21 @@ def test_restore_and_save_agree():
     saves = [s for s in cache_steps() if s["uses"].endswith("/save@v4")]
     assert saves, "no save steps, so no pair to check"
     for save in saves:
+        # The restore in the save's **own job**. Both jobs restore, only
+        # the one that can download saves, and pairing a save with the
+        # other job's restore would compare copies rather than a pair --
+        # which `test_the_duplicated_restore_steps_agree` covers instead.
         restores = [
             s
             for s in cache_steps()
-            if s["uses"].endswith("/restore@v4") and recipe_of(s) == recipe_of(save)
+            if s["uses"].endswith("/restore@v4")
+            and recipe_of(s) == recipe_of(save)
+            and s["_job"] == save["_job"]
         ]
-        assert len(restores) == 1, f"{recipe_of(save)} has {len(restores)} restores"
+        assert len(restores) == 1, (
+            f"{recipe_of(save)} has {len(restores)} restores in job "
+            f"{save['_job']!r}"
+        )
         restore = restores[0]
         assert save["with"]["key"] == restore["with"]["key"]
         assert save["with"]["path"] == restore["with"]["path"]
