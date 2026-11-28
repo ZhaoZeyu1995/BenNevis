@@ -2088,6 +2088,8 @@ cannot be asserted in tier 1b and the failure modes can.
   `local/prepare_dict.sh` and the two download scripts, all of which are
   Kaldi's own and live in the checkout. yesno's `local/prepare_dict.sh`
   is in-repo and is pure `cp` and `grep`.
+  **Those four are gone now — see the stage 0 and 1 entry at the end of
+  this section.**
 
 - **Stage 1's language directory is Python too, on the two recipes whose
   settings have been checked.** `utils/prepare_lang.sh` is gone from
@@ -2180,6 +2182,8 @@ cannot be asserted in tier 1b and the failure modes can.
   two download scripts, all four of which are Kaldi's own and live in the
   checkout. `local/prepare_dict.sh` for yesno is already pure `cp` and
   `grep`.
+  **All of those are gone now — see the stage 0 and 1 entry at the end of
+  this section.**
 
 - **And then stage 4 failed for the same reason one stage along, which
   makes it a pattern rather than an incident.** With `spk2gender` fixed,
@@ -2409,7 +2413,8 @@ cannot be asserted in tier 1b and the failure modes can.
   **What is left on the training path is stage 1 and nothing else.**
   `local/data_prep.sh`, `local/prepare_dict.sh`, `utils/prepare_lang.sh`
   and -- for mini-librispeech -- the download scripts, all of which live
-  in the Kaldi checkout. `prepare_lang.sh` is the easy one: nine files
+  in the Kaldi checkout. **All of that is now done; the last of it is the
+  stage 0 and 1 entry at the end of this section.** `prepare_lang.sh` is the easy one: nine files
   byte-exact and already written, needing only the call site, which is
   the same shape as this change. `local/data_prep.sh` is the one with no
   counterpart.
@@ -2842,3 +2847,97 @@ cannot be asserted in tier 1b and the failure modes can.
   drops the errors, the second drops the rate — and
   `tests/recipes/test_nightly_logging.py` forbids both, checks the tee
   lands under `artefacts/`, and checks an `always()` upload collects it.
+
+- **mini-librispeech's stages 0 and 1 are Python, and with them no recipe
+  on the training path needs Kaldi at all.** The four scripts it still
+  took from the checkout are replaced, and
+  `egs/mini_librispeech/asr/local` is a **real directory** rather than a
+  symlink into `tools/kaldi/egs/mini_librispeech/s5/local` -- which is
+  the change that makes the rest reachable, since two of the four were
+  themselves symlinks on to `egs/librispeech/s5/local/`.
+  `local/download.py` replaces `download_and_untar.sh` and
+  `download_lm.sh`, `local/data_prep.py` replaces `data_prep.sh` and with
+  it `utils/utt2spk_to_spk2utt.pl` and `utils/validate_data_dir.sh`, and
+  `local/prepare_dict.py` replaces stages 3 and 4 of `prepare_dict.sh` --
+  which is all the recipe ever ran, `--stage 3` having always skipped the
+  Sequitur and Subversion half.
+  Verified by **running the chain** rather than by reasoning about it: a
+  synthetic LibriSpeech-shaped part through `data_prep.py`,
+  `prepare_dict.py` and `prepare-lang` to a valid language directory,
+  with no Kaldi, which is `TestTheChainReachesALanguageDirectory`.
+  **It downloads 21MB of language model where Kaldi downloaded 815MB, and
+  that is the point rather than a liberty.** Kaldi fetches three n-grams
+  and symlinks them to `lm_tglarge`, `lm_tgmed` and `lm_tgsmall`; this
+  recipe reads **`tgsmall` alone**, `run/format_lm.sh --suffix tgsmall`
+  being the only consumer -- and `format_lm.sh` had already dropped the
+  `tgmed` graph `format_lms.sh` built because nothing read it. So 793MB
+  of the 815MB was fetched, cached and never opened: over three hours at
+  the 68 KB/s openslr has been measured at, and 793MB of a 10GB Actions
+  cache budget the corpus caches already compete for. `--all-lms`
+  restores Kaldi's behaviour. The test asserts the premise against
+  `run.sh` rather than restating it, so a stage that ever reads `tgmed`
+  fails it.
+  Four of the rules it reproduces decide numbers and none is guessable
+  from the output.
+  **The speaker is the chapter, not the reader.** Kaldi's own comment
+  says why -- "we want e.g. the CMVN to be calculated per-chapter" -- so
+  a per-reader `utt2spk` would pool statistics across chapters and move
+  every WER, while producing a data directory that looks perfectly well
+  formed. `spk2gender` is per-chapter for the same reason.
+  **Readers and chapters sort as bytes.** Under `LC_ALL=C` that is 1034,
+  1272, 19 and chapter 100 before chapter 2 -- lexicographic, not
+  numeric, on names that are all digits. The fixture uses exactly those
+  readers so the two orders differ; one that could not tell them apart
+  would be the same defect as a fixture with no `spk2gender`.
+  **`utt2spk` comes from the transcript and `wav.scp` from the audio**,
+  so a `.flac` with no transcript line lands in one and not the other.
+  That asymmetry is reproduced rather than tidied, because the mismatch
+  is *meant* to be resolved by `fix_data_dir.py`, and resolving it
+  earlier would hide a corpus problem Kaldi surfaces.
+  **`nonsilence_phones.txt` lists a base phone no pronunciation uses.**
+  Kaldi's awk prints each phone *and* its digit-stripped form, so the
+  grouped set holds a bare `AA` that appears in no entry, and the file
+  reads `AA AA0 AA1 AA2`. Emitting only the phones that occur gives a
+  `phones.txt` shorter by one entry per stressed base, which **renumbers
+  every phone** and invalidates every checkpoint and FST built against
+  it. Each line also ends in a space, because the Perl appends `"$_ "`
+  per member, and that reaches `phones.txt` through `prepare-lang`.
+  One file is deliberately *not* faithful. `extra_questions.txt` is
+  sorted here and is not in Kaldi, which prints `values %q` from a Perl
+  hash -- the irreproducibility `capture.py` already works around by
+  sorting before storing and digesting. Nothing in this project reads it,
+  so it changes no number; it is written at all because the dictionary
+  directory is both a captured artefact and an input to `prepare-lang`,
+  and sorting at the source is better than a reader that tolerates
+  disorder.
+  **What is left of Kaldi is the decoding lane alone**: `prepare_graph.sh`
+  with `fsttablecompose` and the rest, `decode_faster.sh`, and the
+  `utils/` and `steps/` symlinks those use. Training reads none of it.
+  The one non-Python dependency that remains on the training path is the
+  **`flac` binary**, because `wav.scp` holds `flac -c -d -s ... |` as
+  Kaldi wrote it. Decoding FLAC natively would remove it -- `libsndfile`
+  handles the format -- but that rewrites `wav.scp`, so it is a separate
+  measured decision of the same kind as writing features uncompressed.
+  **And it broke tier 1 on Windows, with the reason already written in
+  this file.** `test_the_scripts_are_executable` read
+  `st_mode & S_IXUSR` off the working tree, and a Windows checkout
+  reports mode 100666 for every file -- so all three cases failed there
+  and passed everywhere else. The `bash` probe entry above already says
+  `os.access(..., os.X_OK)` "is meaningless there because there is no
+  execute bit", which is the same fact about the same platform, and the
+  test was written against the working tree regardless. That is the
+  second time this session a hazard recorded in this file was not applied
+  when it mattered, after `spk2gender`.
+  The fix is also the better test: the mode is read from **git's index**
+  with `git ls-files -s`, because what decides whether a recipe runs is
+  the mode a fresh clone gets on the Linux or macOS machine that runs it,
+  and that is what git records rather than what any one checkout
+  reports. **A property that one platform cannot represent should be
+  asserted where it is stored, not where it is used.**
+  And a mutation survived the first version of these tests, in the
+  familiar shape: the test asserted that `NEEDED_LM_FILES` holds the
+  three files the recipe reads, which says nothing about whether `main`
+  *uses* it. A `main` that fetched all five passed every other test in
+  the class. **Same lesson as checking a recipe passes a flag without
+  checking the script forwards it** -- the test that catches it drives
+  `main` and records which names it asked for.
