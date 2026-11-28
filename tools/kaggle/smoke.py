@@ -287,7 +287,19 @@ def phase_import() -> bool:
     except ImportError as error:
         record("k2 imports", "FAIL", str(error))
         return False
-    record("k2 imports", "PASS", f"k2 {k2.__version__}")
+    # **`k2.__version__` does not exist**, and the first real Kaggle run
+    # died here: the attribute is `__dev_version__` on the dev builds,
+    # which is every build this project uses -- CI pins
+    # `1.24.4.dev20261112+cpu.torch2.15.0` and the GPU wheel is a
+    # `.dev` too. The crash came *after* the wheel had installed, so it
+    # cost the four phases that matter -- the loss comparison, the
+    # pruned search, the arc-sorting question and multi-GPU -- for a
+    # version string. Hence `getattr`: a smoke test must not fail at
+    # reporting.
+    version = getattr(k2, "__version__", None) or getattr(
+        k2, "__dev_version__", "unknown"
+    )
+    record("k2 imports", "PASS", f"k2 {version}")
 
     if not torch.cuda.is_available():
         record("torch sees the GPU", "FAIL", "torch.cuda.is_available() is False")
