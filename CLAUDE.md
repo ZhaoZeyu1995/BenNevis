@@ -964,6 +964,39 @@ minimises *and* is where the 1/1024 quantisation enters, and we do not
 minimise at all; and the **disambiguation symbols are carried through the
 T composition and dropped afterwards**, because they are what makes T∘LG
 determinisable — `compose_lg` strips them from LG first.
+**Log-semiring determinisation through k2 is closed, and the closing
+argument is measured.** `fstdeterminizestar --use-log=true` is the step
+the Python skips, and the recorded 56-minute/3.4x figure for
+`k2.determinize` was doubted on a specific ground: it had been measured
+*between* the composition and the cleanup, so on a graph still carrying
+input epsilons -- and k2's own documentation says it "expects to be
+epsilon-free" and otherwise treats epsilon "as a normal symbol", while
+Kaldi's version folds epsilon removal **into** the subset construction.
+That hypothesis was wrong. Re-measured in Kaldi's order -- epsilon-free,
+disambiguation symbols retained, `kLogWeightPushing`, strip afterwards --
+against the real 3-gram and the real lexicon, it still grows the graph by
+a ratio that grows with the vocabulary: **1.30x at 2,000 words, 2.15x at
+8,000, 2.97x at 32,000**, in 0.2s, 4.0s and 70.8s. Stripping the symbols
+first is worse again, 22,533 arcs to 444,789, which is precisely what the
+symbols exist to prevent.
+So no ordering turns `k2.determinize` into `determinizestar`: Kaldi's
+folds in the epsilon removal *and* is followed by `fstminimizeencoded`,
+and k2 has neither. Both would have to be written over a 43-million-arc
+graph.
+**The ceiling is the other half of the argument.** Of the 2.90x gap --
+20m38s against 7m07s at `--nj 8` -- only **1.76x** is arcs evaluated a
+frame, 32,294 against 18,300; the other **1.64x** is per-arc cost, torch
+against C++, which no graph change reaches. Determinisation would retire
+the label factoring and take us to ~13,382 arcs, *below* Kaldi's, so the
+floor is near **1.2x** rather than parity. A research project for 2.4x of
+a 2.9x gap, with the remaining 1.64x untouched, is the trade to weigh
+before anyone opens this again.
+Worth noting what *did* come out of the attempt: the real 3-gram and
+lexicon now reproduce the production graph exactly on a developer
+machine -- 5,447,106 composed arcs and 6,111,314 cleaned, matching the
+figures above to the arc -- so graph questions no longer need a nightly
+to ask. The ARPA is a download, not a commit.
+
 **Minimisation does not need a deterministic input, which is the opposite
 of what the pipeline suggests.** OpenFST's `AcceptorMinimize` uses Revuz
 only for `kAcyclic | kIDeterministic` and otherwise falls back to
