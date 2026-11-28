@@ -41,6 +41,23 @@ import pytest
 yaml = pytest.importorskip("yaml")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+
+
+def all_steps():
+    """
+    Every job's steps, flattened.
+
+    The nightly is two jobs -- `train` and `decode` -- and these tests
+    find their step by name, so which job holds it is not their subject.
+    Reading `jobs["recipe"]` raised `KeyError` the moment the split
+    landed, which is the loud way for a hardcoded job name to break; the
+    quiet way is still finding something and checking less, which is what
+    `test_recipe_wer.py` exists for.
+    """
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    return [step for job in workflow["jobs"].values() for step in job["steps"]]
+
+
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "nightly.yml"
 WGETRC = REPO_ROOT / ".github" / "wgetrc"
 
@@ -57,7 +74,7 @@ def recipe_step() -> dict:
     dict
         The step, as the workflow declares it.
     """
-    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["recipe"]["steps"]
+    steps = all_steps()
     matches = [s for s in steps if s.get("name") == "Run the recipe"]
     assert len(matches) == 1, f"{len(matches)} steps named 'Run the recipe'"
     return matches[0]
@@ -166,7 +183,7 @@ def test_the_recipe_output_is_kept_whole():
     # The directory has to exist before the tee opens the file, and the
     # runner creates it in an earlier step -- deliberately, since a
     # container creating it first would own it as root.
-    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["recipe"]["steps"]
+    steps = all_steps()
     names = [s.get("name") for s in steps]
     made = [
         n for n, s in zip(names, steps) if "mkdir -p artefacts" in str(s.get("run"))
@@ -182,12 +199,24 @@ def test_the_kept_output_is_uploaded():
     It also has to upload on failure, since a run that broke is the one
     whose log is worth reading.
     """
-    steps = yaml.safe_load(WORKFLOW.read_text())["jobs"]["recipe"]["steps"]
+    steps = all_steps()
     uploads = [
         s
         for s in steps
         if str(s.get("uses", "")).startswith("actions/upload-artifact")
         and tee_target() in str(s.get("with", {}).get("path", ""))
     ]
-    assert len(uploads) == 1, f"{tee_target()} is uploaded {len(uploads)} times"
-    assert str(uploads[0].get("if")) == "always()", uploads[0].get("if")
+    assert uploads, f"{tee_target()} is uploaded by no step"
+    for upload in uploads:
+        assert str(upload.get("if")) == "always()", upload.get("if")
+    # **Both jobs tee to the same path and each uploads its own copy**, so
+    # what matters is no longer that there is one upload but that the
+    # artefact names differ: `actions/upload-artifact@v4` fails the run
+    # outright on a duplicate name, and two jobs racing to upload
+    # `recipe.log` under one name would be a failure introduced by the
+    # split rather than by anything the recipe did.
+    names = [str(u.get("with", {}).get("name")) for u in uploads]
+    assert len(names) == len(set(names)), (
+        f"{tee_target()} is uploaded under duplicate artefact names "
+        f"{names}, which upload-artifact@v4 rejects"
+    )

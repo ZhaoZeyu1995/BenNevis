@@ -37,8 +37,32 @@ RUNNER_CEILING = 360
 MEASURED_RUN_MINUTES = 300
 
 
-def recipe_job() -> dict:
-    return yaml.safe_load(WORKFLOW.read_text())["jobs"]["recipe"]
+def jobs() -> dict:
+    """
+    Every job in the nightly, by name.
+
+    The workflow is two jobs now -- `train` for stages 0 to 5 and
+    `decode` for the rest -- so a single `training_job()` no longer
+    describes it. Each needs its own ceiling, and the training one is
+    what the measured-run figure below is about.
+    """
+    return yaml.safe_load(WORKFLOW.read_text())["jobs"]
+
+
+def training_job() -> dict:
+    """
+    The job that trains, which is the one a long run threatens.
+
+    Returns
+    -------
+    dict
+        The job holding the step that runs stage 5.
+    """
+    for job in jobs().values():
+        for step in job["steps"]:
+            if '--stop_stage "${STOP_STAGE:-5}"' in str(step.get("run", "")):
+                return job
+    raise AssertionError("no job runs the recipe up to stage 5")
 
 
 def test_the_job_states_a_timeout():
@@ -49,7 +73,7 @@ def test_the_job_states_a_timeout():
     anyone heard about it, and the workflow would say nothing about how
     long it expects to take.
     """
-    assert "timeout-minutes" in recipe_job(), "the recipe job has no timeout"
+    assert "timeout-minutes" in training_job(), "the recipe job has no timeout"
 
 
 def test_the_timeout_fits_inside_the_runner_ceiling():
@@ -60,9 +84,9 @@ def test_the_timeout_fits_inside_the_runner_ceiling():
     is wrong -- the job simply dies at six hours with a message that does
     not mention this file.
     """
-    assert recipe_job()["timeout-minutes"] <= RUNNER_CEILING
+    assert training_job()["timeout-minutes"] <= RUNNER_CEILING
 
 
 def test_the_timeout_allows_a_measured_run_to_finish():
     """A ceiling under the real run time turns a slow day into a failure."""
-    assert recipe_job()["timeout-minutes"] >= MEASURED_RUN_MINUTES
+    assert training_job()["timeout-minutes"] >= MEASURED_RUN_MINUTES
