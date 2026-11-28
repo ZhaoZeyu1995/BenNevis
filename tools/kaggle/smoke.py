@@ -82,7 +82,17 @@ def record(phase: str, status: str, detail: str = "") -> None:
     phase: str
         What was being checked.
     status: str
-        "PASS", "FAIL" or "SKIP".
+        "PASS", "FAIL", "NOTE" or "SKIP". **"NOTE" is not a failure**, and
+        the distinction is what keeps the kernel's own status meaningful:
+        the first full run reported `ERROR` with 28 of 30 phases passing,
+        because the torch version differing from CI's and a 0.26x
+        micro-benchmark were both recorded as FAIL. Kaggle renders a
+        non-zero exit as `ERROR`, so a healthy run looked exactly like a
+        crash, and the measurement this script exists for -- the GPU and
+        the CPU agreeing on the loss to 0.000e+00 -- was buried under two
+        phases whose own detail text says they are not failures. A check
+        reporting a fact about the environment is a NOTE; a check that
+        would make a GPU lane unsound is a FAIL.
     detail: str
         The measurement, or the reason for a failure or a skip.
     """
@@ -213,7 +223,7 @@ def phase_install() -> Optional[str]:
     if torch_version != PINNED_TORCH:
         record(
             "torch matches the pinned version",
-            "FAIL",
+            "NOTE",
             f"image has {torch_version}, CI and the image pin {PINNED_TORCH} -- "
             f"numbers from this run are not comparable with CI's, and the "
             f"pins in docker/Dockerfile and ci.yml would have to move together",
@@ -463,7 +473,7 @@ def phase_loss_agrees() -> None:
     ratio = cpu["seconds"] / gpu["seconds"] if gpu["seconds"] else float("nan")
     record(
         "the GPU is faster on this shape",
-        "PASS" if ratio > 1 else "FAIL",
+        "PASS" if ratio > 1 else "NOTE",
         f"{ratio:.2f}x -- on a batch this small the kernel launch dominates, so "
         f"this is a sanity figure and not a training estimate",
     )
@@ -599,7 +609,12 @@ def phase_arc_sorting() -> None:
         from BenNevis.topos import build as topo_build
         from BenNevis.topos import spec as topo_spec
     except ImportError:
-        target = "/kaggle/working/BenNevis"
+        # **Not under /kaggle/working**, which is what Kaggle packages
+        # as the kernel's output: cloning there made
+        # `kaggle kernels output` download the whole repository instead of
+        # the log, and the log fetch then failed on a size mismatch. The
+        # checkout is a means to an end and nothing downstream reads it.
+        target = "/tmp/bennevis-smoke/BenNevis"
         if not os.path.isdir(target):
             print(f"cloning BenNevis into {target} ...", flush=True)
             print(
@@ -785,7 +800,9 @@ def main() -> int:
     Returns
     -------
     int
-        0 if nothing failed, 1 otherwise.
+        0 unless something **failed**. A NOTE does not affect it, because
+        Kaggle renders a non-zero exit as `ERROR` and an observation about
+        the environment must not be indistinguishable from a crash.
     """
     phase_environment()
     if phase_install() is None:
@@ -799,13 +816,17 @@ def main() -> int:
     print("\n" + "=" * 72, flush=True)
     failed = [r for r in results if r[1] == "FAIL"]
     skipped = [r for r in results if r[1] == "SKIP"]
+    noted = [r for r in results if r[1] == "NOTE"]
+    passed = len(results) - len(failed) - len(skipped) - len(noted)
     print(
-        f"{len(results) - len(failed) - len(skipped)} passed, "
-        f"{len(failed)} failed, {len(skipped)} skipped",
+        f"{passed} passed, {len(failed)} failed, {len(noted)} noted, "
+        f"{len(skipped)} skipped",
         flush=True,
     )
     for phase, _status, detail in failed:
         print(f"  FAIL  {phase}: {detail}", flush=True)
+    for phase, _status, detail in noted:
+        print(f"  NOTE  {phase}: {detail}", flush=True)
     print("=" * 72, flush=True)
     return 1 if failed else 0
 

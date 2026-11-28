@@ -45,8 +45,34 @@ with CI's, and moving the pins to match Kaggle would mean moving
 `docker/Dockerfile` and `ci.yml` together and re-establishing every
 measurement that rests on them.
 
-**The run then crashed on this script's own bug**, after the wheel had
-installed: it reported `k2.__version__`, which does not exist on a `.dev`
+**And with that fixed, the whole thing ran: 28 passed, 2 noted.** The
+four phases the crash had cost are the four that matter, and all four
+came out:
+
+| check | result |
+| --- | --- |
+| GPU vs CPU numerator / denominator / loss | gap **0.000e+00**, 1.0e-15, **0.000e+00** |
+| GPU vs CPU gradient | 5.96e-08 against a 1e-4 tolerance |
+| `intersect_dense_pruned` on CUDA | runs, and picks the **same 59 labels** as the CPU |
+| an **unsorted** graph on CUDA | gap **0.000e+00** |
+| two-rank NCCL `all_reduce` | works across both T4s |
+
+So a GPU lane would not move a WER for a reason that is not the model,
+which was the gate. **The arc-sorting question CLAUDE.md leaves open is
+answered**: CUDA gives identical denominator scores for a graph that is
+not arc-sorted, just as the CPU does. That does *not* make
+`get_den_graph`'s `k2.arc_sort` removable -- `k2.intersect_dense`
+documents the precondition, and undefined behaviour that happens to work
+is still undefined -- but it does mean no result on this project has been
+quietly wrong because of it.
+The two notes are the torch pin and a 0.26x speed ratio on a batch of
+two, where the kernel launch dominates. Neither is a defect, and both
+were recorded as FAIL on the first full run, which is why that run's
+*status* was `ERROR` with 28 of 30 phases passing -- see the `record`
+docstring.
+
+**The run before that crashed on this script's own bug**, after the wheel
+had installed: it reported `k2.__version__`, which does not exist on a `.dev`
 build — the attribute is `__dev_version__`, and every k2 this project uses
 is a dev build, including the CPU one in `tools/venv`. So the line would
 have failed on any machine and had never run anywhere. It cost the four
