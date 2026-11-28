@@ -31,7 +31,6 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2026
 """
 
-import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -61,6 +60,34 @@ SPEAKERS_TXT = """; comment with no reader id
 1034 | F | train-clean-5    | 12.00 | Reader Ten Thirty Four
 1272 | F | dev-clean-2      |  8.00 | Reader Twelve Seventy Two
 """
+
+
+def git_mode(path):
+    """
+    The file mode git has recorded for a path.
+
+    Arguments
+    ---------
+    path: str
+        Repository-relative, with forward slashes -- git's own spelling
+        on every platform, which is why this takes a string rather than
+        a `Path` whose `str()` would use backslashes on Windows.
+
+    Returns
+    -------
+    str
+        The six-digit mode, such as `100755` or `100644`.
+    """
+    completed = subprocess.run(
+        ["git", "ls-files", "-s", "--", path],
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0 or not completed.stdout.strip():
+        pytest.skip(f"git has no index entry for {path}")
+    return completed.stdout.split()[0]
 
 
 @pytest.fixture
@@ -106,9 +133,24 @@ class TestTheRecipeIsWiredToThePython:
         `run/make_fbank.py` shipped without an execute bit and every
         converted recipe would have died in stage 2. The recipe calls
         these as `local/<name>.py`, so the bit is load-bearing.
+
+        **It is read out of git's index, not off the working tree**,
+        because Windows has no execute bit -- a checkout there reports
+        mode 100666 for every file and the obvious `st_mode & S_IXUSR`
+        failed all three cases on `windows-latest` while passing
+        everywhere else. The index is also the thing that matters: what
+        decides whether a recipe runs is the mode a fresh clone gets on
+        the Linux or macOS machine that runs it, which is what git
+        records. CLAUDE.md already said "there is no execute bit" there,
+        under the `bash` probe entry, and this test was written against
+        the working tree regardless.
         """
-        mode = (LOCAL / script).stat().st_mode
-        assert mode & stat.S_IXUSR, f"{script} is not executable"
+        mode = git_mode(f"egs/mini_librispeech/asr/local/{script}")
+        assert mode == "100755", (
+            f"{script} is committed as mode {mode}, not 100755, so a fresh "
+            f"clone cannot execute it. Fix with: git update-index "
+            f"--chmod=+x egs/mini_librispeech/asr/local/{script}"
+        )
 
     @pytest.mark.parametrize(
         "command",

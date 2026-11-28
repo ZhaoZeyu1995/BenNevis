@@ -2918,6 +2918,22 @@ cannot be asserted in tier 1b and the failure modes can.
   Kaldi wrote it. Decoding FLAC natively would remove it -- `libsndfile`
   handles the format -- but that rewrites `wav.scp`, so it is a separate
   measured decision of the same kind as writing features uncompressed.
+  **And it broke tier 1 on Windows, with the reason already written in
+  this file.** `test_the_scripts_are_executable` read
+  `st_mode & S_IXUSR` off the working tree, and a Windows checkout
+  reports mode 100666 for every file -- so all three cases failed there
+  and passed everywhere else. The `bash` probe entry above already says
+  `os.access(..., os.X_OK)` "is meaningless there because there is no
+  execute bit", which is the same fact about the same platform, and the
+  test was written against the working tree regardless. That is the
+  second time this session a hazard recorded in this file was not applied
+  when it mattered, after `spk2gender`.
+  The fix is also the better test: the mode is read from **git's index**
+  with `git ls-files -s`, because what decides whether a recipe runs is
+  the mode a fresh clone gets on the Linux or macOS machine that runs it,
+  and that is what git records rather than what any one checkout
+  reports. **A property that one platform cannot represent should be
+  asserted where it is stored, not where it is used.**
   And a mutation survived the first version of these tests, in the
   familiar shape: the test asserted that `NEEDED_LM_FILES` holds the
   three files the recipe reads, which says nothing about whether `main`
