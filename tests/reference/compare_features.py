@@ -15,25 +15,37 @@ What is compared, on the same `wav.scp` and the same `conf/fbank.conf`:
 * **the filterbank**, ours against `compute-fbank-feats`, both written
   compressed so the comparison is like for like. `make_fbank.sh` wrote
   compressed archives and the recipes still ask for compression, which
-  is what keeps the WER ledger's measurements valid across the switch;
-  8-bit quantisation is also the reason a *closeness* comparison here is
-  weak, so the grid is reported as well as the difference.
-* **the statistics**, ours against `compute-cmvn-stats`. These are
-  double and are not expected to be bit-identical: Kaldi accumulates
-  frame by frame in C++ while numpy pairwise-sums a matrix, which
-  carries less error rather than more. What matters is the next line.
+  is what keeps the WER ledger's measurements valid across the switch.
+  Judged **in local grid steps**, not against a tolerance -- see
+  `local_steps`, and the entry below on why the first version of this
+  gate was asking an ill-posed question.
+* **the CMVN arithmetic**, our accumulator against
+  `compute-cmvn-stats`, **both driven by Kaldi's own feature archive**.
+  One input, so the quantisation above cannot reach this line and the
+  bound stays at 1e-12 relative. Comparing ours-from-ours against
+  theirs-from-theirs, as the first version did, measures the
+  filterbank's tail quantisation a second time and calls it a CMVN
+  failure.
 * **the normaliser those statistics imply**, as the float32 scale and
-  offset `apply` derives from them. This is the number that decides
-  whether the difference in the statistics can reach a feature at all,
-  and it is the one to read first: if the scale and offset agree to the
-  bit, the statistics' last-bit disagreement is invisible downstream.
+  offset `apply` derives from them, from that same shared input. Exact,
+  and it is the number that decides whether any difference in the
+  statistics can reach a feature at all.
 * **the normalised features**, ours against `apply-cmvn`, each side
   driven by *its own* statistics -- the whole stage end to end, which is
-  what the trainer actually reads.
+  what the trainer actually reads. In grid steps again.
 
-Exit status is non-zero if any of the four exceeds its tolerance, so the
-workflow step can gate rather than merely report. The tolerances are
-stated in `TOLERANCES` with what each one means.
+Exit status is non-zero if any of the four fails, so the workflow step can
+gate rather than merely report.
+
+**What this gate cannot see**, stated because it is a real limit and not a
+caveat to be discovered later: an error smaller than one local grid step.
+Simulating Kaldi's scheme, a systematic 0.01-nat shift measures 0.89
+steps and passes. That is inherent to comparing two 8-bit archives -- the
+closest anything can get to an 8-bit reference is half a step, which
+`tests/utils/test_features.py` records for the committed capture too. The
+way to do better is an **uncompressed** reference, which CLAUDE.md
+already names as owed; this gate catches a stage that is wrong, not a
+stage that is slightly wrong.
 
 Usage
 -----
@@ -57,7 +69,7 @@ from typing import Dict, List, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
 
-from BenNevis.utils.cmvn import apply, mean_and_variance  # noqa: E402
+from BenNevis.utils.cmvn import apply, compute_stats, mean_and_variance  # noqa: E402
 from BenNevis.utils.features import read_fbank_conf  # noqa: E402
 
 #: Where each Kaldi binary lives inside the image's Kaldi tree, for the
@@ -70,25 +82,43 @@ TOOL_LOCATIONS = {
     "copy-feats": "src/featbin",
 }
 
+#: A difference larger than this many *local* grid steps is counted as a
+#: disagreement. One step means "the same grid point or an adjacent one",
+#: which is the most two independent computations of the same float can be
+#: asked to agree to once both have been quantised: the error is bounded
+#: by half a step per side, so one step is the bound when the underlying
+#: values agree.
+#:
+#: The margin over one is for the **estimator, not the physics**. Each
+#: side's header comes from its own percentiles, so the two grids are
+#: close but not identical, and `local_steps` recovers the step from the
+#: decoded data rather than from a header it cannot see -- which is
+#: approximate where a column's fine and coarse segments meet. Simulating
+#: Kaldi's own scheme, a genuine single-code flip measures up to 1.01
+#: steps while a systematic error of 0.3 nats measures **26.7**. The two
+#: are nowhere near each other, so this threshold is not delicate.
+STEP_ALLOWANCE = 1.5
+
+#: The fraction of elements allowed to disagree by more than that. Nothing
+#: like a tolerance on a value: a value within a rounding tie of a code
+#: boundary can land either side of it, so a small rate is expected and
+#: only the rate is meaningful. yesno measured 121 of 505,600 (0.024%)
+#: against the committed reference, which is the precedent for 0.1%.
+STEP_RATE = 0.001
+
 #: What each comparison is allowed to differ by, and why.
 TOLERANCES = {
-    # Both sides are quantised to the same 8-bit grid, so agreement is
-    # expected to be exact or one grid step. A step is about 0.05 in the
-    # log-mel domain; anything past a step means the arithmetic differs
-    # rather than the rounding.
-    "fbank": 0.06,
-    # Double sums over tens of thousands of frames, in different orders.
-    # Relative, because a sum of squares over 80 dimensions of log-mel
-    # energies is of order 1e6 and an absolute bound would say nothing.
+    # Both sides are quantised, so the statistics computed *from the
+    # archives* cannot agree to the bit however good the arithmetic is.
+    # This gate therefore drives our accumulator with **Kaldi's own
+    # feature archive**, which isolates the CMVN arithmetic from the
+    # filterbank's quantisation -- and that arithmetic is documented
+    # bit-exact, so the bound stays tight. Relative, because a sum of
+    # squares over 80 log-mel dimensions is of order 1e6.
     "stats_relative": 1e-12,
-    # The float32 numbers that actually touch a feature. Exact: these are
-    # rounded to float32, so a last-bit difference in the double
-    # statistics almost always disappears here, and if it does not, that
-    # is the thing to know.
+    # The float32 numbers that actually touch a feature, derived from the
+    # statistics above and so from identical inputs. Exact.
     "normaliser": 0.0,
-    # The stage end to end. Dominated by the filterbank's own difference
-    # above, divided by the standard deviation.
-    "features": 0.06,
 }
 
 
@@ -324,6 +354,169 @@ def worst_difference(mine, theirs, keys) -> Dict[str, float]:
     }
 
 
+def local_steps(ours, theirs):
+    """
+    The grid step of each element's column, at that element's value.
+
+    Arguments
+    ---------
+    ours: numpy.ndarray
+        Our decompressed matrix, frames by dimensions.
+    theirs: numpy.ndarray
+        Kaldi's, the same shape.
+
+    Returns
+    -------
+    numpy.ndarray
+        For every element, the larger of the two sides' local step. Zero
+        where a column is constant on both sides, which demands exact
+        equality there.
+
+    Notes
+    -----
+    **Kaldi's 8-bit grid is piecewise linear, not uniform**, which is the
+    whole reason this function exists. `CompressedMatrix` under
+    `kSpeechFeature` stores four per-column percentiles and maps
+    `[p0, p25)` to codes 0..64, `[p25, p75)` to 64..192 and
+    `[p75, p100]` to 192..255 -- 128 codes for the middle half and 64 for
+    each tail. So the step is `(p75 - p25) / 128` in the middle, about
+    0.05 for a log-mel column, and `(p25 - p0) / 64` at the bottom, which
+    for a column whose quietest frames sit thirty nats below `p25` is
+    **0.47**.
+
+    A single tolerance cannot express that. The gate used 0.06 -- the
+    middle step -- and the first run that ever produced numbers reported
+    a 0.471 maximum with an **8.1e-05 mean** over 58 million values: a
+    handful of tail elements one step apart, read as an arithmetic
+    failure. The same mistake as the "1.2% residual" that six refuted
+    hypotheses chased before it turned out to be compression.
+
+    The header is not in the archive, so the grid is recovered from the
+    data: the distinct values of a column *are* the grid points it used,
+    and the gap between neighbours is the step there. Each side has its
+    own header, since the percentiles come from its own data, so the
+    larger of the two local steps is taken.
+    """
+    import numpy as np
+
+    steps = np.zeros(ours.shape, dtype=np.float64)
+    for index in range(ours.shape[1]):
+        for side, value in ((theirs, ours), (ours, ours)):
+            unique = np.unique(side[:, index])
+            if unique.size < 2:
+                continue
+            gaps = np.diff(unique)
+            # The step around a value is the wider of the gaps either
+            # side of it, so a value sitting on a boundary between a fine
+            # and a coarse segment is judged by the coarse one.
+            left = np.concatenate(([gaps[0]], gaps))
+            right = np.concatenate((gaps, [gaps[-1]]))
+            widest = np.maximum(left, right)
+            at = np.clip(np.searchsorted(unique, value[:, index]), 0, unique.size - 1)
+            steps[:, index] = np.maximum(steps[:, index], widest[at])
+    return steps
+
+
+def grid_difference(mine, theirs, keys) -> Dict[str, float]:
+    """
+    How far two quantised archives disagree, in local grid steps.
+
+    Arguments
+    ---------
+    mine: Mapping
+        Our archive, key to array.
+    theirs: Mapping
+        Kaldi's, likewise.
+    keys: Iterable[str]
+        The keys to compare, which must be in both.
+
+    Returns
+    -------
+    Dict[str, float]
+        `compared`, `exceeded` and `rate` -- the count and fraction of
+        elements differing by more than `STEP_ALLOWANCE` local steps --
+        plus `worst_steps`, the largest difference measured **in steps**,
+        which is the figure that is comparable across columns, and the
+        raw `max` and `mean` for continuity with the old output.
+
+    Notes
+    -----
+    `compared` is reported because a comparison over nothing passes,
+    which is this repository's most-repeated defect.
+    """
+    import numpy as np
+
+    exceeded = 0
+    elements = 0
+    worst_steps = 0.0
+    worst_abs = 0.0
+    total = 0.0
+    where = ""
+    for key in keys:
+        a = np.asarray(mine[key], dtype=np.float64)
+        b = np.asarray(theirs[key], dtype=np.float64)
+        rows = min(a.shape[0], b.shape[0])
+        a, b = a[:rows], b[:rows]
+        if a.size == 0:
+            continue
+        difference = np.abs(a - b)
+        steps = local_steps(a, b)
+        # A constant column has no step, so it must agree exactly; a
+        # positive step allows one of itself.
+        allowed = steps * STEP_ALLOWANCE
+        over = difference > allowed
+        exceeded += int(over.sum())
+        elements += difference.size
+        total += float(difference.sum())
+        with np.errstate(divide="ignore", invalid="ignore"):
+            in_steps = np.where(steps > 0, difference / steps, 0.0)
+        if in_steps.size and float(in_steps.max()) > worst_steps:
+            worst_steps = float(in_steps.max())
+            where = key
+        worst_abs = max(worst_abs, float(difference.max()))
+    return {
+        "compared": elements,
+        "exceeded": exceeded,
+        "rate": exceeded / elements if elements else 0.0,
+        "worst_steps": worst_steps,
+        "max": worst_abs,
+        "mean": total / elements if elements else 0.0,
+        "worst_at": where,
+    }
+
+
+def report_grid(name: str, measured: Dict[str, float]) -> bool:
+    """
+    Print a grid comparison's verdict and say whether it passed.
+
+    Arguments
+    ---------
+    name: str
+        What was compared.
+    measured: Dict[str, float]
+        From `grid_difference`.
+
+    Returns
+    -------
+    bool
+        True if the disagreement rate is within `STEP_RATE`.
+    """
+    if not measured["compared"]:
+        print(f"FAIL: {name} compared nothing")
+        return False
+    ok = measured["rate"] <= STEP_RATE
+    print(
+        f"{'OK' if ok else 'FAIL'}: {name} -- {measured['exceeded']} of "
+        f"{measured['compared']} elements ({measured['rate']:.4%}) differ by "
+        f"more than {STEP_ALLOWANCE:g} local grid step, worst "
+        f"{measured['worst_steps']:.2f} steps "
+        f"({measured['max']:.3e} absolute, {measured['mean']:.3e} mean); "
+        f"allowed {STEP_RATE:.2%}"
+        + (f", worst at {measured['worst_at']}" if measured["worst_at"] else "")
+    )
+    return ok
+
+
 def report(name: str, measured: Dict[str, float], tolerance: float) -> bool:
     """
     Print one comparison's verdict and say whether it passed.
@@ -411,36 +604,62 @@ def compare(recipe: Path, data: Path) -> bool:
                 f"{len(ours['feats'])} utterances are not in Kaldi's archive"
             )
 
-        passed &= report(
-            "fbank",
-            worst_difference(ours["feats"], theirs["feats"], shared),
-            TOLERANCES["fbank"],
+        passed &= report_grid(
+            "fbank", grid_difference(ours["feats"], theirs["feats"], shared)
         )
 
+        # **Our statistics are accumulated from Kaldi's own archive**, not
+        # from ours, and that is the change that makes this line mean
+        # something. Both archives are quantised, so statistics taken from
+        # *different* archives cannot agree to the bit however good the
+        # arithmetic is -- the old gate compared ours-from-ours against
+        # theirs-from-theirs at a 1e-12 relative bound and so measured the
+        # filterbank's tail quantisation a second time, reporting 1.4e-05.
+        # Driving both accumulators from one input isolates the CMVN
+        # arithmetic, which is documented bit-exact, so the bound can stay
+        # tight instead of being widened to accommodate a difference that
+        # was never CMVN's.
         speakers = sorted(set(ours["cmvn"]) & set(theirs["cmvn"]))
-        relative = {
-            key: np.asarray(ours["cmvn"][key])
+        utterances = {}
+        for utterance, speaker in (
+            line.split(None, 1)
+            for line in (absolute / "utt2spk").read_text().splitlines()
+            if line.strip()
+        ):
+            utterances.setdefault(speaker.strip(), []).append(utterance)
+        from_theirs = {}
+        for speaker in speakers:
+            frames = [
+                theirs["feats"][utterance]
+                for utterance in utterances.get(speaker, [])
+                if utterance in theirs["feats"]
+            ]
+            if frames:
+                from_theirs[speaker] = np.asarray(compute_stats(frames))
+        common = sorted(set(from_theirs) & set(theirs["cmvn"]))
+        scaled = {
+            key: from_theirs[key]
             / np.maximum(np.abs(np.asarray(theirs["cmvn"][key])), 1.0)
-            for key in speakers
+            for key in common
         }
         reference = {
             key: np.asarray(theirs["cmvn"][key])
             / np.maximum(np.abs(np.asarray(theirs["cmvn"][key])), 1.0)
-            for key in speakers
+            for key in common
         }
         passed &= report(
-            "cmvn statistics (relative)",
-            worst_difference(relative, reference, speakers),
+            "cmvn statistics from Kaldi's own features (relative)",
+            worst_difference(scaled, reference, common),
             TOLERANCES["stats_relative"],
         )
 
-        # The normaliser is the thing that decides whether the statistics'
-        # disagreement can reach a feature. float32, as `apply` stores it.
+        # The normaliser both statistics imply, from that same shared
+        # input, so this stays exact.
         mine_norm = {}
         their_norm = {}
-        for key in speakers:
+        for key in common:
             for store, stats in (
-                (mine_norm, ours["cmvn"]),
+                (mine_norm, from_theirs),
                 (their_norm, theirs["cmvn"]),
             ):
                 mean, variance = mean_and_variance(stats[key])
@@ -450,14 +669,13 @@ def compare(recipe: Path, data: Path) -> bool:
                 )
         passed &= report(
             "the float32 scale and offset",
-            worst_difference(mine_norm, their_norm, speakers),
+            worst_difference(mine_norm, their_norm, common),
             TOLERANCES["normaliser"],
         )
 
-        passed &= report(
+        passed &= report_grid(
             "normalised features",
-            worst_difference(ours["feats.cmvn"], theirs["feats.cmvn"], shared),
-            TOLERANCES["features"],
+            grid_difference(ours["feats.cmvn"], theirs["feats.cmvn"], shared),
         )
 
         # How much of the filterbank difference is the shared grid rather

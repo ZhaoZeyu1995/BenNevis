@@ -2941,3 +2941,86 @@ cannot be asserted in tier 1b and the failure modes can.
   the class. **Same lesson as checking a recipe passes a flag without
   checking the script forwards it** -- the test that catches it drives
   `main` and records which names it asked for.
+
+- **The nightly feature gate failed on a healthy run, and the gate was
+  wrong rather than the features.** Run 46166589174's first numbers --
+  the `--compress` fix having finally let it compute any -- were a
+  **0.471 maximum with an 8.1e-05 mean over 58 million values** against a
+  0.06 tolerance. A mean four orders of magnitude below the maximum is a
+  handful of outliers, not arithmetic, and the gate's own comment named
+  the premise: "both sides are quantised to the same 8-bit grid … a step
+  is about 0.05".
+  **Kaldi's grid is piecewise linear, not uniform.** From
+  `compressed-matrix.cc`, `kSpeechFeature` stores four per-column
+  percentiles and `FloatToChar` maps `[p0, p25)` to codes 0..64,
+  `[p25, p75)` to 64..192 and `[p75, p100]` to 192..255 -- 128 codes for
+  the middle half and 64 for each tail. So the step is
+  `(p75 - p25) / 128` in the middle, which **is** about 0.05 for a
+  log-mel column and is where that tolerance came from, and
+  `(p25 - p0) / 64` at the bottom. Simulated on a log-mel-shaped column,
+  one column's steps run from **0.011 to 12.6** -- a thousandfold spread,
+  so no single tolerance can express "one grid step".
+  So the gate now measures the difference **in local steps**, recovering
+  the grid from the data because the header is not in the archive: the
+  distinct values of a column are the grid points it used. It counts
+  elements differing by more than 1.5 local steps and fails on the
+  **rate**, not the value. The margin over one step is for the estimator
+  rather than the physics -- each side's header comes from its own
+  percentiles -- and it is not delicate: a genuine single-code flip
+  measures **1.01 steps** where a systematic 0.3-nat error measures
+  **26.7**.
+  **The statistics comparison was confounded and is now decoupled.** It
+  compared our statistics-from-our-archive against Kaldi's-from-Kaldi's
+  at 1e-12 relative, so it measured the filterbank's tail quantisation a
+  second time and reported 1.4e-05 as a CMVN failure. Both accumulators
+  are driven by **Kaldi's own feature archive** now, which isolates the
+  arithmetic that is documented bit-exact, so the bound stays tight
+  instead of being widened to accommodate a difference that was never
+  CMVN's. **Widening a tolerance to accommodate a confound is the same
+  error as raising `max_wer` to make a run pass**; the fix is to remove
+  the confound.
+  What the gate cannot see is stated in its docstring and asserted by a
+  test, because it is a real limit: an error **smaller than one local
+  step**. A systematic 0.01-nat shift measures 0.89 steps and passes.
+  That is inherent to comparing two 8-bit archives, and it is the
+  standing argument for the uncompressed reference this file already
+  names as owed.
+  The lesson is one this file has recorded from the other direction and
+  then repeated: the "1.2% residual" was chased through six properly
+  refuted hypotheses before turning out to be 8-bit compression, and the
+  gate written afterwards was built on a description of that same
+  compression that said "uniform". **Reading the scheme's source is what
+  settled it both times**, and `tests/reference/test_compare_features.py`
+  now reimplements `FloatToChar` and `CharToFloat` from it rather than
+  trusting a description, which is what makes a code flip and a real
+  error distinguishable at all.
+
+- **`tests/golden/wer/mini_librispeech.json` was a gate no run had ever
+  read, which is the third time a corpus path as a module constant has
+  left committed data unread.** `tests/recipes/test_yesno.py` resolves
+  its recipe from `BENNEVIS_YESNO_DIR` defaulting to `egs/yesno/asr`, and
+  its ledger path is a module constant -- so on a mini-librispeech
+  nightly every one of its tests skipped. Run 46166589174 reported
+  **196 skipped, 1961 deselected** and a 47.21% WER that nothing
+  compared with the 48.6% its ledger allows.
+  The same shape as `test_against_reference.py`, which needed
+  `test_corpora.py` written beside it to discover captures, and
+  `test_ledger.py`, which had to glob `tests/golden/wer/*.json` for the
+  same reason. So `tests/recipes/test_recipe_wer.py` discovers ledgers
+  rather than listing them, and committing one is enough to gate a
+  corpus.
+  **A skip is a failure when the workflow says it ran that recipe.** The
+  defect being fixed is a silent skip, so the nightly passes
+  `BENNEVIS_RECIPE` into the container and the matching ledger becomes
+  mandatory; without the variable every ledger is optional, which is
+  what a developer running one corpus wants. The wiring is pinned in
+  tier 1 and mutation-verified, because an unasserted call site is how
+  the original defect persisted -- the same reason
+  `test_stage2_wiring.py` exists, which found `run/make_fbank.py` had no
+  execute bit on its first run.
+  Verified against the real artefact rather than reasoned about: the
+  run's own `exp/` tree copied in, the gate scores 47.21% against the
+  48.6% ceiling and passes. **That is also how a defect in the new test
+  was found** -- `read_trn` returns a list of words per utterance and the
+  word-count check called `.split()` on it, which no amount of reading
+  would have shown and one run against real output did.

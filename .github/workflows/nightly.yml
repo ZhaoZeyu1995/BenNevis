@@ -296,6 +296,13 @@ jobs:
       # PYTHONPATH, because the image deliberately does not install
       # BenNevis: the point is to test the mounted tree. The recipe gets this
       # from tools/env.sh; a bare pytest run does not.
+      # BENNEVIS_RECIPE is what makes this step able to fail. The WER
+      # gate in tests/recipes/test_recipe_wer.py skips when a recipe has
+      # no output, which is right for a developer running one corpus --
+      # but it meant a mini-librispeech run reported "196 skipped" and
+      # compared its 47.21% with nothing, because the only WER tests
+      # there were resolved their recipe from BENNEVIS_YESNO_DIR. Naming
+      # the recipe that ran makes its ledger mandatory.
       - name: Check what the recipe produced
         run: |
           docker run --rm \
@@ -303,6 +310,7 @@ jobs:
             -w /workspace \
             -e HOME=/tmp \
             -e PYTHONPATH=/workspace \
+            -e BENNEVIS_RECIPE="${RECIPE}" \
             "$IMAGE" \
             pytest tests/ -v -m kaldi
 
