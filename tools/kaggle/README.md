@@ -20,10 +20,40 @@ The reason to test before building is that the stack is specific: k2 is
 compiled against one exact torch version, and `docker/Dockerfile` and
 `ci.yml` pin `k2==1.24.4.dev20261112+cpu.torch2.15.0`. A CUDA wheel exists
 at that same k2 build for torch 2.15.0 — `cuda13.2` and `cuda13.4`, cp311
-to cp315 — so the GPU path is a wheel swap rather than a version
-negotiation. Whether Kaggle's image ships that torch is the thing to find
+to cp315 — so the GPU path looked like a wheel swap rather than a version
+negotiation. Whether Kaggle's image ships that torch was the thing to find
 out, and `smoke.py` reports a mismatch rather than reinstalling torch
 underneath it.
+
+## What the first run found
+
+Run of 28 November, kernel `bennevis-k2-gpu-smoke` version 1:
+
+| | |
+| --- | --- |
+| accelerator | **two Tesla T4s**, 15,360 MiB each, driver 580.178.04 |
+| python | 3.13.16 |
+| torch | **2.11.0+cu130** |
+| k2 | a CUDA wheel exists for *that* torch — three candidates; `1.24.4.dev20261124+cuda13.0.torch2.11.0` **installs** |
+
+So the GPU path works, and it **is** a version negotiation after all:
+Kaggle ships torch 2.11.0 where CI and the image pin 2.15.0. A matching k2
+exists, so nothing has to be built — but it is a *different* torch and a
+different k2 build from every other tier, which is why the mismatch is
+reported as a FAIL rather than noted. Figures from here cannot be compared
+with CI's, and moving the pins to match Kaggle would mean moving
+`docker/Dockerfile` and `ci.yml` together and re-establishing every
+measurement that rests on them.
+
+**The run then crashed on this script's own bug**, after the wheel had
+installed: it reported `k2.__version__`, which does not exist on a `.dev`
+build — the attribute is `__dev_version__`, and every k2 this project uses
+is a dev build, including the CPU one in `tools/venv`. So the line would
+have failed on any machine and had never run anywhere. It cost the four
+phases that actually matter: the loss comparison, the pruned search, the
+arc-sorting question and multi-GPU. The lesson is small and general: **a
+smoke test must not be able to fail while reporting**, and the phases
+worth having should not sit behind a version string.
 
 ## What it checks
 
