@@ -201,7 +201,7 @@ def build_graph(
     sil_prob: float = 0.0,
     position_dependent_phones: bool = False,
     device=None,
-    lexicon_structure: str = "tree",
+    lexicon_structure: str = "flower",
 ):
     """
     A decoding graph from a recipe's own inputs.
@@ -286,25 +286,40 @@ def build_graph(
             f"epsilon and silently corrupt the graph"
         )
 
-    # **A prefix tree, not Kaldi's flower, and this is the one place the
-    # choice is made.** `make_lexicon_fst.py` gives the word-boundary
-    # state one arc per lexicon entry -- 206,510 on mini-librispeech --
-    # and profiling the decoder found that state carrying 208,941 arcs
-    # over 106 distinct input labels, 1,950 parallel arcs per label, with
-    # 366 such states holding 52.5% of the whole graph. That is the
-    # remaining gap against `decode-faster`, and determinisation is the
-    # textbook fix: `k2.determinize` costs 56 minutes and returns 3.4x
-    # the arcs, so it is not the route. Building the lexicon in the shape
-    # determinisation would have produced costs nothing.
+    # **Kaldi's flower, and the tree is measured to be wrong here.**
+    # The flower gives the word-boundary state one arc per lexicon entry
+    # -- 206,510 on mini-librispeech -- and that is the measured cause of
+    # the remaining gap against `decode-faster`. A prefix tree takes its
+    # worst out-degree to 195 and looked like the cheap fix. It is not,
+    # and the reason is worth keeping:
     #
-    # Measured on mini-librispeech's lexicon alone: 1,333,084 arcs become
-    # 469,947 and the worst out-degree anywhere falls from 206,510 to
-    # **195**.
+    # **a tree cannot resolve which word a path spells until its last
+    # arc**, so composing it with an n-gram carries the grammar's state
+    # unresolved through every shared prefix. Measured with a synthetic
+    # word-input grammar, lexicon held fixed:
     #
-    # Nothing else changes shape. Kaldi's lane still composes the flower
-    # -- `prepare_lang` writes that, and Kaldi determinises it anyway --
-    # so `tests/reference/compare_graphs.py` still compares our graph
-    # against Kaldi's own, on function, which is the gate for this.
+    #     G states      flower       tree
+    #            1        0.1s       0.1s
+    #            4        0.0s       0.4s
+    #           16        0.1s       2.1s
+    #           64        0.1s       9.8s
+    #
+    # The flower's cost is flat; the tree's grows with the grammar.
+    # mini-librispeech's `G.fst` has **249,532 states**, so the build
+    # goes from seconds to hours. The resulting `LG` is slightly
+    # *smaller* from a tree -- 0.9x -- so the cost is all in building it.
+    #
+    # Which is why Kaldi's pipeline is compose, then
+    # `fstdeterminizestar`, then `fstminimizeencoded`: determinisation
+    # produces the shared structure **after** composition, when the word
+    # is already fixed by the grammar. Building a clever lexicon instead
+    # moves the work to where it multiplies.
+    #
+    # The flag stays so the measurement is repeatable, and because a
+    # lexicon used *without* a grammar -- the training numerator graph is
+    # not one of those; see `Lang.compile_training_graph` -- is a
+    # different question. The default is Kaldi's shape, and the honest
+    # remainder is still determinisation.
     logging.info("building L_disambig from %s as a %s", lexicon, lexicon_structure)
     lexicon_fsa = load_openfst_text(
         build_disambig_fst_text(

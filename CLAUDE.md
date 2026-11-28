@@ -865,36 +865,58 @@ million arcs four times, which is the trap `test_prepare_lang.py`
 already records. Building the equivalence case from a subset and
 asserting the figures at the recipe's own silence probability -- so the
 builds are shared with the tests above -- brought it to three.
-**It is wired into the k2 decoding lane and nowhere else.**
-`BenNevis.decode.pipeline.build_graph` composes from a tree now --
-`lexicon_structure="tree"`, with `run/decode_k2.py --lexicon-structure`
-exposing the choice so **one run can decode the same checkpoint both
-ways** and the difference is a measurement rather than an expectation.
-Kaldi's lane is untouched: `prepare_lang` still writes the flower, Kaldi
-determinises it anyway, and `compare_graphs.py` therefore still compares
-our graph against Kaldi's own on function. Training's numerator graph
-still uses the flower too, and switching it is its own measurement.
-**And `add_self_loops` costs the tree more than the arc count shows.**
-`AddSelfLoops` loops every final state *and every state with a
-non-epsilon output label on an outgoing arc*. In the flower every word
-rides an arc leaving the loop state, so one state qualifies and
-mini-librispeech's 206,510 entries add "exactly one arc" -- the figure
-already recorded here. In the tree the words ride the final arcs, which
-leave the penultimate nodes, so it is **one self-loop per word-emitting
-state: 154,371**. The honest saving is therefore 1,589,728 arcs against
-851,622, **1.87x rather than the 2.28x the lexicon's own arcs suggest**.
-The out-degree win is untouched, because a self-loop adds one arc to a
-state that had two or three rather than to the state that had 206,510.
-**yesno is the degenerate case and gets the cost with none of the
-benefit**: four words over five phones share no prefix, so its TLG goes
-from 11 states and 33 arcs to 13 and 40. That is asserted rather than
-tolerated, because a test that merely permitted growth there would also
-pass if the saving vanished everywhere. What yesno *does* establish is
-the thing that could silently be wrong: all seven word sequences cost
-exactly the same through the whole composition -- `compose_lg`, its
-epsilon removal, the disambiguation stripping and the topology -- and
-`<UNK>`, which the lexicon has and the grammar does not, is refused by
-both.
+**It is not wired in anywhere, and measuring it is what settled that.**
+`build_graph` took it as a default for one commit; the default is back to
+Kaldi's flower, with `--lexicon-structure` kept so the measurement is
+repeatable. The reason is one property with two consequences: **a tree
+cannot say which word a path spells until its last arc.**
+
+**Composing it with an n-gram costs time linear in the grammar's
+states**, where the flower's is flat. Measured on the real lexicon
+against a synthetic word-input grammar:
+
+| G states | flower | tree |
+| --- | --- | --- |
+| 1 | 52ms | 113ms |
+| 8 | 50ms | 1,083ms |
+| 32 | 56ms | 4,691ms |
+| 128 | 68ms | 25,013ms |
+
+That is about 195ms per grammar state, and mini-librispeech's `G.fst`
+has **249,532**: some thirteen hours for a graph build that takes
+seconds. The resulting `LG` is slightly *smaller* from a tree, 0.9x --
+the cost is entirely in building it, because every shared prefix must be
+traversed once per grammar state that can reach it.
+
+**And it destroys the training intersection.**
+`compile_training_graph` intersects `L_inv` -- the lexicon inverted, so
+words are its *input* labels -- with the batch's word sequence. With the
+word on the first arc, one word selects one chain: **14 arcs**. With it
+on the last, nothing constrains the shared prefix and the intersection
+drags in the whole tree: **526,885 arcs**. A batch of eight twelve-word
+utterances goes from **3ms to 15 seconds**.
+
+**So "the word rides only the first arc" is load-bearing, not
+conventional.** This file already listed it among the behaviour tests
+that "say correct, not same as Kaldi"; what was missing was why. It is
+what makes both the composition and the training intersection selective,
+and a lexicon that gives it up pays for the sharing at every use.
+
+**Which is why Kaldi composes first and determinises after.**
+`fstdeterminizestar` produces the shared structure *once the word is
+already fixed by the grammar*; building a clever lexicon instead moves
+the work to where it multiplies. The idea that a trie could stand in for
+determinisation was mine, it was plausible enough to be worth measuring,
+and the measurement says no. The honest remainder is still
+determinisation -- in the log semiring, after composition, which is the
+thing `docs/kaldi-graph-chain.md` describes and the Python does not do.
+
+The tree is kept because the code is small, gated and now documented by
+its own failure, and because a lexicon composed with **no** grammar is a
+different question. `tests/decode/test_graph.py::TestWhyTheLexiconIsAFlower`
+pins the default and demonstrates the intersection blow-up in one
+operation on 5,000 entries -- 7 arcs against 15,057 -- so the default
+cannot go back without meeting the reason.
 
 **`TLG` is now gated as a function, and the probe runs on the output
 side.** The question a decoder asks is what it costs to recognise a word

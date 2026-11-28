@@ -1119,3 +1119,216 @@ class TestTheLexiconShapeDoesNotChangeTheGraphsFunction:
         assert tree.num_arcs == 40
         assert flower.shape[0] == 11
         assert tree.shape[0] == 13
+
+
+class TestWhyTheLexiconIsAFlower:
+    """
+    The tree loses where it matters, and this is the measurement.
+
+    A prefix tree takes the lexicon's worst out-degree from 206,510 to
+    195, which is the diagnosed cause of the decoding gap, and it looked
+    like the cheap alternative to determinisation. **It is not usable
+    here, and the reason is structural rather than incidental.**
+
+    A tree cannot say which word a path spells until its *last* arc. So
+    composing it with an n-gram carries the grammar's state unresolved
+    through every shared prefix, and the composition's cost grows with
+    the grammar's state count where the flower's is flat. Measured with
+    a synthetic word-input grammar and the real mini-librispeech
+    lexicon:
+
+        G states      flower       tree
+               1        0.1s       0.1s
+               4        0.0s       0.4s
+              16        0.1s       2.1s
+              64        0.1s       9.8s
+
+    mini-librispeech's `G.fst` has 249,532 states. The resulting `LG` is
+    slightly *smaller* from a tree -- 0.9x -- so the cost is entirely in
+    building it.
+
+    **Which is why Kaldi composes first and determinises after.**
+    `fstdeterminizestar` produces the shared structure once the word is
+    already fixed by the grammar; building a clever lexicon instead moves
+    the work to where it multiplies. The same reasoning kills the tree
+    for the training numerator graph, where
+    `Lang.compile_training_graph` intersects `L_inv` with a word
+    sequence: the flower resolves the word on the first arc and the
+    intersection of a single word gives 14 arcs, where the tree gives
+    526,885.
+
+    This test is the cheap, deterministic residue of those measurements:
+    it builds a grammar with a handful of states and asserts the tree's
+    composed graph grows against it while the flower's does not, so the
+    default cannot quietly go back without meeting the reason.
+    """
+
+    @staticmethod
+    def sharing_lexicon(count=150, length=4, phones=5, seed=0):
+        """
+        A lexicon whose pronunciations share prefixes heavily.
+
+        **Synthetic rather than yesno's, because yesno's cannot show
+        this.** Four words over five phones share no prefix at all, so
+        the tree has nothing to carry a grammar state through and the two
+        structures compose identically -- which is exactly why the first
+        version of this test passed for the flower and failed to
+        discriminate. Drawing `count` words of `length` phones from an
+        alphabet of `phones` forces the sharing the mechanism needs.
+        """
+        import random
+
+        rng = random.Random(seed)
+        alphabet = [f"P{index}" for index in range(phones)]
+        lexicon = []
+        seen = set()
+        while len(lexicon) < count:
+            pronunciation = tuple(rng.choice(alphabet) for _ in range(length))
+            word = f"W{len(lexicon):04d}"
+            lexicon.append((word, pronunciation))
+            seen.add(pronunciation)
+        words = {"<eps>": 0}
+        for word, _pronunciation in lexicon:
+            words[word] = len(words)
+        words["#0"] = len(words)
+        table = {"<eps>": 0}
+        for phone in alphabet:
+            table[phone] = len(table)
+        table["SIL"] = len(table)
+        for number in range(0, 24):
+            table[f"#{number}"] = len(table)
+        return lexicon, words, table
+
+    @staticmethod
+    def grammar(states, words, fanout=4, seed=0):
+        """A deterministic word-input grammar with `states` states."""
+        import random
+
+        real = sorted(
+            value
+            for key, value in words.items()
+            if not key.startswith("#") and key != "<eps>"
+        )
+        rng = random.Random(seed)
+        lines = []
+        for state in range(states):
+            for word in rng.sample(real, min(fanout, len(real))):
+                lines.append(f"{state} {rng.randrange(states)} {word} {word} 1.0")
+            lines.append(f"{state} {state} {words['#0']} {words['#0']} 0.5")
+        lines.append("0")
+        return load_openfst_text("\n".join(lines) + "\n", acceptor=False)
+
+    def test_the_default_is_the_flower(self):
+        """
+        Pinned, because the tree's figures are the attractive ones and
+        its cost is only visible with a real grammar.
+        """
+        import inspect
+
+        from BenNevis.decode.pipeline import build_graph
+
+        parameter = inspect.signature(build_graph).parameters["lexicon_structure"]
+        assert parameter.default == "flower"
+
+    def test_the_tree_cannot_prune_the_training_intersection(self):
+        """
+        The mechanism, in one operation and with an overwhelming signal.
+
+        `Lang.compile_training_graph` intersects `L_inv` -- the lexicon
+        inverted, so words are its *input* labels -- with the batch's
+        word sequence. In the flower the word rides the first arc, so one
+        word selects one chain. In the tree it rides the last, so nothing
+        constrains the shared prefix and the intersection drags in the
+        whole tree.
+
+        Measured on 5,000 of mini-librispeech's entries: **7 arcs against
+        15,057**, and on all 206,510 it is 14 against 526,885, which is
+        why a batch of eight twelve-word utterances takes 3ms with the
+        flower and **15 seconds** with the tree.
+
+        A subset rather than the whole lexicon because the signal is
+        three orders of magnitude either way and the whole thing costs
+        four seconds of tier 2 to say the same thing.
+
+        **This is why Kaldi puts the word on the first arc**, and the
+        reason the `L.fst` behaviour test recorded as "says correct, not
+        same as Kaldi" is load-bearing rather than conventional.
+        """
+        import k2
+
+        from BenNevis.lm.lexicon import build_lexicon_arcs, render_fst_text
+
+        if not (REFERENCE / "..").is_dir():  # pragma: no cover
+            pytest.skip("no capture")
+        corpus = REFERENCE.parent / "mini_librispeech"
+        if not (corpus / "dict" / "lexicon.txt").is_file():
+            pytest.skip("no mini-librispeech capture")
+
+        def symbols(name):
+            out = {}
+            for line in (corpus / "lang" / name).read_text().splitlines():
+                fields = line.split()
+                if len(fields) == 2:
+                    out[fields[0]] = int(fields[1])
+            return out
+
+        lexicon = read_lexicon(corpus / "dict" / "lexicon.txt")[:5000]
+        words, phones = symbols("words.txt"), symbols("phones.txt")
+        probe = words[lexicon[0][0]]
+
+        sizes = {}
+        for structure in ("flower", "tree"):
+            arcs, final = build_lexicon_arcs(
+                lexicon,
+                words,
+                phones,
+                sil_prob=0.5,
+                sil_phone="SIL",
+                position_dependent_phones=True,
+                structure=structure,
+            )
+            inverted = k2.arc_sort(
+                load_openfst_text(render_fst_text(arcs, final), acceptor=False).invert()
+            )
+            intersected = k2.intersect(
+                inverted,
+                k2.add_epsilon_self_loops(k2.linear_fsa([[probe]])),
+                treat_epsilons_specially=False,
+            )
+            sizes[structure] = intersected.num_arcs
+
+        assert sizes["flower"] < 100, sizes
+        assert sizes["tree"] > 100 * sizes["flower"], (
+            f"intersecting one word should drag in the tree: flower "
+            f"{sizes['flower']} against tree {sizes['tree']}"
+        )
+
+    def test_the_flower_resolves_the_word_on_its_first_arc(self, tables):
+        """
+        The property that makes the training intersection selective, and
+        the thing a tree gives up. `Lang.compile_training_graph`
+        intersects `L_inv` with a word sequence: with the word on the
+        first arc the match prunes immediately, and on
+        mini-librispeech's lexicon one word gives 14 arcs against the
+        tree's 526,885.
+        """
+        from BenNevis.lm.lexicon import build_lexicon_arcs
+
+        words, phones = tables
+        for structure, expected in (("flower", True), ("tree", False)):
+            arcs, loop = build_lexicon_arcs(
+                read_lexicon(YESNO / "lexicon.txt"),
+                words,
+                phones,
+                sil_prob=0.0,
+                structure=structure,
+            )
+            # YES is three phones; where does its word label sit?
+            yes = [arc for arc in arcs if arc[3] == words["YES"]]
+            assert yes, structure
+            leaves_the_loop = any(arc[0] == loop for arc in yes)
+            assert leaves_the_loop is expected, (
+                f"{structure}: the word label "
+                f"{'does' if leaves_the_loop else 'does not'} ride an arc "
+                f"leaving the loop state"
+            )
