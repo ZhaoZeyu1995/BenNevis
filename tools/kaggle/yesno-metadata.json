@@ -1,5 +1,5 @@
 {
-  "id": "YOUR_KAGGLE_USERNAME/bennevis-yesno-gpu",
+  "id": "YOUR_KAGGLE_USERNAME/bennevis-yesno-on-a-gpu",
   "title": "BenNevis yesno on a GPU",
   "code_file": "yesno.py",
   "language": "python",
