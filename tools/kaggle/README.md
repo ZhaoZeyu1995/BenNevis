@@ -191,6 +191,40 @@ Worst divergence 0.016 at epoch 5 and the last epoch agreeing to
 merely quickly. That is the claim `smoke.py`'s loss comparison was built
 to make at the level of a single batch, confirmed over a real run.
 
+## What two ranks cost, and what the sweep measured
+
+Run of 29 November, kernel version 2, **both T4s**: 8 epochs in **1,370s,
+171.3 seconds an epoch**, against 298.0 on one T4 the same afternoon --
+**1.74x** rather than 2x, which is what halving the step count at double
+the batch buys on this model.
+
+**The predicted loss cost is real and is the reason `NGPU = 1` exists.**
+Two ranks ran 448 steps an epoch instead of 894 and ended at **1.9476**
+where the single-rank run ended at 1.8408 and CI's at 1.8279. Same
+recipe, same eight epochs, visibly worse model -- so a Kaggle curve is
+comparable with CI's **only** at one rank, exactly as the constant's
+comment says.
+
+The decode sweep is what this checkpoint was for. Four cores, the same
+64 utterances, `decode_k2.py` at four shard counts:
+
+| `--nj` | search | an utterance | speedup |
+| --- | --- | --- | --- |
+| 1 | 163.3s | **2.55s** | 1.00x |
+| 2 | 70.7s | 1.10s | 2.31x |
+| 4 | 43.7s | **0.68s** | 3.74x |
+| 8 | 45.7s | 0.71s | 3.57x |
+
+Two findings, and `CLAUDE.md` carries them: the decoder's published
+per-utterance figure was measured on synthetic acoustics and is
+**optimistic by 2.5 to 4x**, and the parallelism scales at **94%** to the
+core count, so the shards were never the problem. All four produced
+byte-identical hypotheses and the same 59.05% on the subset.
+
+The graph build cost 73 to 74 seconds every time, which is why the sweep
+times the search out of the decoder's own log rather than the job's wall
+clock.
+
 **Neither run produced a WER**, because stage 4 builds the decoding
 graphs with OpenFST and the image has not got it. So what is established
 is training, not the end-to-end recipe -- and the WERs in
