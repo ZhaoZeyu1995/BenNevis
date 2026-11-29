@@ -3142,3 +3142,47 @@ cannot be asserted in tier 1b and the failure modes can.
   settled by reading the C++ rather than by adjusting a number**, which
   is the only reason either correction is a finding rather than a
   widening.
+
+- **A free Kaggle GPU trains mini-librispeech 4.2x to 7.5x faster than a
+  CI runner, and trains it equivalently.** `tools/kaggle/train.py` runs a
+  recipe's stages 0 to 3 and then stage 5 -- the training half, the half
+  that needs no Kaldi -- and both recipes have run on two Tesla T4s.
+  yesno proves the pipeline and nothing about speed: stages 0 to 3 in 12s
+  and 20 epochs in 68s, with 31 utterances of a few seconds unable to
+  occupy a T4 at all. mini-librispeech is where it pays: stages 0 to 3 in
+  **535s** including a 458MiB download, then 8 epochs of `ctc` in
+  **2301s, which is 4.8 minutes an epoch** against the 20 to 36 minutes
+  recorded above for the same recipe on four CPU cores.
+  **The figure worth more than the speed is the loss curve.** Same
+  recipe, same eight epochs, different device and a different torch:
+  4.5247, 2.8909, 2.3616, 2.1174, 1.9879, 1.8904, 1.8669, **1.8287**
+  against run 46100161743's 4.5318, 2.8998, 2.3510, 2.1049, 1.9717,
+  1.8920, 1.8555, **1.8279**. Worst divergence 0.016 at epoch 5, and the
+  last epoch agreeing to **0.0008**. So the GPU lane trains
+  *equivalently* rather than merely quickly, which is what `smoke.py`'s
+  single-batch loss comparison was built to claim and this confirms over
+  a real run.
+  Three things to keep attached to those numbers. **They are not ledger
+  entries**: Kaggle runs its own image on torch 2.11.0 against CI's
+  pinned 2.15.0, so nothing measured there is comparable with
+  `tests/golden/wer/`. **Neither run produced a WER at all**, because
+  stage 4 builds the decoding graphs with OpenFST and the image has not
+  got it -- so this establishes training, not the end-to-end recipe. And
+  the 458MiB rather than 1215MiB is the download change paying off where
+  it was not aimed: it was made for the Actions cache budget, and Kaggle
+  has no cache, so there it is the difference between minutes and most of
+  an hour.
+  `flac` was absent from the image and the kernel installs it, rather
+  than failing inside stage 2 with a shell error. It is **the only
+  non-Python dependency left on the training path**, because LibriSpeech
+  ships FLAC and `wav.scp` holds `flac -c -d -s ... |`.
+  Two traps in the harness, both sprung before being written down.
+  **A kernel that can only clone `master` cannot test the change it is
+  written alongside**: the first yesno run died on the old `env.sh` while
+  the fix sat on a branch, with everything else about the run working,
+  and the log named the branch nowhere. The ref is a constant now and the
+  run prints the commit it got. **And Kaggle derives a kernel's slug from
+  its title, ignoring a mismatched `id`** -- it created the kernel at the
+  title's slug and a status call on the intended id failed with
+  `Permission 'kernels.get' was denied`, which reads like a private
+  notebook rather than a wrong name.
