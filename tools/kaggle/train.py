@@ -1,42 +1,48 @@
 """
-Train `egs/yesno/asr` on a free Kaggle GPU, with no Kaldi anywhere.
+Train a BenNevis recipe on a free Kaggle GPU, with no Kaldi anywhere.
 
 `smoke.py` answered whether the stack *runs* on a Kaggle GPU and whether
 it agrees with the CPU. This answers the next question: **can a real
-recipe train there?**
+recipe train there?** One script serves both kernels, with `RECIPE`,
+`TOPOS` and `MAX_EPOCHS` substituted into the copy that is pushed, the
+way the username and the branch are -- two near-identical files would
+drift apart, and the first run of the yesno one already showed how little
+it takes for a kernel to test something other than what was intended.
 
-It runs yesno's stages 0 to 3 and then stage 5 -- the corpus, the
+It runs the recipe's stages 0 to 3 and then stage 5 -- the corpus, the
 language directory, the features and CMVN, the topologies, and training.
 Stage 4 is skipped because it builds the decoding graphs with OpenFST,
-which the image has not got; stages 6 onward decode, and stage 7 is
-Kaldi's `decode-faster`. So this is the *training* half, which is exactly
-the half that has been Kaldi-free since the stage 0 and 1 conversion, and
-yesno is the recipe that needs no `flac` binary either because its corpus
-is plain `.wav`.
+which the image has not got, and the stage range in `run.sh` is
+contiguous, so it is two calls. That is the *training* half, which is
+the half that has been Kaldi-free since the stage 0 and 1 conversion.
 
-## What it is for, and what it is not
+## The two recipes differ in what they need and in what they prove
 
-**Not a speed claim.** yesno is 31 training utterances of a few seconds
-each, and `smoke.py` already measured the GPU at **0.26x** the CPU on a
-batch of two, where the kernel launch dominates. A corpus this small may
-well train *slower* on a T4 than on the CPU, and that would be the
-expected result rather than a disappointment. What this establishes is
-that the pipeline runs end to end on a free accelerator, which is the
-precondition for trying mini-librispeech -- where 36 minutes an epoch on
-a CI runner is the figure a GPU would actually attack.
+**yesno** needs no binary at all beyond Python: its corpus is plain
+`.wav`. Measured at 12s for stages 0 to 3 and **68s for 20 epochs** of
+`ctc`, with the validation loss falling every epoch from 3.930 to 0.360.
+It proves the pipeline runs; it proves nothing about speed, because 31
+utterances of a few seconds cannot occupy a T4 -- `smoke.py` measured the
+GPU at 0.26x the CPU on a batch of two, where the kernel launch
+dominates.
 
-**Not a source of ledger numbers**, for the reason `tools/kaggle/README.md`
-gives: Kaggle runs its own image rather than one pinned by digest, and it
-ships a different torch from CI, so a WER measured here is not comparable
-with a WER measured there.
+**mini-librispeech** is the one where a GPU could earn its place: five
+hours of audio at **20 to 36 minutes an epoch** on a four-core CI runner,
+a figure with no predictor, which has three times cost a run its
+measurement. It needs the `flac` binary, because LibriSpeech ships FLAC
+and `wav.scp` holds `flac -c -d -s ... |` -- the only non-Python
+dependency left on the training path. It fetches **458MiB**, not the
+1215MiB Kaldi's `download_lm.sh` would, because this recipe reads
+`tgsmall` alone.
 
-## The one thing it needed from the repository
+## What it is not
 
-`tools/env.sh` used to `source tools/venv/bin/activate` unconditionally,
-so `. ./env.sh || exit 1` made every recipe unrunnable wherever that venv
-had not been built -- here included. It warns and falls back to the
-Python on PATH now, which is the same fix `path.sh` had for a missing
-Kaldi and for the same reason.
+**Not a source of ledger numbers**, for the reason
+`tools/kaggle/README.md` gives: Kaggle runs its own image rather than one
+pinned by digest, and ships a different torch from CI, so nothing
+measured here is comparable with what is recorded. What *is* comparable
+is the shape of the loss curve against the same recipe's CPU run, and
+that is the thing to read.
 
 Usage
 -----
@@ -48,6 +54,7 @@ Authors:
 
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -66,9 +73,14 @@ K2_CUDA_INDEX = "https://k2-fsa.github.io/k2/cuda.html"
 #: inconsistent.
 PINNED_TORCH = "2.15.0"
 
-#: The recipe, and the corpus it fetches in stage 0.
+#: The recipe, and the corpus it fetches in stage 0. **Substituted into
+#: the copy that is pushed**, the way the username and the branch are, so
+#: one script serves both kernels rather than two near-identical files
+#: drifting apart.
 REPOSITORY = "https://github.com/ZhaoZeyu1995/BenNevis"
 RECIPE = "egs/yesno/asr"
+TOPOS = "ctc"
+MAX_EPOCHS = 20
 
 #: Which ref to clone. **Overridable, and the first run is why.** It
 #: cloned `master` while the one change this kernel needed -- `env.sh`
@@ -93,6 +105,14 @@ CHECKOUT = "/tmp/bennevis/BenNevis"
 #: `wandb` is not installed: `WANDB_MODE=disabled` is set below and the
 #: trainer falls back without it.
 DEPENDENCIES = ("kaldiio", "hydra-core", "torchinfo")
+
+#: Binaries a recipe's stage 2 needs that Kaggle's image may lack.
+#: mini-librispeech's `wav.scp` holds `flac -c -d -s ... |`, because
+#: LibriSpeech ships FLAC and Kaldi has no FLAC reader -- so the *binary*
+#: is a real dependency of the Python feature extractor, and the only
+#: non-Python one left on the training path. yesno needs none of this:
+#: its corpus is plain `.wav`.
+BINARIES = ("flac",)
 
 
 def run(command: List[str], cwd: Optional[str] = None, env=None) -> int:
@@ -241,6 +261,20 @@ def main() -> int:
     run(["git", "log", "-1", "--format=%h %s"], cwd=CHECKOUT)
     report("branch", BRANCH)
 
+    missing = [name for name in BINARIES if shutil.which(name) is None]
+    if missing:
+        report("installing", " ".join(missing))
+        run(["apt-get", "-qq", "update"])
+        if run(["apt-get", "-qq", "install", "-y", *missing]):
+            report("FAIL", f"could not install {' '.join(missing)}")
+            return 1
+        still = [name for name in missing if shutil.which(name) is None]
+        if still:
+            report("FAIL", f"{' '.join(still)} is still not on PATH")
+            return 1
+    for name in BINARIES:
+        report(name, shutil.which(name) or "absent")
+
     recipe = os.path.join(CHECKOUT, RECIPE)
     environment = dict(os.environ)
     environment.update(
@@ -271,9 +305,9 @@ def main() -> int:
             "--stop_stage",
             "5",
             "--topos",
-            "ctc",
+            TOPOS,
             "--hydra_opts",
-            "trainer.max_epochs=20",
+            f"trainer.max_epochs={MAX_EPOCHS}",
         ],
         cwd=recipe,
         env=environment,
@@ -282,11 +316,15 @@ def main() -> int:
     if status:
         report("FAIL", f"training failed after {elapsed:.0f}s")
         return 1
-    report("OK", f"trained ctc for 20 epochs in {elapsed:.0f}s")
+    report(
+        "OK",
+        f"trained {TOPOS} for {MAX_EPOCHS} epochs in {elapsed:.0f}s "
+        f"({elapsed / MAX_EPOCHS:.1f}s an epoch)",
+    )
 
     # The loss curve, which is the thing worth reading: it says the model
     # learned rather than merely that the process exited zero.
-    log = os.path.join(recipe, "exp", "rnnp-ctc", "train.log")
+    log = os.path.join(recipe, "exp", f"rnnp-{TOPOS}", "train.log")
     if os.path.isfile(log):
         with open(log, "r", encoding="utf-8", errors="replace") as handle:
             epochs = [line.strip() for line in handle if "valid loss" in line]

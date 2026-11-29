@@ -1,7 +1,7 @@
 {
   "id": "YOUR_KAGGLE_USERNAME/bennevis-yesno-on-a-gpu",
   "title": "BenNevis yesno on a GPU",
-  "code_file": "yesno.py",
+  "code_file": "train.py",
   "language": "python",
   "kernel_type": "script",
   "is_private": true,
