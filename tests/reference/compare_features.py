@@ -145,12 +145,35 @@ TOLERANCES = {
     # statistics above and so from identical inputs. **Not exact**, for
     # the reason immediately above: a float32-sized difference in the
     # second moment reaches the scale through `1 / sqrt(var)`, amplified
-    # by the cancellation in `E[x^2] - E[x]^2`. Measured 9.537e-07
-    # absolute on yesno. Still two orders tighter than the 1e-4 the
-    # features themselves are gated at in CLAUDE.md, so it remains the
-    # line that says whether the statistics' disagreement can reach a
-    # feature.
-    "normaliser": 1e-5,
+    # by the cancellation in `E[x^2] - E[x]^2`.
+    #
+    # **Relative, and that is the third correction this gate has needed.**
+    # It was 1e-5 *absolute*, which fitted yesno's 9.537e-07 and
+    # train_clean_5's, and failed run 46284621450 on dev_clean_2 at
+    # 1.907e-05. The number says what it is before the arithmetic does:
+    # 1.907e-05 is exactly **five float32 ULPs** of a value in [32, 64),
+    # and dev_clean_2's worst offset is **42.5** where
+    # train_clean_5's is 14.5 -- whose ULP is 9.537e-07, which is the
+    # figure that passed. So the old bound was asking two float32
+    # quantities of magnitude 40 to agree to better than their own
+    # resolution, and which data set it fitted was decided by how loud
+    # the speakers were.
+    #
+    # The bound is 1e-4 relative because the mechanism says so, measured
+    # on the committed statistics rather than fitted to the failure: the
+    # statistics agree to 7.1e-08 relative, and the cancellation
+    # amplifies that by `E[x^2] / var`, which reaches **1,811** on
+    # dev_clean_2 and 210 on train_clean_5. That is 1.29e-04 in the
+    # variance, and the square root halves it into the scale, so the
+    # arithmetic permits **6.4e-05** and the offset inherits the same
+    # because the mean it multiplies is exact. 1e-4 is therefore the
+    # mechanism's figure with a margin of 1.6, not a number fitted to the
+    # failure -- and `tests/reference/test_compare_features.py` asserts
+    # that product rather than restating it, so a corpus with a worse
+    # cancellation fails the test rather than the nightly. A real error is still caught: an 0.01-nat shift in a
+    # mean moves the offset by 0.01 / sigma, which is several times 1e-4
+    # relative for every speaker here.
+    "normaliser": 1e-4,
 }
 
 
@@ -699,9 +722,18 @@ def compare(recipe: Path, data: Path) -> bool:
                 store[key] = np.stack(
                     [scale, (-(mean * (1.0 / np.sqrt(variance)))).astype(np.float32)]
                 )
+        # Relative, with the same denominator convention as the
+        # statistics line above: an absolute bound on a float32 value of
+        # magnitude 40 is a bound below its own ULP.
+        scaled_norm = {
+            key: np.abs(mine_norm[key] - their_norm[key])
+            / np.maximum(np.abs(their_norm[key]), 1.0)
+            for key in common
+        }
+        zero_norm = {key: np.zeros_like(scaled_norm[key]) for key in common}
         passed &= report(
-            "the float32 scale and offset",
-            worst_difference(mine_norm, their_norm, common),
+            "the float32 scale and offset (relative)",
+            worst_difference(scaled_norm, zero_norm, common),
             TOLERANCES["normaliser"],
         )
 

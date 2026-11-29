@@ -28,7 +28,7 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2026
 """
 
-import importlib.util
+import types
 from pathlib import Path
 
 import pytest
@@ -52,9 +52,23 @@ def load_gate():
         functions that need it.
     """
     path = REPO_ROOT / "tests" / "reference" / "compare_features.py"
-    spec = importlib.util.spec_from_file_location("compare_features", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
+    # **Compiled from the source text, not `exec_module`**, and the
+    # reason is a mutation that went invisible twice in one day.
+    # `SourceFileLoader` validates `__pycache__` against the source's
+    # size and modification time, and the mutation that matters here --
+    # `"normaliser": 1e-4` to `1e-5` -- changes neither. A restored file
+    # was served from stale bytecode, so the suite reported a failure
+    # against code that was no longer there and would equally have
+    # reported a pass against a mutation that was.
+    # `tests/kaggle/conftest.py` carries the same fix for the same
+    # reason: **a test that loads code by path can be reading a cached
+    # copy of it.**
+    module = types.ModuleType("compare_features")
+    module.__file__ = str(path)
+    exec(  # noqa: S102
+        compile(path.read_text(encoding="utf-8"), str(path), "exec"),
+        module.__dict__,
+    )
     return module
 
 
@@ -380,3 +394,119 @@ class TestWhyTheStatisticsAreNotBitIdentical:
             f"{theirs_error:.3e}; the claim that ours is the more accurate "
             f"side is what justifies not matching it"
         )
+
+
+class TestWhyTheNormaliserIsGatedRelatively:
+    """
+    The explanation behind `TOLERANCES["normaliser"]`, measured.
+
+    This gate has now been wrong three times with the code under it right
+    every time: a uniform-grid assumption about an 8-bit scheme that is
+    piecewise, a bit-exactness assumption about an accumulator that
+    rounds, and an **absolute** bound on a float32 quantity whose own
+    resolution is coarser than the bound. The pattern worth naming is
+    that each wrong premise was about the *measurement*, and each was
+    settled by reading the arithmetic rather than by moving a number.
+
+    The arithmetic here: Kaldi squares in float32, so the second moment
+    differs at float32 epsilon; `var = E[x^2] - E[x]^2` cancels, which
+    amplifies that relative difference by `E[x^2] / var`; and the scale
+    and offset are then **stored in float32**, so what comes out can
+    differ by a few ULPs of a number whose magnitude is tens.
+    """
+
+    #: Measured on the committed mini-librispeech statistics, per
+    #: speaker, worst over the 80 dimensions. `dev_clean_2` and
+    #: `train_clean_5` differ by nearly an order of magnitude in both,
+    #: which is exactly why an absolute bound fitted one and failed the
+    #: other.
+    AMPLIFICATION = {"dev_clean_2": 1811.0, "train_clean_5": 210.0}
+    WORST_OFFSET = {"dev_clean_2": 42.5, "train_clean_5": 14.5}
+
+    def test_the_failure_was_a_small_multiple_of_an_ulp(self):
+        """
+        1.907e-05, the figure that failed run 46284621450, is five ULPs
+        of a float32 in [32, 64) -- and dev_clean_2's worst offset is
+        42.5. A difference that is an exact small multiple of the
+        representation's resolution is the representation, not the code.
+        """
+        observed = 1.9073486e-05
+        ulp = np.spacing(np.float32(self.WORST_OFFSET["dev_clean_2"]))
+        assert ulp == pytest.approx(3.814697e-06, rel=1e-6)
+        assert observed / ulp == pytest.approx(5.0, abs=1e-6)
+
+    def test_the_figure_that_passed_was_one_ulp(self):
+        """
+        And `train_clean_5` reported 9.537e-07, which is one ULP at its
+        own worst offset of 14.5. The two data sets were never agreeing
+        to the same accuracy; the bound simply sat between them.
+        """
+        ulp = np.spacing(np.float32(self.WORST_OFFSET["train_clean_5"]))
+        assert 9.5367432e-07 / ulp == pytest.approx(1.0, abs=1e-6)
+
+    def test_the_old_absolute_bound_was_below_the_resolution(self):
+        """
+        The bound was 1e-5 absolute, and one ULP at dev_clean_2's worst
+        offset is 3.8e-06 -- so it allowed **two** ULPs of disagreement
+        on a quantity two different arithmetic paths produce. That is not
+        a tolerance, it is a coin toss.
+        """
+        ulp = np.spacing(np.float32(self.WORST_OFFSET["dev_clean_2"]))
+        assert 1e-5 / ulp < 3.0
+
+    @pytest.mark.parametrize("corpus", ["dev_clean_2", "train_clean_5"])
+    def test_the_relative_bound_follows_from_the_amplification(self, corpus):
+        """
+        The statistics are gated at 1e-6 relative and measured at
+        7.1e-08. The cancellation multiplies that by `E[x^2] / var` on
+        its way into the variance, and the **square root halves it
+        again** on the way into the scale -- which the first version of
+        this test forgot, and which is the difference between 1.29e-04
+        and 6.4e-05. The offset inherits the scale's relative error
+        because the mean it multiplies is exact.
+        """
+        measured_statistics = 7.114e-08
+        in_variance = measured_statistics * self.AMPLIFICATION[corpus]
+        # d(1/sqrt(v))/(1/sqrt(v)) = -(1/2) dv/v.
+        implied = in_variance / 2.0
+        gate = load_gate()
+        assert implied <= gate.TOLERANCES["normaliser"], (
+            f"{corpus}: the arithmetic permits {implied:.2e} relative and "
+            f"the gate allows {gate.TOLERANCES['normaliser']:.0e}"
+        )
+        # And not absurdly loose either: an order of magnitude of margin
+        # over the worst corpus, not three.
+        assert gate.TOLERANCES["normaliser"] <= 100 * implied
+
+    def test_a_real_error_still_fails_it(self):
+        """
+        The bound has to catch a defect, which is the half of a widening
+        that is easy to forget. An 0.01-nat shift in a mean -- far below
+        what a broken feature pipeline would do -- moves the offset by
+        `0.01 / sigma`, and relative to an offset of `mean / sigma` that
+        is `0.01 / mean`, which for log-mel means of tens is several
+        times the bound.
+        """
+        mean, sigma = 20.0, 0.5
+        offset = mean / sigma
+        shifted = (mean + 0.01) / sigma
+        relative = abs(shifted - offset) / abs(offset)
+        # 5e-04 against a bound of 1e-04: five times, which is the
+        # honest figure. The first version of this test asserted ten and
+        # was simply wrong about its own arithmetic -- `0.01 / mean` does
+        # not depend on sigma at all, so the margin is 0.01/20 over 1e-4
+        # and nothing can be done to widen it but a tighter bound.
+        assert relative == pytest.approx(0.01 / mean, rel=1e-3)
+        assert relative > 2 * load_gate().TOLERANCES["normaliser"], relative
+
+    def test_the_gate_compares_relatively(self):
+        """
+        Pinning the units themselves: the report's own label has to say
+        so, because the next reader will compare the printed number with
+        the tolerance and needs to know which it is.
+        """
+        source = (REPO_ROOT / "tests" / "reference" / "compare_features.py").read_text(
+            encoding="utf-8"
+        )
+        assert '"the float32 scale and offset (relative)"' in source
+        assert "np.maximum(np.abs(their_norm[key]), 1.0)" in source

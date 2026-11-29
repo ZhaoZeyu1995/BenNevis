@@ -680,6 +680,21 @@ tolerances chosen per layer:
   entirely still passed. The graph that catches it is final both after
   `A` and after `A B`. A rejection test proves nothing unless the thing
   it forbids was reachable.
+  **That verdict has been re-established with a corrected probe, which
+  it needed.** `weight_of_label_sequence` returned `cost + final_arc` on
+  the first accepting arc it met, and Dijkstra guarantees the *popped*
+  state's cost is minimal rather than that cost plus a final arc -- so a
+  state reached for 0.682 whose final arc costs 0.649 was answered
+  before one reached for 0.696 whose final arc costs 0.014. Measured on
+  a generated graph: **1.331 reported where 0.696 was available**. Every
+  LG and TLG verdict in this file was obtained with that probe, so run
+  46284621450 re-ran the gate with the fix, and the verdict stands --
+  **LG agreed on 24 sequences and TLG on 24, within 0.0009765625 per
+  arc**, now on true minima. The defect was found by the minimisation
+  tests rather than by the gate, which is worth noting: the gate
+  compares two graphs through one probe, so a probe that overestimates
+  both sides agrees with itself.
+
   **And with all that, the gate has given its verdict: our LG is
   equivalent to Kaldi's on mini-librispeech.** Run 45567166522 compared
   all 24 lexicon-drawn sequences in 148.9s and agreed on every one,
@@ -3204,13 +3219,47 @@ cannot be asserted in tier 1b and the failure modes can.
   float32-sized, that it does **not** reach the mean, and that our error
   against an exact reference is no larger than Kaldi's. A difference
   bigger than float32 epsilon, or one that moves the mean, still fails.
-  Worth keeping in view: this gate has now been wrong twice and the code
-  under it right both times. The first was a uniform-grid assumption
+  **It has now been wrong a third time, and the number said so before
+  the arithmetic did.** Run 46284621450 failed the normaliser line at
+  **1.907e-05** against a 1e-5 bound -- and 1.907e-05 is exactly **five
+  float32 ULPs** of a value in [32, 64), while `dev_clean_2`'s worst
+  offset is **42.5**. `train_clean_5` passed the same run at 9.537e-07,
+  which is **one ULP** at its own worst offset of 14.5. So the bound was
+  absolute where the quantity is a float32 of magnitude tens: it was
+  asking two different arithmetic paths to agree to better than the
+  representation's own resolution, and which data set it fitted was
+  decided by how loud the speakers were.
+  The bound is **relative at 1e-4** now, and it comes from the mechanism
+  rather than from the failure. The statistics agree to 7.1e-08
+  relative; the cancellation in `E[x^2] - E[x]^2` amplifies that by
+  `E[x^2] / var`, measured at **1,811** on `dev_clean_2` and 210 on
+  `train_clean_5`; and the square root halves it into the scale -- so the
+  arithmetic permits **6.4e-05** and 1e-4 is that with a margin of 1.6.
+  `tests/reference/test_compare_features.py` asserts that product rather
+  than restating the number, so a corpus with a worse cancellation fails
+  a tier 1 test rather than a nightly. An 0.01-nat shift in a mean is
+  still caught at 5x the bound, which is the half of a widening that is
+  easy to forget.
+  **And a test that loads code by path can be reading a cached copy of
+  it.** Both of this gate's tests and the Kaggle kernel's load a script
+  with `spec_from_file_location`, and `SourceFileLoader` validates
+  `__pycache__` on the source's **size and modification time** -- while
+  the mutations that matter here, `1e-4` to `1e-5` and `NGPU = 0` to
+  `NGPU = 1`, change neither. A restored file was served from stale
+  bytecode twice in one day, so the suite failed against code that was
+  no longer there and would equally have passed against a mutation that
+  was. Both loaders compile the source text now. This belongs with the
+  other tests that could not fail.
+  Worth keeping in view: this gate has now been wrong three times and
+  the code under it right every time. The first was a uniform-grid assumption
   about an 8-bit scheme that is piecewise; the second was a
-  bit-exactness assumption about an accumulator that rounds. **Both were
-  settled by reading the C++ rather than by adjusting a number**, which
-  is the only reason either correction is a finding rather than a
-  widening.
+  bit-exactness assumption about an accumulator that rounds; the third
+  was an absolute bound on a quantity whose own resolution is coarser
+  than the bound. **All three were settled by reading the arithmetic
+  rather than by adjusting a number**, which is the only reason any of
+  the corrections is a finding rather than a widening -- and the shape
+  they share is that each wrong premise was about the *measurement*
+  rather than about the pipeline.
 
 - **A free Kaggle GPU trains mini-librispeech 4.2x to 7.5x faster than a
   CI runner, and trains it equivalently.** `tools/kaggle/train.py` runs a
