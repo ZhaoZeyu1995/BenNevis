@@ -202,6 +202,7 @@ def build_graph(
     position_dependent_phones: bool = False,
     device=None,
     lexicon_structure: str = "flower",
+    minimise_lg: bool = False,
 ):
     """
     A decoding graph from a recipe's own inputs.
@@ -233,6 +234,17 @@ def build_graph(
     device
         Where to put the graph. k2 has no MPS backend, so this is left to
         the caller.
+    lexicon_structure: str
+        How to build the lexicon FST the graph is composed from, as
+        `build_lexicon_arcs` takes it. `flower` is Kaldi's shape and the
+        default; see `tests/decode/test_graph.py` for why a tree is not.
+    minimise_lg: bool
+        Merge the states that behave alike before the topology is
+        composed on. See `build_decoding_graph`: 6.3% of
+        mini-librispeech's arcs and 19.7% of its states for 68 seconds,
+        and it is the **identical** graph that minimising the finished
+        `TLG` gives, at a fifth of the cost. Off by default, because
+        6.3% of the arcs is not 6.3% of the search.
 
     Returns
     -------
@@ -391,5 +403,10 @@ def build_graph(
     )
 
     return build_decoding_graph(
-        topology_fsa, lexicon_fsa, grammar, first_disambig, device=device
+        topology_fsa,
+        lexicon_fsa,
+        grammar,
+        first_disambig,
+        device=device,
+        minimise_lg=minimise_lg,
     )

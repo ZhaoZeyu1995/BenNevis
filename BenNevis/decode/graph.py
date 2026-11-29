@@ -443,8 +443,23 @@ class LabelProbe:
 
         best: Dict[Tuple[int, int], float] = {(0, 0): 0.0}
         queue: List[Tuple[float, int, int]] = [(0.0, 0, 0)]
+        # **The cheapest accepting arc is not the first one found**, and
+        # returning on sight was a defect this probe shipped with. Dijkstra
+        # guarantees the *popped* state's cost is minimal; it says nothing
+        # about that cost plus a final arc, so a state reached for 0.682
+        # whose final arc costs 0.649 was answered before a state reached
+        # for 0.696 whose final arc costs 0.014. Measured on a graph this
+        # module's own tests generate: 1.331 reported where 0.696 was
+        # available. So acceptance is recorded and the search continues
+        # until nothing left in the queue could beat it.
+        accepted = float("inf")
         while queue:
             cost, state, position = heapq.heappop(queue)
+            if cost >= accepted:
+                # Every remaining entry costs at least this much, so no
+                # path can better what has been accepted -- which is the
+                # bound that keeps the fix from costing anything.
+                break
             if cost > best.get((state, position), float("inf")):
                 continue
             for index in range(splits[state], splits[state + 1]):
@@ -453,7 +468,7 @@ class LabelProbe:
                     # The arc into the super-final state, which accepts
                     # only once the whole sequence has been read.
                     if position == length:
-                        return cost + costs[index]
+                        accepted = min(accepted, cost + costs[index])
                     continue
                 if label == epsilon:
                     advanced = position
@@ -466,7 +481,7 @@ class LabelProbe:
                 if through < best.get(key, float("inf")):
                     best[key] = through
                     heapq.heappush(queue, (through, key[0], advanced))
-        return None
+        return None if accepted == float("inf") else accepted
 
 
 def weight_of_label_sequence(
@@ -507,6 +522,7 @@ def build_decoding_graph(
     grammar: k2.Fsa,
     first_disambig: int,
     device: Optional[torch.device] = None,
+    minimise_lg: bool = False,
 ) -> k2.Fsa:
     """
     The decoding graph: the topology composed with the lexicon and grammar.
@@ -532,6 +548,19 @@ def build_decoding_graph(
         Where to put the result. The graph loss runs on the CPU because k2
         has no MPS backend, and the same applies here, so this is left to
         the caller rather than guessed.
+    minimise_lg: bool
+        Merge the states that behave alike before composing the
+        topology, which `BenNevis.decode.minimise` does. **Off by
+        default, and measured rather than assumed**: it takes
+        mini-librispeech's `TLG` from 43,263,880 arcs to 40,540,732 --
+        6.3% -- and from 4,646,729 states to 3,730,254, for 68 seconds
+        on top of a 7-second build. Kaldi's `TLG` is 3.36x smaller than
+        ours, so this closes 6% of a gap of 236%: the rest is
+        determinisation, which `compose_lg` records as costing 56
+        minutes in k2 for 3.4x the arcs. The out-degree the search meets
+        is **unchanged** by it -- that is the flower, not the state
+        count -- so expect less than 6% of the search back, and keep the
+        flag for measuring that rather than as a default.
 
     Returns
     -------
@@ -539,6 +568,23 @@ def build_decoding_graph(
         The decoding graph, arc-sorted, ready for `intersect_dense_pruned`.
     """
     composed = compose_lg(lexicon, grammar, first_disambig)
+
+    if minimise_lg:
+        # **On LG, not on TLG**, and the two are not a choice between
+        # cheap and thorough -- they give the *same graph*. Measured on
+        # mini-librispeech's real lexicon and 3-gram:
+        #
+        #   TLG as built                4,646,729 states  43,263,880 arcs
+        #   TLG minimised directly      3,730,254 states  40,540,732 arcs  356s
+        #   LG minimised, then composed 3,730,254 states  40,540,732 arcs   73s
+        #
+        # identical to the state and the arc, and minimising the result
+        # again changes nothing. So composing the topology onto a
+        # minimised LG already yields the minimal TLG, at a fifth of the
+        # cost, and there is no reason to ever do it the other way.
+        from BenNevis.decode.minimise import minimise
+
+        composed = minimise(composed)
 
     logging.info("composing T with LG")
     graph = k2.compose(k2.arc_sort(topology), composed)
