@@ -1382,6 +1382,37 @@ levels:
 | lead 1.2 | 18.50 | 8.30 | 3.09 |
 | identical words | -- | **12 of 12** | 11 of 12 |
 
+**Two more levers were tried and neither pays, and between them they
+say what the next one has to look like.**
+
+**The emitting prefix: 40% fewer arcs, no speed, 222MiB.** Only **32% to
+36%** of the emitting arcs gathered survive the beam, in every acoustic
+condition tried, so two thirds of that gather is waste -- and an
+admissible bound exists, by the same argument the non-emitting prefix
+rests on. A candidate costs `token + arc + acoustic[label]`, no label
+scores better than the frame's best, and the cutoff can be bounded from
+above by any *achievable* candidate, which the cheapest arc of the
+cheapest token gives for one lookup -- which is exactly what
+`next_weight_cutoff` is for in `FasterDecoder`. Built, with the arcs
+cost-ordered per state and the surviving set provably identical: the
+293-graph oracle passed with it on by default, and on the real graph it
+cut 40,258 emitting arcs a frame to 25,322 with the words identical on
+every utterance. **It measured 0.96x to 1.00x.** The bound's own
+`searchsorted` makes some 4,570 random lookups a frame into a 155MiB
+key, which costs about what the 18,000 arcs it skips cost. Reverted.
+
+**And the cost is not a fixed overhead, which was the next hypothesis
+and is also wrong.** Sweeping `max_active` from 1 to 5,000 on the real
+graph: 0.134 ms a frame at 159 arcs, 3.247 at 60,116, so **52
+nanoseconds an arc marginal and 4% of a frame fixed**. The time is
+proportional to arcs after all.
+So arc count is the right target, and the lesson is about the
+*mechanism*: **a bound only pays if it is cheaper than the arcs it
+skips.** `closure_beam` is a scalar comparison against an array the
+search was going to touch anyway and wins 2.5x; the emitting prefix adds
+a 155MiB random-access array and wins nothing. That is the test to apply
+to the next idea before building it.
+
 **The parameter-free form was tried first and does nothing**, which is
 worth recording because it looked obviously right. `_cutoff` is faithful
 to Kaldi's `GetCutoff` -- an exact `kthvalue`, not an easing loop -- so
