@@ -130,6 +130,56 @@ It is a **script** kernel rather than a notebook on purpose: the source is
 then a reviewable, diffable `.py` in the repository instead of JSON with
 outputs baked in, and the same file runs locally.
 
+## What the GPU is worth, measured
+
+`train.py` runs a recipe's stages 0 to 3 and then stage 5 -- the training
+half, which is the half that needs no Kaldi. Both recipes have now run.
+
+**yesno proves the pipeline and nothing about speed.** Stages 0 to 3 in
+12s and **20 epochs in 68s**, validation loss falling every epoch from
+3.930 to 0.360. 31 utterances of a few seconds cannot occupy a T4, and
+`smoke.py` had already measured the GPU at 0.26x the CPU on a batch of
+two where the kernel launch dominates.
+
+**mini-librispeech is where it pays**, and the figure is large:
+
+| | |
+| --- | --- |
+| stages 0 to 3, including a 458MiB download | **535s** |
+| 8 epochs of `ctc` | **2301s -- 4.8 minutes an epoch** |
+| the same recipe on a four-core CI runner | **20 to 36 minutes an epoch** |
+| so | **4.2x to 7.5x** |
+
+`flac` was absent from the image and the kernel installed it, rather than
+failing inside stage 2 with a shell error; it is the only non-Python
+dependency left on the training path, because LibriSpeech ships FLAC and
+`wav.scp` holds `flac -c -d -s ... |`.
+
+**The result worth more than the speed is that the loss curve tracks the
+CPU run.** Same recipe, same eight epochs, different device and a
+different torch:
+
+| epoch | CI, CPU | Kaggle, T4 |
+| --- | --- | --- |
+| 1 | 4.5318 | 4.5247 |
+| 2 | 2.8998 | 2.8909 |
+| 3 | 2.3510 | 2.3616 |
+| 4 | 2.1049 | 2.1174 |
+| 5 | 1.9717 | 1.9879 |
+| 6 | 1.8920 | 1.8904 |
+| 7 | 1.8555 | 1.8669 |
+| 8 | **1.8279** | **1.8287** |
+
+Worst divergence 0.016 at epoch 5 and the last epoch agreeing to
+**0.0008**, which says the GPU lane trains *equivalently* rather than
+merely quickly. That is the claim `smoke.py`'s loss comparison was built
+to make at the level of a single batch, confirmed over a real run.
+
+**Neither run produced a WER**, because stage 4 builds the decoding
+graphs with OpenFST and the image has not got it. So what is established
+is training, not the end-to-end recipe -- and the WERs in
+`tests/golden/wer/` remain CI's to measure, for the reason below.
+
 ## What it is not
 
 **Not a gate, and not a source of ledger numbers.** A pull request cannot
