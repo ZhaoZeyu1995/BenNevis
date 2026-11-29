@@ -233,11 +233,32 @@ def main(argv=None) -> int:
         "states to 3,730,254, for 68s on top of a 7s build -- and this "
         "order gives the *identical* graph that minimising the finished "
         "TLG gives, in a fifth of the time. It is off by default because "
-        "6.3% of the arcs is not 6.3% of the search: the out-degree the "
+        # Doubled, because argparse %-formats a help string and a bare
+        # `% o` reads as an octal conversion -- which made `--help`
+        # itself raise `TypeError: %o format: an integer is required`.
+        "6.3%% of the arcs is not 6.3%% of the search: the out-degree the "
         "search meets is the lexicon's flower, which this does not "
         "touch. Kept so the measurement is repeatable",
     )
     parser.add_argument("--beam", type=float, default=32.0)
+    parser.add_argument(
+        "--closure-beam",
+        type=float,
+        default=None,
+        help="a separate, tighter beam for the non-emitting closure. The "
+        "closure is handed the emitting pass's cutoff, as Kaldi hands "
+        "`ProcessNonemitting` its own, and that does not blow up for "
+        "Kaldi because a determinised graph has few epsilon arcs -- ours "
+        "has 23.8 million, because label factoring puts one behind every "
+        "group it makes. Profiled on the real graph the closure grows the "
+        "token list to some 74,000 and the frame's cap then keeps 4,570, "
+        "so 94%% dies in the same frame. Pruning it is sound because a "
+        "residual is non-negative: nothing a token reaches is cheaper "
+        "than the token. Measured on synthetic acoustics, 24 is 2.0x to "
+        "2.6x faster with the same words on every utterance tried and 16 "
+        "is 4x to 6x; the default is unset until that is confirmed on "
+        "real posteriors with a WER",
+    )
     parser.add_argument("--max_active", type=int, default=5000)
     parser.add_argument("--min_active", type=int, default=20)
     parser.add_argument(
@@ -362,6 +383,7 @@ def main(argv=None) -> int:
             idx2word,
             acoustic_scale=args.acoustic_scale,
             beam=args.beam,
+            closure_beam=args.closure_beam,
             max_active=args.max_active,
             min_active=args.min_active,
         )

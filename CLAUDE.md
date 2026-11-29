@@ -1308,6 +1308,60 @@ gives the same WER as 32 at 1.7x the speed and lands at 14,012 candidate
 arcs a frame, *below* Kaldi's ~18,300 — but that is measured on
 calibrated synthetic acoustics, and tuning a default on those is the
 thing this file warns about everywhere else. The real run decides it.
+**And the profile says where that extra work goes: the non-emitting
+closure.** With the posteriors in hand the decoder was profiled on the
+real 43,263,880-arc graph against synthetic acoustics *peaked on a path
+the graph really accepts* -- peaking on a random token per frame is not a
+calibrated model but noise, and measures 69,689 active tokens at
+`max_active` 5000, which is how that mistake announces itself. Sweeping
+how confident the acoustics are, at beam 32 and `max_active` 5000:
+
+| lead over the runner-up | ms a frame | closure tokens | capped | non-emitting arcs |
+| --- | --- | --- | --- | --- |
+| 13.1 nats | 2.17 | 36,088 | 2,841 | 39,406 |
+| 9.1 | **1.91** | 29,490 | 2,753 | 34,401 |
+| 5.1 | 5.44 | 67,845 | 4,678 | 150,912 |
+| 3.1 | 9.55 | 74,413 | 4,478 | 358,832 |
+| 1.2 | **21.76** | 75,240 | 4,554 | **992,128** |
+| 0.4 | 22.09 | 59,263 | 4,766 | 1,009,490 |
+
+So **11x in time as the posteriors flatten**, and the non-emitting pass
+grows **30x** where the emitting pass grows 7x. The capped token count
+barely moves, which is the finding: `max_active` works on the closure's
+*output* and nothing bounds the closure that produces it. The closure
+grows the token list to some 74,000 and the frame's own cap then keeps
+4,570, so **94% of what it expands dies in the same frame**.
+That is our regime rather than a corner. A 46% to 66% WER model has flat
+posteriors by construction, so the recipe decodes at the bottom of that
+table and the beam figures above were taken near the top.
+**`ProcessNonemitting` is handed the emitting cutoff in Kaldi too**, and
+it does not blow up there because a determinised graph has few epsilon
+arcs. Ours has **23.8 million**, because label factoring puts a
+non-emitting arc behind every group it makes -- which is the flower's
+out-degree arriving in a second place once determinisation is skipped.
+**So the closure wants its own beam, and pruning it is sound rather than
+a trick**: a residual is non-negative, so nothing a token reaches is
+cheaper than the token, and a token already dearer than
+`best + closure_beam` cannot produce anything that is not. Measured on
+the same synthetic acoustics, over twelve utterances at three sharpness
+levels:
+
+| | shipped | closure beam 24 | closure beam 16 |
+| --- | --- | --- | --- |
+| lead 9.1 | 3.35 ms | 2.04 ms | 0.80 ms |
+| lead 3.1 | 10.78 | 4.28 | 2.27 |
+| lead 1.2 | 18.50 | 8.30 | 3.09 |
+| identical words | -- | **12 of 12** | 11 of 12 |
+
+**`closure_beam` is therefore implemented and off by default**, which is
+not timidity: the words are identical on every utterance tried at 24,
+and "every utterance tried" is twelve synthetic ones. A default that
+changes the search wants a WER on real posteriors, which is the next
+measurement rather than a conclusion. The factoring threshold was swept
+first and is *not* the lever -- 2, 8, 32 and 128 all land within 4% of
+each other on flat acoustics, trading 20,289 emitting arcs for 138,626
+while the non-emitting count stays near 820,000.
+
 **The real run has decided it, and the table above is optimistic by 2.5
 to 4x.** The figures in it -- 1.70 ms a frame, 1.02 seconds an utterance,
 and the claim that `--nj 8` does all 1,089 in six minutes -- were

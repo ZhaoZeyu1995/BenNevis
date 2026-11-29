@@ -566,3 +566,76 @@ class TestTheNonEmittingPrefix:
             graph, beam=2.0 - 1.0 / 32, max_active=10**9, min_active=0
         )
         assert tighter.decode(peaked([1, 4], num_tokens=5)) != [3, 9]
+
+
+@pytest.mark.k2
+class TestTheClosureHasItsOwnBeam:
+    """
+    `closure_beam` bounds the non-emitting pass, and it is a beam rather
+    than a trick.
+
+    **Why it exists.** `ProcessNonemitting` is handed the emitting pass's
+    cutoff in Kaldi too, and it does not blow up there because a
+    determinised graph has few epsilon arcs. Ours has 23.8 million on
+    mini-librispeech, because label factoring puts a non-emitting arc
+    behind every group it makes -- the flower's out-degree, arriving in
+    another place once determinisation is skipped. Profiled on that real
+    graph, the closure grows the token list to some 74,000 and the
+    frame's own cap then keeps 4,570: **94% of what it expands dies in
+    the same frame.**
+
+    **Why pruning it is sound.** A residual is non-negative, so every
+    descendant of a token costs at least what the token costs, and a
+    token already dearer than `best + closure_beam` cannot produce
+    anything that is not. That makes this an ordinary beam with the
+    ordinary trade, and the tests below pin the two halves of that: it
+    must *bound* the work, and it must not change an answer that the
+    wider beam would have kept.
+    """
+
+    @staticmethod
+    def built():
+        """The shape factoring exists for, which is where a closure is."""
+        return SearchGraph.from_fsa(graph_from(PARALLEL), factor_threshold=2)
+
+    def test_it_is_off_by_default(self):
+        """
+        The shipped behaviour is the emitting pass's own cutoff, because
+        turning this on is a measured decision about WER.
+        """
+        assert ViterbiDecoder(self.built()).closure_beam is None
+
+    @pytest.mark.parametrize("value", [0.0, -1.0])
+    def test_a_non_positive_beam_is_refused(self, value):
+        with pytest.raises(ValueError, match="closure_beam must be positive"):
+            ViterbiDecoder(self.built(), closure_beam=value)
+
+    def test_a_wide_beam_changes_nothing(self):
+        """
+        A closure beam at or above the frame's own cutoff cannot prune
+        anything, so the answer and the arc counts must be identical --
+        which is what makes the parameter safe to add.
+        """
+        graph, scores = self.built(), peaked([1, 1], num_tokens=5)
+        shipped = ViterbiDecoder(graph, **UNPRUNED)
+        wide = ViterbiDecoder(graph, closure_beam=1e6, **UNPRUNED)
+        assert shipped.decode(scores) == wide.decode(scores)
+        assert (
+            shipped.counters["non_emitting"] == wide.counters["non_emitting"]
+        ), "a beam that prunes nothing must evaluate the same arcs"
+
+    def test_a_tight_beam_bounds_the_closure(self):
+        """
+        And the other half: it has to actually prune. Counted rather than
+        timed, for the reason the counters exist -- a timing cannot be
+        asserted, and candidate arcs a frame is the quantity this is for.
+        """
+        graph, scores = self.built(), peaked([1, 1], num_tokens=5)
+        shipped = ViterbiDecoder(graph, **UNPRUNED)
+        shipped.decode(scores)
+        tight = ViterbiDecoder(graph, closure_beam=1e-3, **UNPRUNED)
+        tight.decode(scores)
+        assert tight.counters["non_emitting"] < shipped.counters["non_emitting"], (
+            "a closure beam of a thousandth of a nat evaluated as many arcs "
+            "as no beam at all, so it is not reaching the prefix search"
+        )
