@@ -72,7 +72,7 @@ K2_CUDA_INDEX = "https://k2-fsa.github.io/k2/cuda.html"
 #: never installed over Kaggle's own torch -- replacing that is a
 #: multi-gigabyte download that can leave the image's CUDA setup
 #: inconsistent.
-PINNED_TORCH = "2.15.0"
+PINNED_TORCH = "2.11.0"
 
 #: The recipe, and the corpus it fetches in stage 0. **Substituted into
 #: the copy that is pushed**, the way the username and the branch are, so

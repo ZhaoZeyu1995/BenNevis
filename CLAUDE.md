@@ -1485,9 +1485,12 @@ out-degree and the 1.64x of per-arc torch overhead that no graph change
 reaches. Nothing above needs revising except the six-minute claim, which
 should be read as twenty.
 Two things to keep attached to those numbers. The sweep ran on Kaggle,
-whose torch is 2.11.0 against CI's 2.15.0 and whose four cores are not
-the runner's, so the **ratios** transfer and the absolute seconds do
-not. And all four shard counts produced **byte-identical hypotheses**
+whose torch was 2.11.0 against CI's 2.15.0 at the time and whose four
+cores are not the runner's, so the **ratios** transfer and the absolute
+seconds do not. **The torch half of that is closed** -- CI and the image
+pin 2.11.0 now, see the pin entry below -- and the cores half is not, so
+a re-run of this sweep would make the seconds comparable for the first
+time. And all four shard counts produced **byte-identical hypotheses**
 and the same 59.05%, which is the first time that documented property
 has been checked on real acoustics rather than on a contiguous split's
 accident.
@@ -1767,6 +1770,43 @@ cause. The image's dependency list is derived from `pyproject.toml` by
 `docker/deps.py` rather than written into the Dockerfile, for the same
 reason. The image is built only when `docker/`, `pyproject.toml` or its
 workflow changes.
+
+**The pin is torch 2.11.0 and `k2==1.24.4.dev20261124+cpu.torch2.11.0`,
+and it was moved to Kaggle's torch rather than the other way round.**
+The free GPU lane runs Kaggle's own image, which ships what it ships, so
+adopting it was the only alignment available -- and the wheel
+`tools/kaggle/smoke.py` found and installed there,
+`1.24.4.dev20261124+cuda13.0.torch2.11.0`, is the *same k2 build* as the
+CPU pin, compiled for CUDA. What it buys is that a Kaggle figure's
+absolute seconds become comparable with CI's instead of only its ratios,
+which is what the `nj` sweep could not claim.
+Three things had to be checked before the pin moved, and one of them
+decided the build.
+**The k2 build had to move too, because `dev20261112` has no macOS wheel
+at torch 2.11.0.** It publishes `manylinux` x86_64 and aarch64 and
+`win_amd64` for cp311 and cp312 and nothing for Darwin, so keeping the
+old build date would have silently dropped tier 2's macOS leg -- not by
+failing, but by `--find-links` finding no candidate on one of three
+runners. `dev20261124` publishes `macosx_11_0_arm64` alongside the other
+three for both interpreters, which is why the pin names it. **Check the
+index per platform, not per version**: the tier 2 matrix is three
+operating systems and the Docker image is a fourth interpreter, cp311
+against their cp312, and a wheel set can be complete for one and not the
+other.
+**torchaudio is still unpinned and still resolves.** 2.11.1 is the
+latest release and requires `torch>=2.11`, so `pip install torch==2.11.0
+torchaudio` gives 2.11.1 -- which is the torchaudio Kaggle has, so that
+half aligned for free. Worth knowing that 2.11.0 declares **no** torch
+requirement at all, so a resolver's freedom here is wider than it looks.
+**And the WER ledger's two mini-librispeech readings were taken on
+2.15.0.** 46.56% and 47.21% are both pre-pin, so the next reading is the
+first on 2.11.0 and a difference between it and them has two candidate
+causes rather than one. The provenance is already recorded -- each run
+carries the image digest it ran under, and the Dockerfile's pin is inside
+that digest -- so this is a confound to name when the third reading is
+read, **not** a reason to widen `max_wer`. The same applies to yesno's
+eight entries, where one word error is 0.43% and the corpus cannot
+resolve a version difference anyway.
 
 **The build keeps no layer cache, and the arithmetic is why.** Measured on
 the 21 November build: the layers a cache could save are apt at 16.4s, the
@@ -3418,10 +3458,14 @@ cannot be asserted in tier 1b and the failure modes can.
   *equivalently* rather than merely quickly, which is what `smoke.py`'s
   single-batch loss comparison was built to claim and this confirms over
   a real run.
-  Three things to keep attached to those numbers. **They are not ledger
-  entries**: Kaggle runs its own image on torch 2.11.0 against CI's
-  pinned 2.15.0, so nothing measured there is comparable with
-  `tests/golden/wer/`. **Neither run produced a WER at all**, because
+  Three things to keep attached to those numbers. **They were not ledger
+  entries**: Kaggle ran its own image on torch 2.11.0 against CI's
+  then-pinned 2.15.0, so nothing measured there was comparable with
+  `tests/golden/wer/`. That reason has since been removed rather than
+  worked around -- the pins are 2.11.0 now, see the entry below -- so the
+  bar a Kaggle figure has to clear to enter the ledger is the recipe
+  being complete, not the versions agreeing. **Neither run produced a WER
+  at all**, because
   stage 4 builds the decoding graphs with OpenFST and the image has not
   got it -- so this establishes training, not the end-to-end recipe. And
   the 458MiB rather than 1215MiB is the download change paying off where

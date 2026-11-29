@@ -18,12 +18,14 @@ both of those costs change character.
 
 The reason to test before building is that the stack is specific: k2 is
 compiled against one exact torch version, and `docker/Dockerfile` and
-`ci.yml` pin `k2==1.24.4.dev20261112+cpu.torch2.15.0`. A CUDA wheel exists
-at that same k2 build for torch 2.15.0 — `cuda13.2` and `cuda13.4`, cp311
-to cp315 — so the GPU path looked like a wheel swap rather than a version
-negotiation. Whether Kaggle's image ships that torch was the thing to find
-out, and `smoke.py` reports a mismatch rather than reinstalling torch
-underneath it.
+`ci.yml` pin `k2==1.24.4.dev20261124+cpu.torch2.11.0`. **That pin is
+Kaggle's**, adopted after this smoke test reported otherwise — see the
+resolution below — so the GPU path is a wheel swap at the same k2 build
+rather than a version negotiation. CUDA builds exist at it for 12.6,
+12.8, 12.9 and 13.0, cp310 to cp314. `smoke.py` still reports a mismatch
+rather than reinstalling torch underneath Kaggle's image, because the
+alignment is a decision that can be undone and a silent reinstall is a
+multi-gigabyte download that can leave CUDA inconsistent.
 
 ## What the first run found
 
@@ -36,14 +38,26 @@ Run of 28 November, kernel `bennevis-k2-gpu-smoke` version 1:
 | torch | **2.11.0+cu130** |
 | k2 | a CUDA wheel exists for *that* torch — three candidates; `1.24.4.dev20261124+cuda13.0.torch2.11.0` **installs** |
 
-So the GPU path works, and it **is** a version negotiation after all:
-Kaggle ships torch 2.11.0 where CI and the image pin 2.15.0. A matching k2
-exists, so nothing has to be built — but it is a *different* torch and a
-different k2 build from every other tier, which is why the mismatch is
-reported as a FAIL rather than noted. Figures from here cannot be compared
-with CI's, and moving the pins to match Kaggle would mean moving
-`docker/Dockerfile` and `ci.yml` together and re-establishing every
+So the GPU path works, and it **was** a version negotiation after all:
+Kaggle shipped torch 2.11.0 where CI and the image then pinned 2.15.0. A
+matching k2 existed, so nothing had to be built — but it was a *different*
+torch and a different k2 build from every other tier, which is why the
+mismatch is reported as a FAIL rather than noted. Figures from here could
+not be compared with CI's, and moving the pins to match Kaggle would mean
+moving `docker/Dockerfile` and `ci.yml` together and re-establishing every
 measurement that rests on them.
+
+**That move has been made, and the direction is worth noting: CI moved to
+Kaggle rather than the other way round.** Kaggle's image is not ours to
+pin — it ships the torch it ships — so the only alignment available was
+to adopt it, and the wheel this run installed,
+`1.24.4.dev20261124+cuda13.0.torch2.11.0`, is now the same k2 build as
+the CPU pin. What it buys is that the free GPU lane's absolute seconds
+become comparable with CI's rather than only its ratios; what it costs is
+that the WER ledger's two readings were taken on 2.15.0, for which see
+CLAUDE.md's entry on the pin. `PINNED_TORCH` is 2.11.0 in both kernels
+now, so a Kaggle session that ever ships a different torch still says so
+loudly.
 
 **And with that fixed, the whole thing ran: 28 passed, 2 noted.** The
 four phases the crash had cost are the four that matter, and all four

@@ -55,8 +55,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # pyproject's floor is 3.10, so this is a supported configuration -- but it
 # does mean the recipe tier exercises a different interpreter from tiers 1
 # to 2, which is worth knowing when a failure appears only here.
-ARG TORCH_VERSION=2.15.0
-ARG K2_VERSION=1.24.4.dev20261112+cpu.torch2.15.0
+ARG TORCH_VERSION=2.11.0
+ARG K2_VERSION=1.24.4.dev20261124+cpu.torch2.11.0
 
 # A venv at a fixed path, so tools/env.sh can reach it by symlink and the
 # recipes need no modification to run in here.
