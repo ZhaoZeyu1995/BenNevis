@@ -539,6 +539,69 @@ def subset_predictions(pred_dir: str, subset: str, count: int, utt2spk: str) -> 
     return len(entries)
 
 
+def publish_probe(recipe: str, subset: str, kept: int) -> Optional[str]:
+    """
+    Copy the subset's log probabilities where Kaggle will package them.
+
+    **This is what makes the decoder profilable at all.** Every decoder
+    measurement this project has is either from calibrated *synthetic*
+    acoustics -- 1.70 ms a frame, 1.02 seconds an utterance, the table
+    `CLAUDE.md` carries -- or from a five-hour CI run that reports one
+    number at the end. The sweep then measured **2.55 seconds an
+    utterance** on real posteriors, so the synthetic figure is optimistic
+    by 2.5 to 4x and nothing has ever profiled the search on acoustics
+    that a model actually produced.
+    A few dozen utterances of log probabilities is all it takes, and
+    `/kaggle/working` is the only part of a session that outlives it: the
+    graph can be rebuilt on a developer machine in seconds from the
+    committed lexicon and the ARPA, so the posteriors are the one
+    ingredient that cannot be had locally -- mini-librispeech is FLAC and
+    `flac` is not on every machine.
+
+    Arguments
+    ---------
+    recipe: str
+        The recipe directory.
+    subset: str
+        The trimmed prediction directory the sweep built.
+    kept: int
+        How many utterances it holds, for the report.
+
+    Returns
+    -------
+    Optional[str]
+        Where the archive was written, or None when there is nowhere to
+        put it or kaldiio could not read it.
+    """
+    if not os.path.isdir(PUBLISHED):
+        report("NOTE", f"{PUBLISHED} is absent, so the probe stays put")
+        return None
+    try:
+        import kaldiio
+    except ImportError as error:  # pragma: no cover -- installed above
+        report("NOTE", f"no kaldiio, so no probe archive: {error}")
+        return None
+
+    source = os.path.join(subset, "output.scp")
+    target = os.path.join(PUBLISHED, "probe")
+    written = 0
+    with kaldiio.WriteHelper(f"ark,scp:{target}.ark,{target}.scp") as writer:
+        for uttid, array in kaldiio.load_scp_sequential(source):
+            writer(uttid, array)
+            written += 1
+    shutil.copyfile(
+        os.path.join(subset, "ref.wrd.trn"), os.path.join(PUBLISHED, "probe.ref.trn")
+    )
+    size = os.path.getsize(f"{target}.ark") / 1e6
+    report(
+        "probe",
+        f"{written} of {kept} utterances, {size:.0f}MB at {target}.ark -- "
+        f"real log probabilities, which is what the decoder has never "
+        f"been profiled on",
+    )
+    return f"{target}.ark"
+
+
 def predict(recipe: str, environment: dict) -> bool:
     """
     Stage 6, against the **training** language directory.
@@ -632,9 +695,13 @@ def sweep(recipe: str, environment: dict) -> int:
     pred = os.path.join(recipe, "exp", f"rnnp-{TOPOS}", f"pred_{RECOG_SET}")
     subset = os.path.join(recipe, "exp", f"rnnp-{TOPOS}", "sweep_input")
     utt2spk = os.path.join(recipe, "data", RECOG_SET, "utt2spk")
-    if not subset_predictions(pred, subset, SWEEP_UTTERANCES, utt2spk):
+    kept = subset_predictions(pred, subset, SWEEP_UTTERANCES, utt2spk)
+    if not kept:
         report("FAIL", "the subset is empty")
         return 1
+    # Before the sweep rather than after: the timings are what the sweep
+    # is for, and a failure in them must not cost the archive.
+    publish_probe(recipe, subset, kept)
 
     rows = []
     hypotheses = {}

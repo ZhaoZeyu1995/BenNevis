@@ -272,3 +272,44 @@ class TestItKeepsTheCheckpoint:
         monkeypatch.setattr(kernel, "PUBLISHED", str(published))
         assert kernel.keep_checkpoint(str(tmp_path / "recipe")) is None
         assert not list(published.iterdir())
+
+
+class TestItPublishesTheProbe:
+    """
+    The posteriors are the one ingredient a developer machine cannot make.
+
+    The graph rebuilds locally in seconds from the committed lexicon and
+    the ARPA, and the corpus is FLAC, so `flac` -- the only non-Python
+    dependency left on the training path -- decides whether features can
+    be computed at all. Publishing a few dozen utterances of log
+    probabilities is therefore what turns a 25-minute cloud round trip
+    into a local profiling loop, and every decoder figure this project
+    has was measured on **synthetic** acoustics for want of it.
+    """
+
+    @staticmethod
+    def subset(root, kernel, count=3):
+        TestTheSubsetIsTheSameQuestionEveryTime.write(
+            root / "pred", count, root / "data"
+        )
+        return str(root / "pred")
+
+    def test_a_local_run_has_nowhere_to_put_it(self, kernel, tmp_path, monkeypatch):
+        monkeypatch.setattr(kernel, "PUBLISHED", str(tmp_path / "nowhere"))
+        assert (
+            kernel.publish_probe(str(tmp_path), self.subset(tmp_path, kernel), 3)
+            is None
+        )
+
+    def test_it_runs_before_the_sweep_not_after(self, kernel):
+        """
+        The timings are what the sweep exists for, and a failure in them
+        -- which has already happened once, on the reference keying --
+        must not cost the archive. So the publish is sequenced first, and
+        that order is the assertion rather than a comment.
+        """
+        import inspect
+
+        source = inspect.getsource(kernel.sweep)
+        assert "publish_probe(" in source
+        assert source.index("publish_probe(") < source.index("for shards in SWEEP_NJ")
