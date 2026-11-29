@@ -112,13 +112,45 @@ TOLERANCES = {
     # archives* cannot agree to the bit however good the arithmetic is.
     # This gate therefore drives our accumulator with **Kaldi's own
     # feature archive**, which isolates the CMVN arithmetic from the
-    # filterbank's quantisation -- and that arithmetic is documented
-    # bit-exact, so the bound stays tight. Relative, because a sum of
-    # squares over 80 log-mel dimensions is of order 1e6.
-    "stats_relative": 1e-12,
+    # filterbank's quantisation. Relative, because a sum of squares over
+    # 80 log-mel dimensions is of order 1e6.
+    #
+    # **float32, not float64, and the reason is Kaldi's accumulator.**
+    # This was 1e-12 on the premise that identical inputs give
+    # bit-identical statistics. That premise is wrong. From
+    # `transform/cmvn.cc`:
+    #
+    #     const BaseFloat *__restrict__ feats_ptr = feats.Data();
+    #     *mean_ptr += *feats_ptr * weight;
+    #     *var_ptr  += *feats_ptr * *feats_ptr * weight;
+    #
+    # `feats_ptr` and `weight` are both `BaseFloat`, so the **square is
+    # computed in float32** and the rounded product is added to a double.
+    # `BenNevis.utils.cmvn._as_matrix` upcasts to float64 first, so ours
+    # squares in double. The mean is unaffected -- multiplying by `1.0f`
+    # is exact -- and only the second moment differs, which is precisely
+    # where the variance and hence the scale come from. Measured on
+    # yesno: 3.555e-08 relative, which is float32 epsilon territory
+    # (1.19e-07) rather than float64's 2.22e-16.
+    #
+    # **Ours is the more accurate side, and it stays that way.** Matching
+    # Kaldi bit for bit would mean rounding our squares to float32, which
+    # is the kind of accident CLAUDE.md's retirement rule exists to stop
+    # us pinning: "they pin the Python to reproducing Kaldi's accidents".
+    # So this bound states the float32 difference rather than hiding it,
+    # which is a reason and not an accommodation -- the number is
+    # explained, not tolerated.
+    "stats_relative": 1e-6,
     # The float32 numbers that actually touch a feature, derived from the
-    # statistics above and so from identical inputs. Exact.
-    "normaliser": 0.0,
+    # statistics above and so from identical inputs. **Not exact**, for
+    # the reason immediately above: a float32-sized difference in the
+    # second moment reaches the scale through `1 / sqrt(var)`, amplified
+    # by the cancellation in `E[x^2] - E[x]^2`. Measured 9.537e-07
+    # absolute on yesno. Still two orders tighter than the 1e-4 the
+    # features themselves are gated at in CLAUDE.md, so it remains the
+    # line that says whether the statistics' disagreement can reach a
+    # feature.
+    "normaliser": 1e-5,
 }
 
 
