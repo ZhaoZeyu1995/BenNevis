@@ -25,27 +25,10 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2026
 """
 
-import importlib.util
 from pathlib import Path
-
-import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPT = REPO_ROOT / "tools" / "kaggle" / "train.py"
-
-
-@pytest.fixture(scope="module")
-def kernel():
-    """
-    The kernel script, imported as a module.
-
-    It is not a package and never will be -- Kaggle pushes exactly one
-    file per kernel -- so it is loaded by path rather than imported.
-    """
-    spec = importlib.util.spec_from_file_location("kaggle_train", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
 
 
 class TestTheCommittedCopyDecodesNothing:
