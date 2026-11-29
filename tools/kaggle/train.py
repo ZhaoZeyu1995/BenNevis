@@ -125,6 +125,13 @@ BRANCH = os.environ.get("BENNEVIS_BRANCH", "master")
 #: then downloaded a git checkout instead of the log.
 CHECKOUT = "/tmp/bennevis/BenNevis"
 
+#: Where Kaggle packages a kernel's output. The **checkpoint is copied
+#: here**, because it is the only part of an hour's work that outlives
+#: the session and the first sweep threw one away: it trained for 2,384
+#: seconds, died in the harness afterwards, and left nothing to retry
+#: from. 50MB against a nine-hour session.
+PUBLISHED = "/kaggle/working"
+
 #: Everything the training half imports that Kaggle's image may lack.
 #: `wandb` is not installed: `WANDB_MODE=disabled` is set below and the
 #: trainer falls back without it.
@@ -453,7 +460,7 @@ def intervals(lines: List[str]) -> dict:
     return timings
 
 
-def subset_predictions(pred_dir: str, subset: str, count: int) -> int:
+def subset_predictions(pred_dir: str, subset: str, count: int, utt2spk: str) -> int:
     """
     A prediction directory holding the first `count` utterances.
 
@@ -463,6 +470,21 @@ def subset_predictions(pred_dir: str, subset: str, count: int) -> int:
     is referred to by path from `output.scp`, so nothing is copied but
     two small text files.
 
+    **The two files are not keyed alike, and assuming they were cost a
+    run.** `Trainer` writes each reference as
+    `"%s (%s-%s)" % (text, spk, name)`, so `ref.wrd.trn` is keyed by
+    **speaker and utterance** where `output.scp` is keyed by the
+    utterance alone -- and on LibriSpeech the speaker is itself a prefix
+    of the utterance, so the reference id reads
+    `lbi-1272-135031-lbi-1272-135031-0002` and looks like a doubled
+    mistake rather than a convention. Comparing the two directly kept
+    **nought of 1,089** references, and the sweep then died in the
+    scorer, which is the right place for it to die but forty minutes of
+    training too late.
+    So the mapping is rebuilt from `utt2spk` rather than guessed at with
+    a suffix match: that is the writer's own rule, and a suffix match
+    would be right until one utterance id ended with another.
+
     Arguments
     ---------
     pred_dir: str
@@ -471,20 +493,29 @@ def subset_predictions(pred_dir: str, subset: str, count: int) -> int:
         Where to write the trimmed copy.
     count: int
         How many utterances to keep, in `output.scp`'s order.
+    utt2spk: str
+        The data directory's `utt2spk`, which is how the reference ids
+        are reconstructed.
 
     Returns
     -------
     int
-        How many utterances the subset holds.
+        How many utterances the subset holds, or 0 when it has no
+        references -- which is refused rather than passed on, because a
+        subset with no references is an hour of decoding that cannot be
+        scored.
     """
     os.makedirs(subset, exist_ok=True)
     with open(os.path.join(pred_dir, "output.scp"), "r", encoding="utf-8") as handle:
         entries = [line for line in handle if line.strip()][:count]
     keep = {line.split(None, 1)[0] for line in entries}
+    with open(utt2spk, "r", encoding="utf-8") as handle:
+        speakers = dict(line.split()[:2] for line in handle if len(line.split()) >= 2)
+    wanted = {f"{speakers[utt]}-{utt}" for utt in keep if utt in speakers}
     with open(os.path.join(subset, "output.scp"), "w", encoding="utf-8") as handle:
         handle.writelines(entries)
     # The references are filtered to match, because `score` looks every
-    # reference up and a reference with no hypothesis is an error rather
+    # reference up and a hypothesis with no reference is an error rather
     # than a skip -- the scoring is deliberately loud about a mismatch.
     source = os.path.join(pred_dir, "ref.wrd.trn")
     with open(source, "r", encoding="utf-8") as handle:
@@ -492,11 +523,19 @@ def subset_predictions(pred_dir: str, subset: str, count: int) -> int:
             line
             for line in handle
             if line.rstrip().endswith(")")
-            and line.rstrip().rsplit("(", 1)[-1][:-1] in keep
+            and line.rstrip().rsplit("(", 1)[-1][:-1] in wanted
         ]
     with open(os.path.join(subset, "ref.wrd.trn"), "w", encoding="utf-8") as handle:
         handle.writelines(lines)
     report("subset", f"{len(entries)} utterances, {len(lines)} references")
+    if not lines:
+        report(
+            "FAIL",
+            "no reference matched the subset -- `ref.wrd.trn` is keyed by "
+            "`<speaker>-<utterance>` and `output.scp` by `<utterance>`, "
+            "and the mapping comes from utt2spk",
+        )
+        return 0
     return len(entries)
 
 
@@ -536,6 +575,44 @@ def predict(recipe: str, environment: dict) -> bool:
     return True
 
 
+def keep_checkpoint(recipe: str) -> Optional[str]:
+    """
+    Copy the trained checkpoint where Kaggle will package it.
+
+    The session's disc is discarded when it ends, so a kernel that
+    trains for forty minutes and then fails in its own harness -- which
+    is what the first sweep did -- leaves nothing to retry from. The
+    copy is `best.pt` dereferenced, because it is a symlink where the
+    platform allows one and a link would arrive dangling.
+
+    Arguments
+    ---------
+    recipe: str
+        The recipe directory.
+
+    Returns
+    -------
+    Optional[str]
+        Where it was put, or None when there was nothing to copy or
+        nowhere to put it -- a local run has no `/kaggle/working`.
+    """
+    source = os.path.join(recipe, "exp", f"rnnp-{TOPOS}", "checkpoints", "best.pt")
+    if not os.path.isdir(PUBLISHED):
+        report("NOTE", f"{PUBLISHED} is absent, so the checkpoint stays put")
+        return None
+    if not os.path.isfile(source):
+        report("NOTE", f"no checkpoint at {source}")
+        return None
+    target = os.path.join(PUBLISHED, f"best-{TOPOS}.pt")
+    shutil.copyfile(os.path.realpath(source), target)
+    report(
+        "kept",
+        f"{target}, {os.path.getsize(target) / 1e6:.0f}MB -- "
+        f"`kaggle kernels output` will carry it",
+    )
+    return target
+
+
 def sweep(recipe: str, environment: dict) -> int:
     """
     Time the same utterances at each `--nj`, and compare the hypotheses.
@@ -554,7 +631,8 @@ def sweep(recipe: str, environment: dict) -> int:
     """
     pred = os.path.join(recipe, "exp", f"rnnp-{TOPOS}", f"pred_{RECOG_SET}")
     subset = os.path.join(recipe, "exp", f"rnnp-{TOPOS}", "sweep_input")
-    if not subset_predictions(pred, subset, SWEEP_UTTERANCES):
+    utt2spk = os.path.join(recipe, "data", RECOG_SET, "utt2spk")
+    if not subset_predictions(pred, subset, SWEEP_UTTERANCES, utt2spk):
         report("FAIL", "the subset is empty")
         return 1
 
@@ -741,6 +819,8 @@ def main() -> int:
         report("epochs logged", str(len(epochs)))
     else:
         report("NOTE", f"no training log at {log}")
+
+    keep_checkpoint(recipe)
 
     if not PREDICT:
         return 0

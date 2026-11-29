@@ -107,43 +107,102 @@ class TestItTimesTheSearchRatherThanTheJob:
 class TestTheSubsetIsTheSameQuestionEveryTime:
     """
     A sweep that put different utterances to different shard counts would
-    measure the corpus. These are the two ways that happens.
+    measure the corpus. These are the ways that happens -- and the first
+    of them **did** happen, which is why the fixture below looks the way
+    it does.
+
+    `ref.wrd.trn` is keyed by `<speaker>-<utterance>` and `output.scp` by
+    `<utterance>`, and on LibriSpeech the speaker is a prefix of the
+    utterance, so a real reference id reads
+    `lbi-1272-135031-lbi-1272-135031-0002`. The first version of these
+    tests wrote the **same** id into both files, so comparing them
+    directly passed here and kept nought of 1,089 references on Kaggle,
+    forty minutes of training later. A fixture that omits the shape of an
+    input makes the code path untestable while the suite stays green --
+    the same defect as the synthetic recipe with no `wav.scp` and the one
+    with no `spk2gender`, and the third time it has cost a run.
     """
 
     @staticmethod
-    def write(directory: Path, count: int) -> None:
+    def write(directory: Path, count: int, data: Path) -> None:
+        """
+        A prediction directory and the data directory beside it, keyed
+        the way the real ones are.
+        """
         directory.mkdir(parents=True, exist_ok=True)
+        data.mkdir(parents=True, exist_ok=True)
+        # The speaker prefixes the utterance, as LibriSpeech's chapter
+        # ids do, so the reference id is the doubled-looking form.
+        speaker = "lbi-1272-135031"
+        utterances = [f"{speaker}-{index:04d}" for index in range(count)]
         with open(directory / "output.scp", "w", encoding="utf-8") as handle:
-            for index in range(count):
-                handle.write(f"utt{index} /archive/feats.ark:{index * 100}\n")
+            for index, utterance in enumerate(utterances):
+                handle.write(f"{utterance} /archive/feats.ark:{index * 100}\n")
+        with open(data / "utt2spk", "w", encoding="utf-8") as handle:
+            for utterance in utterances:
+                handle.write(f"{utterance} {speaker}\n")
         with open(directory / "ref.wrd.trn", "w", encoding="utf-8") as handle:
             # Reversed, because `ref.wrd.trn` is not in `output.scp`'s
             # order -- the real one is not, and a filter that assumed it
             # was would pass on a sorted fixture.
-            for index in reversed(range(count)):
-                handle.write(f"YES NO YES (utt{index})\n")
+            for utterance in reversed(utterances):
+                handle.write(f"YES NO YES ({speaker}-{utterance})\n")
 
     def test_it_keeps_the_scp_prefix_and_matching_references(self, kernel, tmp_path):
-        self.write(tmp_path / "pred", 20)
+        self.write(tmp_path / "pred", 20, tmp_path / "data")
         subset = tmp_path / "sweep"
-        kept = kernel.subset_predictions(str(tmp_path / "pred"), str(subset), 5)
+        kept = kernel.subset_predictions(
+            str(tmp_path / "pred"),
+            str(subset),
+            5,
+            str(tmp_path / "data" / "utt2spk"),
+        )
         assert kept == 5
         entries = (subset / "output.scp").read_text().splitlines()
-        assert [line.split()[0] for line in entries] == [f"utt{i}" for i in range(5)]
+        assert [line.split()[0] for line in entries] == [
+            f"lbi-1272-135031-{index:04d}" for index in range(5)
+        ]
         references = (subset / "ref.wrd.trn").read_text().splitlines()
         assert len(references) == 5, references
         assert {line.rsplit("(", 1)[-1][:-1] for line in references} == {
-            f"utt{i}" for i in range(5)
+            f"lbi-1272-135031-lbi-1272-135031-{index:04d}" for index in range(5)
         }
+
+    def test_it_refuses_a_subset_with_no_references(self, kernel, tmp_path):
+        """
+        The defect that cost the run, pinned: an empty reference file
+        must stop the sweep here rather than at the scorer, after a
+        43-million-arc graph has been built.
+        """
+        self.write(tmp_path / "pred", 4, tmp_path / "data")
+        # A `utt2spk` naming a different speaker is the realistic way to
+        # get no match: the ids are then well formed and wrong.
+        with open(tmp_path / "data" / "utt2spk", "w", encoding="utf-8") as handle:
+            for index in range(4):
+                handle.write(f"lbi-1272-135031-{index:04d} someone-else\n")
+        assert (
+            kernel.subset_predictions(
+                str(tmp_path / "pred"),
+                str(tmp_path / "sweep"),
+                4,
+                str(tmp_path / "data" / "utt2spk"),
+            )
+            == 0
+        )
 
     def test_it_does_not_copy_the_archive(self, kernel, tmp_path):
         """
         `output.scp` refers to the archive by path, and the archive is
         gigabytes.
         """
-        self.write(tmp_path / "pred", 4)
+        self.write(tmp_path / "pred", 4, tmp_path / "data")
         subset = tmp_path / "sweep"
-        kernel.subset_predictions(str(tmp_path / "pred"), str(subset), 2)
+        kernel.subset_predictions(
+            str(tmp_path / "pred"),
+            str(subset),
+            2,
+            str(tmp_path / "data" / "utt2spk"),
+        )
         assert sorted(path.name for path in subset.iterdir()) == [
             "output.scp",
             "ref.wrd.trn",
@@ -154,7 +213,62 @@ class TestTheSubsetIsTheSameQuestionEveryTime:
         yesno's test set is 29 utterances and `SWEEP_UTTERANCES` is 64,
         so this is reachable rather than defensive.
         """
-        self.write(tmp_path / "pred", 3)
+        self.write(tmp_path / "pred", 3, tmp_path / "data")
         subset = tmp_path / "sweep"
-        assert kernel.subset_predictions(str(tmp_path / "pred"), str(subset), 64) == 3
+        assert (
+            kernel.subset_predictions(
+                str(tmp_path / "pred"),
+                str(subset),
+                64,
+                str(tmp_path / "data" / "utt2spk"),
+            )
+            == 3
+        )
         assert len((subset / "ref.wrd.trn").read_text().splitlines()) == 3
+
+
+class TestItKeepsTheCheckpoint:
+    """
+    An hour of training that leaves nothing behind.
+
+    The first sweep trained for 2,384 seconds, failed in its own harness
+    afterwards, and left no checkpoint -- the session's disc goes with
+    the session, and only `/kaggle/working` is packaged as output. So the
+    retry paid the forty minutes again.
+    """
+
+    @staticmethod
+    def checkpoint(root: Path, kernel) -> Path:
+        path = root / "exp" / f"rnnp-{kernel.TOPOS}" / "checkpoints"
+        path.mkdir(parents=True)
+        (path / "epoch-8.pt").write_bytes(b"weights")
+        # `best.pt` is a symlink where the platform allows one, which is
+        # why the copy dereferences rather than links.
+        (path / "best.pt").symlink_to(path / "epoch-8.pt")
+        return path / "best.pt"
+
+    def test_it_dereferences_the_symlink(self, kernel, tmp_path, monkeypatch):
+        published = tmp_path / "working"
+        published.mkdir()
+        monkeypatch.setattr(kernel, "PUBLISHED", str(published))
+        self.checkpoint(tmp_path / "recipe", kernel)
+        target = kernel.keep_checkpoint(str(tmp_path / "recipe"))
+        assert target is not None
+        assert not Path(target).is_symlink(), "a link would arrive dangling"
+        assert Path(target).read_bytes() == b"weights"
+
+    def test_a_local_run_has_nowhere_to_put_it(self, kernel, tmp_path, monkeypatch):
+        """
+        `tools/kaggle/train.py` runs on a developer machine too, and
+        `/kaggle/working` is Kaggle's. Absent is not an error.
+        """
+        monkeypatch.setattr(kernel, "PUBLISHED", str(tmp_path / "nowhere"))
+        self.checkpoint(tmp_path / "recipe", kernel)
+        assert kernel.keep_checkpoint(str(tmp_path / "recipe")) is None
+
+    def test_a_run_that_trained_nothing_says_so(self, kernel, tmp_path, monkeypatch):
+        published = tmp_path / "working"
+        published.mkdir()
+        monkeypatch.setattr(kernel, "PUBLISHED", str(published))
+        assert kernel.keep_checkpoint(str(tmp_path / "recipe")) is None
+        assert not list(published.iterdir())
