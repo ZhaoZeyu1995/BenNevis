@@ -223,6 +223,20 @@ def main(argv=None) -> int:
         "mini-librispeech's 249,532. Kept so the measurement is "
         "repeatable, not because it is usable there",
     )
+    parser.add_argument(
+        "--minimise-lg",
+        action="store_true",
+        default=False,
+        help="merge the states that behave alike before composing the "
+        "topology on. Measured on mini-librispeech: the decoding graph "
+        "goes from 43,263,880 arcs to 40,540,732 and from 4,646,729 "
+        "states to 3,730,254, for 68s on top of a 7s build -- and this "
+        "order gives the *identical* graph that minimising the finished "
+        "TLG gives, in a fifth of the time. It is off by default because "
+        "6.3% of the arcs is not 6.3% of the search: the out-degree the "
+        "search meets is the lexicon's flower, which this does not "
+        "touch. Kept so the measurement is repeatable",
+    )
     parser.add_argument("--beam", type=float, default=32.0)
     parser.add_argument("--max_active", type=int, default=5000)
     parser.add_argument("--min_active", type=int, default=20)
@@ -297,6 +311,7 @@ def main(argv=None) -> int:
         sil_prob=args.sil_prob,
         position_dependent_phones=args.position_dependent_phones,
         lexicon_structure=args.lexicon_structure,
+        minimise_lg=args.minimise_lg,
     )
     logging.info("decoding graph: %d states, %d arcs", graph.shape[0], graph.num_arcs)
 

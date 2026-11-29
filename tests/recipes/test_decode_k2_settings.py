@@ -250,3 +250,55 @@ class TestTheTwoSearchesArePrunedTheSame:
             r'add_argument\(\s*"--search",.*?default="([a-z0-9]+)"', text, re.S
         )
         assert match and match.group(1) == "viterbi"
+
+
+class TestTheMinimisationFlagIsForwarded:
+    """
+    A flag the entry point parses and the pipeline ignores.
+
+    This is the shape that has already cost this project a run twice:
+    `prepare_topo.sh` accepted `--position-dependent-phones` and dropped
+    it on the way to `BenNevis.lm lexicon-fst`, and the recipe looked
+    right from both ends. So the check is that `decode_k2.py` **passes**
+    `--minimise-lg` on to `build_graph`, not that it has the option.
+
+    Tier 1: reading two files.
+    """
+
+    @staticmethod
+    def source():
+        path = REPO_ROOT / "BenNevis" / "run" / "decode_k2.py"
+        return path.read_text(encoding="utf-8")
+
+    def test_the_entry_point_offers_it(self):
+        assert '"--minimise-lg"' in self.source()
+
+    def test_the_entry_point_forwards_it(self):
+        """
+        `argparse` turns `--minimise-lg` into `args.minimise_lg`, and the
+        call to `build_graph` has to carry it.
+        """
+        source = self.source()
+        assert "minimise_lg=args.minimise_lg" in source, (
+            "decode_k2.py parses --minimise-lg and does not pass it on, "
+            "so the graph is built unminimised whatever was asked for"
+        )
+
+    def test_the_pipeline_takes_it_and_passes_it_to_the_builder(self):
+        pipeline = (REPO_ROOT / "BenNevis" / "decode" / "pipeline.py").read_text(
+            encoding="utf-8"
+        )
+        assert "minimise_lg: bool = False" in pipeline
+        assert "minimise_lg=minimise_lg" in pipeline
+
+    def test_it_is_off_by_default(self):
+        """
+        6.3% of the arcs is not 6.3% of the search -- the out-degree the
+        search meets is the lexicon's flower, which minimisation does not
+        touch -- and 68 seconds of graph build is a real cost. Turning it
+        on is a measured decision, so the default must stay off.
+        """
+        source = self.source()
+        index = source.index('"--minimise-lg"')
+        window = source[index : index + 400]
+        assert "default=False" in window, window[:200]
