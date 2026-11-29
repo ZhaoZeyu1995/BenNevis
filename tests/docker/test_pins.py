@@ -23,11 +23,11 @@ REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 CI = REPO_ROOT / ".github" / "workflows" / "ci.yml"
 DOCKERFILE = REPO_ROOT / "docker" / "Dockerfile"
 
-#: `k2==1.24.4.dev20261112+cpu.torch2.15.0`, wherever it is written.
+#: `k2==1.24.4.dev20261124+cpu.torch2.11.0`, wherever it is written.
 K2_RE = re.compile(r"k2==([0-9][^\s\"'\\]*)")
-#: `torch==2.15.0`, including the Dockerfile's `"torch==${TORCH_VERSION}"`.
+#: `torch==2.11.0`, including the Dockerfile's `"torch==${TORCH_VERSION}"`.
 TORCH_RE = re.compile(r"torch==([0-9][^\s\"'\\]*)")
-#: `ARG TORCH_VERSION=2.15.0`
+#: `ARG TORCH_VERSION=2.11.0`
 ARG_RE = re.compile(r"^ARG\s+(\w+)=(\S+)\s*$", re.MULTILINE)
 #: `FROM kaldiasr/kaldi:...@sha256:...`
 FROM_RE = re.compile(r"^FROM\s+(\S+)\s*$", re.MULTILINE)

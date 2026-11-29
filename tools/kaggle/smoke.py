@@ -48,12 +48,14 @@ import time
 import urllib.request
 from typing import Dict, List, Optional, Sequence, Tuple
 
-# The k2 build and torch version CI and docker/Dockerfile pin. A CUDA wheel
-# exists at this exact k2 build for torch 2.15.0 (cuda 13.2 and 13.4,
-# cp311 to cp315), so the GPU path is a wheel swap rather than a version
-# negotiation -- the same k2 source, compiled for CUDA.
-PINNED_K2_BUILD = "1.24.4.dev20261112"
-PINNED_TORCH = "2.15.0"
+# The k2 build and torch version CI and docker/Dockerfile pin. Both were
+# moved to Kaggle's torch deliberately, so this is no longer a version
+# to negotiate: `1.24.4.dev20261124+cuda13.0.torch2.11.0` is the wheel
+# this very script found and installed on Kaggle's own image, and the CPU
+# pin is the same k2 build compiled for the CPU. CUDA builds exist at it
+# for 12.6, 12.8, 12.9 and 13.0, cp310 to cp314.
+PINNED_K2_BUILD = "1.24.4.dev20261124"
+PINNED_TORCH = "2.11.0"
 K2_CUDA_INDEX = "https://k2-fsa.github.io/k2/cuda.html"
 
 # The losses tolerance from CLAUDE.md's "Equivalence and tolerances". The
@@ -300,7 +302,7 @@ def phase_import() -> bool:
     # **`k2.__version__` does not exist**, and the first real Kaggle run
     # died here: the attribute is `__dev_version__` on the dev builds,
     # which is every build this project uses -- CI pins
-    # `1.24.4.dev20261112+cpu.torch2.15.0` and the GPU wheel is a
+    # `1.24.4.dev20261124+cpu.torch2.11.0` and the GPU wheel is a
     # `.dev` too. The crash came *after* the wheel had installed, so it
     # cost the four phases that matter -- the loss comparison, the
     # pruned search, the arc-sorting question and multi-GPU -- for a
