@@ -29,6 +29,18 @@ on:
         description: "Last recipe stage to run. Blank means to the end."
         required: false
         default: ""
+      closure_beams:
+        description: >-
+          Closure beams for stage 10, space separated, e.g. "none 24".
+          `none` is what the decoder ships with and is the default, so a
+          scheduled run is unaffected. Adding a number decodes the SAME
+          posteriors a second time with the non-emitting closure bounded,
+          which is the only way to compare the two -- two runs would be
+          two models. Measured on synthetic acoustics at 2.0x to 2.6x with
+          the words unchanged; this is what puts a WER and a real-graph
+          time against that.
+        required: false
+        default: ""
       recipe:
         description: >-
           Which recipe to run, as a path under egs/. The scheduled run is
@@ -49,6 +61,8 @@ concurrency:
 env:
   # The scheduled run has no inputs, so it falls back to yesno here.
   RECIPE: ${{ github.event.inputs.recipe || 'egs/yesno/asr' }}
+  # Blank on a scheduled run, so stage 10 decodes once as it always has.
+  CLOSURE_BEAMS: ${{ github.event.inputs.closure_beams || '' }}
 
 jobs:
   train:
@@ -565,6 +579,9 @@ jobs:
           opts=(--stage 6)
           if [ -n "${TOPOS}" ]; then
             opts+=(--topos "${TOPOS}")
+          fi
+          if [ -n "${CLOSURE_BEAMS}" ]; then
+            opts+=(--closure_beams "${CLOSURE_BEAMS}")
           fi
           docker run --rm \
             -v "$PWD:/workspace" \

@@ -21,6 +21,16 @@ set -eo pipefail
 # cannot get past feature extraction. yesno is sixty files, so there is
 # nothing to gain from parallelism here anyway.
 nj=1
+# Which closure beams stage 10 decodes at. `none` is the beam the
+# decoder ships with -- the emitting pass's own cutoff, as Kaldi hands
+# `ProcessNonemitting` its own -- and is the only entry by default, so
+# the stage does exactly one decode as it always has. Adding a number
+# runs a second decode of the **same** posteriors beside it, which is
+# how the beam is measured: the non-emitting closure grows the token
+# list to some 74,000 where the frame's cap keeps 4,570, so 94% of what
+# it expands dies in the same frame, and bounding it measured 2.0x to
+# 2.6x on synthetic acoustics with the words unchanged.
+closure_beams="none"
 ngpu=1
 topos="ctc mmictc mmictc-1 2state 2state-1 3state-skip 3state-skip-1 3state-skip-2"
 
@@ -201,14 +211,30 @@ if [ ${stage} -le 10 ] && [ ${stop_stage} -ge 10 ]; then
     echo "$0: stage 10: decode again with k2, for comparison"
     for topo in ${topos}; do
         for x in ${recog_sets}; do
-            python3 run/decode_k2.py \
-                data/${x} data/lang_test_tg_${topo} \
-                exp/${model}-${topo}/pred_${x} exp/${model}-${topo}/dec_k2_${x} \
-                --lexicon data/local/dict/lexicon.txt \
-                --arpa input/task.arpabo \
-                --topo ${topo} \
-                --nj ${nj} \
-                || { echo "$0: decode_k2.py failed for ${topo}/${x}" >&2; exit 1; }
+            # One decode per closure beam, so a comparison is of the
+            # **same posteriors** rather than of two training runs. The
+            # default is `none` alone, which is the single decode this
+            # stage has always done, into the directory the WER ledger
+            # gate reads; anything else is an extra decode beside it.
+            for cb in ${closure_beams}; do
+                cb_opt=""
+                out="exp/${model}-${topo}/dec_k2_${x}"
+                if [ "${cb}" != "none" ]; then
+                    cb_opt="--closure-beam ${cb}"
+                    out="${out}_cb${cb}"
+                fi
+                echo "$0: stage 10: k2 decode, closure beam ${cb}"
+                python3 run/decode_k2.py \
+                    data/${x} data/lang_test_tg_${topo} \
+                    exp/${model}-${topo}/pred_${x} "${out}" \
+                    --lexicon data/local/dict/lexicon.txt \
+                    --arpa input/task.arpabo \
+                    --topo ${topo} \
+                    --nj ${nj} \
+                    ${cb_opt} \
+                    || { echo "$0: decode_k2.py failed for ${topo}/${x} at closure beam ${cb}" >&2; exit 1; }
+            done
         done
     done
 fi
+
