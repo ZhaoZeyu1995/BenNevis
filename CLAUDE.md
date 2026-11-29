@@ -1293,6 +1293,51 @@ gives the same WER as 32 at 1.7x the speed and lands at 14,012 candidate
 arcs a frame, *below* Kaldi's ~18,300 — but that is measured on
 calibrated synthetic acoustics, and tuning a default on those is the
 thing this file warns about everywhere else. The real run decides it.
+**The real run has decided it, and the table above is optimistic by 2.5
+to 4x.** The figures in it -- 1.70 ms a frame, 1.02 seconds an utterance,
+and the claim that `--nj 8` does all 1,089 in six minutes -- were
+measured on calibrated synthetic acoustics, and the Kaggle sweep of 29
+November measured the same search on **real** log probabilities. Two T4s
+trained a checkpoint, `run/predict.sh` produced the posteriors, and
+`decode_k2.py` then decoded the **same 64 utterances** at four shard
+counts on a four-core session:
+
+| `--nj` | search | an utterance | speedup |
+| --- | --- | --- | --- |
+| 1 | 163.3s | **2.55s** | 1.00x |
+| 2 | 70.7s | 1.10s | 2.31x |
+| 4 | 43.7s | **0.68s** | 3.74x |
+| 8 | 45.7s | 0.71s | 3.57x |
+
+So **2.55 seconds an utterance single-process against the profile's
+1.02**, and the gap is wider on the better model: run 46166589174's
+1,216 seconds for 1,089 utterances at `--nj 8`, divided by the 3.57x
+these figures give, is about **4 seconds an utterance** on a CI runner.
+A worse model decodes *dearer* rather than cheaper -- this checkpoint is
+two-rank and scores 59.05% on the subset where the ledger's scores
+46.56% -- so the real cost sits somewhere in 2.5 to 4 seconds and the
+synthetic figure is the outlier either way.
+**And the parallelism was never the problem, which is what the sweep was
+really for.** The reading that prompted it was that eight shards had
+bought nothing -- 1,216s where four cores at the profiled rate should
+have taken 278 -- and the arithmetic closes the moment the per-utterance
+cost is right. Scaling is **3.74x on four cores**, 94% efficient, and
+`--nj 8` on a four-core box is 4% *worse* than `--nj 4` rather than
+catastrophically so. So neither cache contention over the 934MiB graph
+nor process oversubscription is worth attacking, and
+`tools/kaggle/train.py`'s sweep is the instrument that says so.
+The remaining 2.9x against `decode-faster` is therefore **per-frame
+work**, which is where this file already puts it: the flower's
+out-degree and the 1.64x of per-arc torch overhead that no graph change
+reaches. Nothing above needs revising except the six-minute claim, which
+should be read as twenty.
+Two things to keep attached to those numbers. The sweep ran on Kaggle,
+whose torch is 2.11.0 against CI's 2.15.0 and whose four cores are not
+the runner's, so the **ratios** transfer and the absolute seconds do
+not. And all four shard counts produced **byte-identical hypotheses**
+and the same 59.05%, which is the first time that documented property
+has been checked on real acoustics rather than on a contiguous split's
+accident.
 **And a mutation survived the suite here, which is worth recording.**
 Rounding the prefix's quantised budget inwards loses arcs on the cutoff,
 and every test plus the 293-graph oracle passed with it, because they all
