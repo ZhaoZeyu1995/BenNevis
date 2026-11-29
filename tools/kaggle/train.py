@@ -88,6 +88,24 @@ MAX_EPOCHS = 20
 #: a file this kernel never sources.
 RECOG_SET = "test_yesno"
 
+#: How many ranks to train and predict with. **0 means every GPU the
+#: session was given**, which on Kaggle is two T4s -- the recipes default
+#: to `ngpu=1` because no CI tier has a GPU at all, and the first
+#: mini-librispeech run here inherited that and trained on `cuda:0`
+#: alone, leaving half the accelerator the session was granted idle.
+#:
+#: **Two ranks is not the same training run, and that is the thing to
+#: know before reading a loss curve from one.** DDP gives each rank its
+#: own batches, so the effective batch doubles and the steps an epoch
+#: halve -- mini-librispeech's 894 become about 447 -- and the duration
+#: samplers synchronise across ranks. The model that comes out is a
+#: legitimate model trained with a different effective batch size; it is
+#: **not** comparable epoch for epoch with the single-rank CI run whose
+#: curve `tools/kaggle/README.md` tabulates, and a figure from it must
+#: not be read against that table. Set this to 1 when the curve is the
+#: measurement, and leave it at 0 when the checkpoint is.
+NGPU = 0
+
 #: Which ref to clone. **Overridable, and the first run is why.** It
 #: cloned `master` while the one change this kernel needed -- `env.sh`
 #: tolerating a missing venv -- was still on a branch, so the run died on
@@ -190,6 +208,93 @@ def describe_host() -> None:
         except FileNotFoundError:
             print(f"{command[0]}: not present", flush=True)
     print("=" * 72, flush=True)
+
+
+def training_command(world: int) -> List[str]:
+    """
+    How stage 5 is invoked, as an argument list.
+
+    Lifted out of `main` so that the **flags** can be asserted without a
+    GPU, a corpus or an hour: `--ngpu` was the one that went wrong -- the
+    recipes default to one rank because no CI tier has a GPU, and the
+    first mini-librispeech run here inherited that and trained on
+    `cuda:0` while a second T4 sat idle. That is the same lesson as
+    `--compress` on the wrong side of a pipeline, which was checkable in
+    tier 1 and was not checked there.
+
+    Arguments
+    ---------
+    world: int
+        How many ranks to launch.
+
+    Returns
+    -------
+    List[str]
+        The argument list, never a shell string.
+    """
+    return [
+        "./run.sh",
+        "--stage",
+        "5",
+        "--stop_stage",
+        "5",
+        "--ngpu",
+        str(world),
+        "--topos",
+        TOPOS,
+        "--hydra_opts",
+        f"trainer.max_epochs={MAX_EPOCHS}",
+    ]
+
+
+def predict_command(world: int) -> List[str]:
+    """
+    How stage 6 is invoked, as an argument list.
+
+    The language directory is the **training** one, from stage 3: nothing
+    in prediction reads the grammar, and `data/lang_test_tgsmall_<topo>`
+    is stage 4's, which needs OpenFST the image has not got.
+
+    Arguments
+    ---------
+    world: int
+        How many ranks to launch.
+
+    Returns
+    -------
+    List[str]
+        The argument list.
+    """
+    return [
+        "./run/predict.sh",
+        "--ngpu",
+        str(world),
+        f"data/{RECOG_SET}",
+        f"data/lang_{TOPOS}",
+        f"exp/rnnp-{TOPOS}/checkpoints/best.pt",
+        f"exp/rnnp-{TOPOS}/pred_{RECOG_SET}",
+    ]
+
+
+def ranks() -> int:
+    """
+    How many ranks to launch, and the reason it is not always one.
+
+    Returns
+    -------
+    int
+        `NGPU` when it is positive, otherwise every visible CUDA device,
+        and at least one so that a CPU session still runs.
+    """
+    if NGPU > 0:
+        return NGPU
+    try:
+        import torch
+
+        return max(1, torch.cuda.device_count())
+    except Exception as error:  # noqa: BLE001 -- any failure means "one"
+        print(f"could not count the GPUs: {error}", flush=True)
+        return 1
 
 
 def wheel_candidates(torch_version: str, cuda_version: str) -> List[str]:
@@ -420,15 +525,7 @@ def predict(recipe: str, environment: dict) -> bool:
     """
     started = time.time()
     status = run(
-        [
-            "./run/predict.sh",
-            "--ngpu",
-            "1",
-            f"data/{RECOG_SET}",
-            f"data/lang_{TOPOS}",
-            f"exp/rnnp-{TOPOS}/checkpoints/best.pt",
-            f"exp/rnnp-{TOPOS}/pred_{RECOG_SET}",
-        ],
+        predict_command(ranks()),
         cwd=recipe,
         env=environment,
     )
@@ -606,18 +703,21 @@ def main() -> int:
     report("OK", f"stages 0 to 3 in {time.time() - started:.0f}s, with no Kaldi")
 
     started = time.time()
+    world = ranks()
+    report(
+        "ranks",
+        f"{world} -- the recipes default to one because no CI tier has a "
+        f"GPU"
+        + (
+            "; with more than one the effective batch grows and the steps "
+            "an epoch fall, so this curve is not comparable with the "
+            "single-rank CI run's"
+            if world > 1
+            else ""
+        ),
+    )
     status = run(
-        [
-            "./run.sh",
-            "--stage",
-            "5",
-            "--stop_stage",
-            "5",
-            "--topos",
-            TOPOS,
-            "--hydra_opts",
-            f"trainer.max_epochs={MAX_EPOCHS}",
-        ],
+        training_command(world),
         cwd=recipe,
         env=environment,
     )

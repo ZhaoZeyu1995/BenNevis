@@ -3196,6 +3196,33 @@ cannot be asserted in tier 1b and the failure modes can.
   it was not aimed: it was made for the Actions cache budget, and Kaggle
   has no cache, so there it is the difference between minutes and most of
   an hour.
+  **Both of those runs used one of the two T4s the session grants**, and
+  the reason is a default that is right everywhere else: the recipes set
+  `ngpu=1` because no CI tier has a GPU at all, and the kernel inherited
+  it, so half a scarce free resource sat idle for 38 minutes with
+  nothing failing. `tools/kaggle/train.py` passes its own rank count now
+  -- `NGPU = 0` meaning every visible device -- and
+  `tests/kaggle/test_train_kernel.py` asserts the flag **where it is
+  built**, which is the lesson `--compress` left: a harness that drives
+  an external tool should have its argv checked in tier 1 rather than in
+  the run that pays for it.
+  **Two ranks is not the same training run, and the loss table above is
+  single-rank.** DDP gives each rank its own batches, so the effective
+  batch doubles and the steps an epoch halve -- 894 become about 447 --
+  and the duration samplers synchronise across ranks. The model is
+  legitimate and is **not** comparable epoch for epoch with the CI run,
+  so `NGPU = 1` is the setting when the curve is the measurement and 0
+  when the checkpoint is.
+  **And the fixture that tests this was briefly unable to see a
+  mutation.** The kernel is a single file by necessity, so its tests load
+  it by path -- and `SourceFileLoader` validates `__pycache__` on the
+  source's size and modification time, while the mutation here changes
+  `NGPU = 0` to `NGPU = 1`, which is the same length. A restored file was
+  served from stale bytecode, so the suite failed against code that was
+  no longer there and would equally have passed against a mutation that
+  was. `tests/kaggle/conftest.py` compiles the text instead. **A test
+  that loads code by path can be reading a cached copy of it**, which is
+  a new member of this file's collection of tests that could not fail.
   `flac` was absent from the image and the kernel installs it, rather
   than failing inside stage 2 with a shell error. It is **the only
   non-Python dependency left on the training path**, because LibriSpeech

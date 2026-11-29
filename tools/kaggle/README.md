@@ -155,6 +155,22 @@ failing inside stage 2 with a shell error; it is the only non-Python
 dependency left on the training path, because LibriSpeech ships FLAC and
 `wav.scp` holds `flac -c -d -s ... |`.
 
+**Both of those runs used one of the two T4s the session grants**, and
+that is now fixed. The recipes default to `ngpu=1`, which is right for a
+repository where no CI tier has a GPU and wrong for the only place that
+has two, so `train.py` passes a rank count of its own: `NGPU = 0` means
+every visible device, and training and prediction both get it.
+
+**Two ranks is not the same training run.** DDP gives each rank its own
+batches, so the effective batch doubles and the steps an epoch halve --
+mini-librispeech's 894 become about 447 -- and the duration samplers
+synchronise across ranks. The model is a legitimate model trained at a
+different effective batch size; it is **not** comparable epoch for epoch
+with the single-rank CI run, which is what the table below is. So set
+`NGPU = 1` when the curve is the measurement and leave it at 0 when the
+checkpoint is -- the decode sweep wants a checkpoint, and the figures
+below want one rank.
+
 **The result worth more than the speed is that the loss curve tracks the
 CPU run.** Same recipe, same eight epochs, different device and a
 different torch:
