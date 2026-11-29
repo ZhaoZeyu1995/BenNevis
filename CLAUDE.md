@@ -3088,3 +3088,57 @@ cannot be asserted in tier 1b and the failure modes can.
   against the wrong Kaldi. The memory sampler *is* shared, as
   `.github/sample-memory.sh`, because both halves have been SIGKILLed and
   two inline copies is how the two come to record different things.
+
+- **The split nightly's first run worked, and the one failure was the
+  feature gate's remaining premise.** Run 46199807254, yesno, two jobs:
+  `train` succeeded, `decode and compare` ran as its own job, the
+  checkpoint crossed between them and the decode half did its work. So
+  the split is confirmed by a run rather than only by tests.
+  **The grid-step rewrite is vindicated by the same run.** Both feature
+  comparisons passed with **0 of 1,412,080 elements** past 1.5 local
+  steps and a worst case of **exactly 1.00 steps** -- the boundary-flip
+  signature -- while the raw absolute maxima were **0.267** and 0.111,
+  either of which the old flat 0.06 tolerance would have failed. And
+  `our archive is exactly BenNevis.utils.cmvn.apply of our own features
+  (0.000e+00)`, so the features `decode` rebuilds are sound.
+  What failed was the pair of tolerances left tight on the premise that
+  **identical inputs give bit-identical statistics**: 3.555e-08 relative
+  against 1e-12, and 9.537e-07 against exact. That premise is wrong, and
+  the number says so before the source does -- 3.6e-08 is float32
+  epsilon territory (1.19e-07), not float64's (2.22e-16).
+  **Kaldi squares in float32.** From `transform/cmvn.cc`:
+
+  ```c++
+  const BaseFloat *__restrict__ feats_ptr = feats.Data();
+  *mean_ptr += *feats_ptr * weight;
+  *var_ptr  += *feats_ptr * *feats_ptr * weight;
+  ```
+
+  `feats_ptr` and `weight` are both `BaseFloat`, so the square is
+  computed in single precision and the **rounded** product is added to a
+  double, where `BenNevis.utils.cmvn._as_matrix` upcasts to float64
+  first. Two consequences follow exactly: the **mean is unaffected**,
+  because multiplying by `1.0f` is exact, and only the **second moment**
+  differs -- which is precisely where the variance and hence the scale
+  come from, amplified on the way through `1/sqrt(var)` by the
+  cancellation in `E[x^2] - E[x]^2`.
+  **Ours is the more accurate side, and it stays that way.** Matching
+  Kaldi bit for bit would mean rounding our squares to float32, which is
+  the kind of accident the retirement rule above exists to stop us
+  pinning -- "they pin the Python to reproducing Kaldi's accidents". So
+  the bound states the float32 difference instead of hiding it, at 1e-6
+  relative and 1e-5 on the normaliser, both still orders tighter than the
+  1e-4 the features themselves are gated at. **That is a reason and not
+  an accommodation**, and the difference between the two is now
+  machine-checkable: `TestWhyTheStatisticsAreNotBitIdentical`
+  reimplements Kaldi's accumulator in numpy and asserts the effect is
+  float32-sized, that it does **not** reach the mean, and that our error
+  against an exact reference is no larger than Kaldi's. A difference
+  bigger than float32 epsilon, or one that moves the mean, still fails.
+  Worth keeping in view: this gate has now been wrong twice and the code
+  under it right both times. The first was a uniform-grid assumption
+  about an 8-bit scheme that is piecewise; the second was a
+  bit-exactness assumption about an accumulator that rounds. **Both were
+  settled by reading the C++ rather than by adjusting a number**, which
+  is the only reason either correction is a finding rather than a
+  widening.

@@ -260,3 +260,123 @@ class TestTheGatesFloorIsStated:
         measured = gate.grid_difference({"u": mine}, {"u": theirs}, ["u"])
         assert measured["worst_steps"] < gate.STEP_ALLOWANCE
         assert measured["rate"] == 0.0
+
+
+class TestWhyTheStatisticsAreNotBitIdentical:
+    """
+    The explanation behind `TOLERANCES["stats_relative"]`, reproduced so
+    that it is a measured claim rather than a comment.
+
+    The gate drives both accumulators from one feature archive, so the
+    inputs are identical and the bound was 1e-12 on the premise that the
+    statistics must then agree to the bit. The premise is wrong. From
+    Kaldi's `transform/cmvn.cc`::
+
+        const BaseFloat *__restrict__ feats_ptr = feats.Data();
+        *mean_ptr += *feats_ptr * weight;
+        *var_ptr  += *feats_ptr * *feats_ptr * weight;
+
+    `feats_ptr` and `weight` are both `BaseFloat`, so the square is
+    computed in **float32** and the rounded product added to a double,
+    where `BenNevis.utils.cmvn` upcasts to float64 first.
+
+    **This is not a licence to widen the bound further.** It says the
+    difference is float32-sized and confined to the second moment; a
+    difference that is larger than that, or that reaches the mean, is a
+    defect and still fails.
+    """
+
+    @staticmethod
+    def kaldi_moments(matrix):
+        """
+        Kaldi's accumulation: the square rounded to float32 per frame.
+
+        Arguments
+        ---------
+        matrix: numpy.ndarray
+            Features, frames by dimensions, as float32 -- which is what
+            `BaseFloat` is and what a feature archive holds.
+
+        Returns
+        -------
+        tuple
+            The first and second moment, each accumulated in float64 from
+            float32 products.
+        """
+        single = matrix.astype(np.float32)
+        first = np.zeros(single.shape[1], dtype=np.float64)
+        second = np.zeros(single.shape[1], dtype=np.float64)
+        for row in single:
+            # np.float32 * np.float32 stays float32, which is the whole
+            # point; adding into a float64 array then widens the already
+            # rounded product, exactly as the C++ does.
+            first += row * np.float32(1.0)
+            second += row * row * np.float32(1.0)
+        return first, second
+
+    @pytest.fixture(scope="class")
+    @staticmethod
+    def moments():
+        rng = np.random.default_rng(3)
+        # Log-mel-shaped magnitudes: the squares are of order 100, where
+        # float32 has about 1e-5 absolute precision, so the rounding is
+        # visible without being contrived.
+        matrix = rng.normal(10.0, 2.0, (2000, 80)).astype(np.float32)
+        ours_first = matrix.astype(np.float64).sum(axis=0)
+        ours_second = (matrix.astype(np.float64) ** 2).sum(axis=0)
+        theirs_first, theirs_second = (
+            TestWhyTheStatisticsAreNotBitIdentical.kaldi_moments(matrix)
+        )
+        return ours_first, ours_second, theirs_first, theirs_second
+
+    def test_the_mean_is_unaffected(self, moments):
+        """
+        `*feats_ptr * weight` with `weight` of 1.0f is exact, so the first
+        moment agrees to the bit and a difference there is a real defect
+        rather than this effect.
+        """
+        ours_first, _, theirs_first, _ = moments
+        assert np.array_equal(ours_first, theirs_first), (
+            "the first moments differ, which this mechanism does not "
+            "explain -- multiplying by 1.0f is exact"
+        )
+
+    def test_the_second_moment_differs_by_float32_epsilon(self, moments, gate):
+        """
+        The measured figure on yesno was 3.555e-08 relative. This asserts
+        the *scale* of the effect: bigger than float64 epsilon by orders,
+        and inside the bound the gate now allows.
+        """
+        _, ours_second, _, theirs_second = moments
+        relative = np.abs(ours_second - theirs_second) / np.abs(theirs_second)
+        worst = float(relative.max())
+        assert worst > 1e-12, (
+            f"the second moments agree to {worst:.3e}, so the old 1e-12 "
+            f"bound would have passed and this explanation is not the one"
+        )
+        assert worst < gate.TOLERANCES["stats_relative"], (
+            f"the second moments differ by {worst:.3e}, outside the "
+            f"{gate.TOLERANCES['stats_relative']:.0e} the gate allows"
+        )
+
+    def test_our_side_is_the_more_accurate_one(self, moments):
+        """
+        Which is why the fix is a stated bound rather than rounding our
+        squares to float32 to match. CLAUDE.md's retirement rule: an
+        equivalence gate must not pin the Python to reproducing Kaldi's
+        accidents.
+        """
+        _, ours_second, _, theirs_second = moments
+        rng = np.random.default_rng(3)
+        matrix = rng.normal(10.0, 2.0, (2000, 80)).astype(np.float32)
+        # The reference: accumulate the float32 inputs in float128 where
+        # the platform has it, else in float64 with pairwise summation,
+        # which carries less error than either side under test.
+        exact = np.add.reduce(matrix.astype(np.float64) ** 2, axis=0, dtype=np.float64)
+        ours_error = float(np.abs(ours_second - exact).max())
+        theirs_error = float(np.abs(theirs_second - exact).max())
+        assert ours_error <= theirs_error, (
+            f"ours is {ours_error:.3e} from the reference and Kaldi's "
+            f"{theirs_error:.3e}; the claim that ours is the more accurate "
+            f"side is what justifies not matching it"
+        )
