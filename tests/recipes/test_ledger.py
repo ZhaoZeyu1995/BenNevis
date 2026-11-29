@@ -145,6 +145,90 @@ class TestEveryLedger:
         if checked == 0:
             pytest.skip(f"{name} records no breakdown")
 
+    def test_every_other_recorded_run_is_inside_the_gate(self, name):
+        """
+        A second reading is only a ledger entry if the gate covers it.
+
+        `other_runs` holds the readings that are not the anchor, and the
+        reason to record them rather than to note them in a PR body is
+        that `max_wer` must hold for all of them: a run inside the band
+        the ledger claims is evidence about the band, and one outside it
+        is a regression the gate should have caught. So this is the
+        assertion that makes the block a gate.
+        """
+        ledger = load(name)
+        runs = ledger.get("other_runs")
+        if not runs:
+            pytest.skip(f"{name} records one run only")
+        for run in runs:
+            entry = ledger["topologies"][run["topology"]]
+            assert run["wer"] < entry["max_wer"], (
+                f"{name}: run {run['run']} scored {run['wer']}% against a "
+                f"gate of {entry['max_wer']}%"
+            )
+
+    def test_every_other_recorded_run_is_self_consistent(self, name):
+        """
+        The same checks the anchor gets, because a second reading that
+        was typed rather than copied is worse than no second reading --
+        it looks like evidence.
+        """
+        ledger = load(name)
+        runs = ledger.get("other_runs")
+        if not runs:
+            pytest.skip(f"{name} records one run only")
+        for run in runs:
+            assert run["topology"] in ledger["topologies"], run["topology"]
+            implied = 100.0 * run["errors"] / ledger["reference_words"]
+            assert abs(run["wer"] - implied) < 0.01, run["run"]
+            breakdown = run["breakdown"]
+            assert set(breakdown) == {"substitutions", "deletions", "insertions"}
+            assert sum(breakdown.values()) == run["errors"], run["run"]
+            for key in ("run", "date", "image"):
+                assert run.get(key), key
+            assert "@sha256:" in run["image"]
+            losses = run["valid_loss"]
+            assert len(losses) == run["epochs"]
+            assert losses == sorted(losses, reverse=True), "the loss must fall"
+
+    def test_the_spread_is_what_the_recorded_runs_say(self, name):
+        """
+        `spread` is derived, so it cannot be allowed to drift from the
+        runs it is derived from -- the same reason `measured_wer` and
+        `measured_errors` are checked against each other above.
+        """
+        ledger = load(name)
+        spread = ledger.get("spread")
+        if spread is None:
+            pytest.skip(f"{name} records no spread")
+        wers = sorted(
+            [entry["measured_wer"] for entry in ledger["topologies"].values()]
+            + [run["wer"] for run in ledger.get("other_runs", [])]
+        )
+        assert spread["runs"] == len(wers)
+        assert sorted(spread["wer"]) == wers
+        assert abs(spread["points"] - (wers[-1] - wers[0])) < 0.01
+
+    def test_the_gate_covers_the_spread_it_recorded(self, name):
+        """
+        A gate narrower than the run-to-run spread the ledger itself
+        records would fail on a correct run, which is the one thing that
+        must not happen to a ledger -- it is how `max_wer` comes to be
+        raised. This is the check that makes recording a second reading
+        safe: tightening the gate below the measured spread fails here
+        rather than in a five-hour nightly.
+        """
+        ledger = load(name)
+        spread = ledger.get("spread")
+        if spread is None:
+            pytest.skip(f"{name} records no spread")
+        for topology, entry in ledger["topologies"].items():
+            allowance = entry["max_wer"] - entry["measured_wer"]
+            assert allowance >= spread["points"], (
+                f"{topology}: {allowance:.2f} points of gate against a "
+                f"measured spread of {spread['points']:.2f}"
+            )
+
     def test_the_measurement_records_where_it_came_from(self, name):
         """
         A number with no provenance cannot be reproduced or doubted.
@@ -282,6 +366,22 @@ class TestMiniLibrispeech:
                 entry["measured_breakdown"]["deletions"] / ledger["reference_words"]
                 < entry["kaldi_breakdown"]["deletions"] / 100.0
             ), name
+
+    def test_the_python_decoder_won_on_every_recorded_run(self, ledger):
+        """
+        Both recorded runs scored the same checkpoint with both decoders,
+        and in both the Python search is better overall and **deletes
+        less** -- 19.1 against 22.2 and 20.3 against 22.9 of the
+        reference words. That is a property of the two searches rather
+        than of one model, and it is the reason the second reading was
+        worth recording as well as the WER.
+        """
+        for run in ledger["other_runs"]:
+            assert run["wer"] < run["kaldi_wer"], run["run"]
+            assert (
+                100.0 * run["breakdown"]["deletions"] / ledger["reference_words"]
+                < run["kaldi_breakdown"]["deletions"]
+            ), run["run"]
 
     def test_the_validation_loss_is_recorded_per_epoch(self, ledger):
         """
