@@ -567,9 +567,12 @@ class ViterbiDecoder:
         acoustic_scale: float = 1.0,
         beam_delta: float = 0.5,
         max_epsilon_rounds: int = 16,
+        closure_beam: Optional[float] = None,
     ) -> None:
         if beam <= 0:
             raise ValueError(f"beam must be positive, got {beam}")
+        if closure_beam is not None and closure_beam <= 0:
+            raise ValueError(f"closure_beam must be positive, got {closure_beam}")
         if max_active < 1:
             raise ValueError(f"max_active must be at least 1, got {max_active}")
         if min_active < 0:
@@ -586,6 +589,27 @@ class ViterbiDecoder:
         self.acoustic_scale = acoustic_scale
         self.beam_delta = beam_delta
         self.max_epsilon_rounds = max_epsilon_rounds
+        #: A separate, tighter beam for the non-emitting closure, or None
+        #: to give it the emitting pass's own cutoff -- which is Kaldi's
+        #: arrangement and what this shipped with.
+        #:
+        #: **It is here because the closure is where our graph differs
+        #: from Kaldi's most.** `ProcessNonemitting` is handed
+        #: `next_weight_cutoff` in `FasterDecoder` too, and it does not
+        #: blow up there because a determinised graph has few epsilon
+        #: arcs. Ours has **23.8 million**, because label factoring puts
+        #: a non-emitting arc behind every group it makes -- which is how
+        #: the flower's out-degree comes back once determinisation is
+        #: skipped. Profiled on the real 43M-arc graph, the closure grows
+        #: the token list to some 74,000 and the frame's own cap then
+        #: keeps 4,570, so **94% of what it expands dies in the same
+        #: frame**.
+        #:
+        #: Pruning it is a beam and nothing cleverer: a residual is
+        #: non-negative, so every descendant of a token costs at least
+        #: what the token costs, and a token already dearer than
+        #: `best + closure_beam` cannot produce anything that is not.
+        self.closure_beam = closure_beam
         self._best = torch.full((graph.num_states,), _INF, dtype=torch.float64)
         self._arc = torch.full((graph.num_states,), _NO_ARC, dtype=torch.int64)
         #: Counted rather than timed, because a timing cannot be asserted:
@@ -768,7 +792,13 @@ class ViterbiDecoder:
             # 91MiB at four bytes a field and twice that at eight.
             history.append((token[chosen].int(), arc[chosen].int(), False))
             self.counters["frames"] += 1
-            active, cost = self._close(active, cost, cutoff, history)
+            # The closure gets the tighter of the two cutoffs. With
+            # `closure_beam` unset this is exactly the emitting pass's,
+            # which is what shipped.
+            closure_cutoff = cutoff
+            if self.closure_beam is not None:
+                closure_cutoff = min(cutoff, float(cost.min()) + self.closure_beam)
+            active, cost = self._close(active, cost, closure_cutoff, history)
             active, cost, adaptive = self._cap(active, cost, history)
 
         if not history:
@@ -887,6 +917,7 @@ def decode_archive(
     idx2word: Dict[int, str],
     acoustic_scale: float = 1.0,
     beam: float = DEFAULT_BEAM,
+    closure_beam: Optional[float] = None,
     max_active: int = DEFAULT_MAX_ACTIVE,
     min_active: int = DEFAULT_MIN_ACTIVE,
     report_every: int = 100,
@@ -913,6 +944,9 @@ def decode_archive(
         See `ViterbiDecoder`.
     beam: float
         See `ViterbiDecoder`.
+    closure_beam: Optional[float]
+        See `ViterbiDecoder`. None gives the closure the emitting pass's
+        own cutoff, which is what shipped.
     max_active: int
         See `ViterbiDecoder`.
     min_active: int
@@ -933,6 +967,7 @@ def decode_archive(
         max_active=max_active,
         min_active=min_active,
         acoustic_scale=acoustic_scale,
+        closure_beam=closure_beam,
     )
     results: List[Tuple[str, List[str]]] = []
     for uttid, scores in utterances:
@@ -960,6 +995,7 @@ def decode_shards(
     idx2word: Dict[int, str],
     acoustic_scale: float = 1.0,
     beam: float = DEFAULT_BEAM,
+    closure_beam: Optional[float] = None,
     max_active: int = DEFAULT_MAX_ACTIVE,
     min_active: int = DEFAULT_MIN_ACTIVE,
 ) -> List[Tuple[str, List[str]]]:
@@ -1004,6 +1040,9 @@ def decode_shards(
         See `ViterbiDecoder`.
     beam: float
         See `ViterbiDecoder`.
+    closure_beam: Optional[float]
+        See `ViterbiDecoder`. None gives the closure the emitting pass's
+        own cutoff, which is what shipped.
     max_active: int
         See `ViterbiDecoder`.
     min_active: int
@@ -1025,6 +1064,7 @@ def decode_shards(
     search = dict(
         acoustic_scale=acoustic_scale,
         beam=beam,
+        closure_beam=closure_beam,
         max_active=max_active,
         min_active=min_active,
     )
