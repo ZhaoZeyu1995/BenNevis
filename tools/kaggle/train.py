@@ -59,6 +59,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from datetime import datetime
 from typing import List, Optional
 
 #: Where the k2 CUDA wheels are listed. Scraped rather than guessed, for
@@ -81,6 +82,11 @@ REPOSITORY = "https://github.com/ZhaoZeyu1995/BenNevis"
 RECIPE = "egs/yesno/asr"
 TOPOS = "ctc"
 MAX_EPOCHS = 20
+
+#: Which set to predict and decode, when `PREDICT` is on. Named rather
+#: than read out of `run.sh`, because `recog_sets` is a shell variable in
+#: a file this kernel never sources.
+RECOG_SET = "test_yesno"
 
 #: Which ref to clone. **Overridable, and the first run is why.** It
 #: cloned `master` while the one change this kernel needed -- `env.sh`
@@ -105,6 +111,34 @@ CHECKOUT = "/tmp/bennevis/BenNevis"
 #: `wandb` is not installed: `WANDB_MODE=disabled` is set below and the
 #: trainer falls back without it.
 DEPENDENCIES = ("kaldiio", "hydra-core", "torchinfo")
+
+#: Whether to predict and then time the decode, and at which `--nj`. All
+#: three are substituted at push time like the constants above, and all
+#: three are off by default, because the training kernels are not meant to
+#: decode.
+#:
+#: **This exists to settle a specific discrepancy.** The decoder was
+#: profiled at **1.02 seconds an utterance** at beam 32 and
+#: `max_active` 5000, so `dev_clean_2` is 1,111 seconds of single-process
+#: work and four cores used perfectly would be 278 -- but run 46166589174
+#: spent **1,216 seconds** on it at `--nj 8`, which is what one core
+#: would have taken. Its shards are length-balanced and each takes one
+#: torch thread under `OMP_NUM_THREADS=1`, so neither the split nor
+#: thread oversubscription accounts for it, and two candidates remain:
+#: the profile was taken on *calibrated synthetic* acoustics, which
+#: `CLAUDE.md` flags as a risk about that very table, or eight processes
+#: doing random access over a 934MiB graph on four cores contend in cache
+#: and memory bandwidth, which a single-process profile cannot see.
+#:
+#: Timing the **same** utterances at several `--nj` separates them: if
+#: `--nj 1` already costs about 4.5 seconds an utterance the profile was
+#: optimistic, and if it costs about 1 while `--nj 8` costs 4.5 the cost
+#: is contention. The first points at the beam, the second at the graph's
+#: layout, and they want different work -- which is why this is measured
+#: before anything is optimised.
+PREDICT = False
+SWEEP_NJ = ()
+SWEEP_UTTERANCES = 64
 
 #: Binaries a recipe's stage 2 needs that Kaggle's image may lack.
 #: mini-librispeech's `wav.scp` holds `flac -c -d -s ... |`, because
@@ -240,6 +274,281 @@ def install_k2() -> bool:
     return run([sys.executable, "-c", code]) == 0
 
 
+#: Lines the decoder logs that bracket the search. `decode_k2.py` logs
+#: through `logging` with a timestamp, so the *search* can be timed apart
+#: from the graph build without the kernel having to instrument anything
+#: -- which matters because the build is some 60s and the sweep's whole
+#: subject is a per-utterance cost.
+GRAPH_START = "building L_disambig"
+SEARCH_START = "prepared for token passing"
+SEARCH_END = "decoded "
+
+#: How `logging`'s default formatter writes the time, for `strptime`.
+LOG_TIME = "%Y-%m-%d %H:%M:%S,%f"
+
+
+def log_time(line: str) -> Optional[float]:
+    """
+    The timestamp a decoder log line carries, in seconds.
+
+    Arguments
+    ---------
+    line: str
+        One line of `decode_k2.py`'s output.
+
+    Returns
+    -------
+    Optional[float]
+        Seconds since the epoch, or None when the line is not stamped --
+        a warning from torch, say, or a blank line.
+    """
+    try:
+        return datetime.strptime(line[:23], LOG_TIME).timestamp()
+    except ValueError:
+        return None
+
+
+def intervals(lines: List[str]) -> dict:
+    """
+    How long the graph build and the search took, according to the log.
+
+    Only the **first** occurrence of each marker counts, so a decoder
+    that logged a marker twice would be timed over the first interval
+    rather than silently over the last.
+
+    Arguments
+    ---------
+    lines: List[str]
+        The decoder's output, in order.
+
+    Returns
+    -------
+    dict
+        `build` and `search` in seconds, each present only when both of
+        its ends were found. A missing key means the run did not get
+        that far, which is worth seeing rather than reading as zero.
+    """
+    marks = {}
+    for line in lines:
+        stamp = log_time(line)
+        if stamp is None:
+            continue
+        for key, needle in (
+            ("graph", GRAPH_START),
+            ("search", SEARCH_START),
+            ("end", SEARCH_END),
+        ):
+            if needle in line and key not in marks:
+                marks[key] = stamp
+    timings = {}
+    if "graph" in marks and "search" in marks:
+        timings["build"] = marks["search"] - marks["graph"]
+    if "search" in marks and "end" in marks:
+        timings["search"] = marks["end"] - marks["search"]
+    return timings
+
+
+def subset_predictions(pred_dir: str, subset: str, count: int) -> int:
+    """
+    A prediction directory holding the first `count` utterances.
+
+    The sweep must put the **same** utterances to every `--nj`, or it
+    measures the corpus rather than the parallelism, and the whole of
+    `dev_clean_2` at one shard would be over an hour. The feature archive
+    is referred to by path from `output.scp`, so nothing is copied but
+    two small text files.
+
+    Arguments
+    ---------
+    pred_dir: str
+        What `run/predict.sh` wrote.
+    subset: str
+        Where to write the trimmed copy.
+    count: int
+        How many utterances to keep, in `output.scp`'s order.
+
+    Returns
+    -------
+    int
+        How many utterances the subset holds.
+    """
+    os.makedirs(subset, exist_ok=True)
+    with open(os.path.join(pred_dir, "output.scp"), "r", encoding="utf-8") as handle:
+        entries = [line for line in handle if line.strip()][:count]
+    keep = {line.split(None, 1)[0] for line in entries}
+    with open(os.path.join(subset, "output.scp"), "w", encoding="utf-8") as handle:
+        handle.writelines(entries)
+    # The references are filtered to match, because `score` looks every
+    # reference up and a reference with no hypothesis is an error rather
+    # than a skip -- the scoring is deliberately loud about a mismatch.
+    source = os.path.join(pred_dir, "ref.wrd.trn")
+    with open(source, "r", encoding="utf-8") as handle:
+        lines = [
+            line
+            for line in handle
+            if line.rstrip().endswith(")")
+            and line.rstrip().rsplit("(", 1)[-1][:-1] in keep
+        ]
+    with open(os.path.join(subset, "ref.wrd.trn"), "w", encoding="utf-8") as handle:
+        handle.writelines(lines)
+    report("subset", f"{len(entries)} utterances, {len(lines)} references")
+    return len(entries)
+
+
+def predict(recipe: str, environment: dict) -> bool:
+    """
+    Stage 6, against the **training** language directory.
+
+    The recipe points stage 6 at `data/lang_test_tgsmall_<topo>`, which
+    stage 4 builds with OpenFST -- absent here. Nothing in prediction
+    reads the grammar: the language directory supplies the token table
+    and the topology, and `data/lang_<topo>` from stage 3 has both. So
+    this calls `run/predict.sh` directly rather than `run.sh --stage 6`,
+    which is the same reason stage 4 is skipped rather than fixed.
+
+    Arguments
+    ---------
+    recipe: str
+        The recipe directory.
+    environment: dict
+        The environment the recipe runs in.
+
+    Returns
+    -------
+    bool
+        Whether the log probabilities were written.
+    """
+    started = time.time()
+    status = run(
+        [
+            "./run/predict.sh",
+            "--ngpu",
+            "1",
+            f"data/{RECOG_SET}",
+            f"data/lang_{TOPOS}",
+            f"exp/rnnp-{TOPOS}/checkpoints/best.pt",
+            f"exp/rnnp-{TOPOS}/pred_{RECOG_SET}",
+        ],
+        cwd=recipe,
+        env=environment,
+    )
+    if status:
+        report("FAIL", "prediction failed")
+        return False
+    report("OK", f"predicted {RECOG_SET} in {time.time() - started:.0f}s")
+    return True
+
+
+def sweep(recipe: str, environment: dict) -> int:
+    """
+    Time the same utterances at each `--nj`, and compare the hypotheses.
+
+    Arguments
+    ---------
+    recipe: str
+        The recipe directory.
+    environment: dict
+        The environment the recipe runs in.
+
+    Returns
+    -------
+    int
+        0 when every shard count decoded, 1 otherwise.
+    """
+    pred = os.path.join(recipe, "exp", f"rnnp-{TOPOS}", f"pred_{RECOG_SET}")
+    subset = os.path.join(recipe, "exp", f"rnnp-{TOPOS}", "sweep_input")
+    if not subset_predictions(pred, subset, SWEEP_UTTERANCES):
+        report("FAIL", "the subset is empty")
+        return 1
+
+    rows = []
+    hypotheses = {}
+    for shards in SWEEP_NJ:
+        out = os.path.join(recipe, "exp", f"rnnp-{TOPOS}", f"sweep_nj{shards}")
+        command = [
+            sys.executable,
+            "-u",
+            "run/decode_k2.py",
+            f"data/{RECOG_SET}",
+            f"data/lang_{TOPOS}",
+            os.path.relpath(subset, recipe),
+            os.path.relpath(out, recipe),
+            "--lexicon",
+            "data/local/dict_nosp/lexicon.txt",
+            "--arpa",
+            "data/local/lm/lm_tgsmall.arpa.gz",
+            "--topo",
+            TOPOS,
+            "--nj",
+            str(shards),
+            "--sil_prob",
+            "0.5",
+            "--position_dependent_phones",
+        ]
+        print(f"\n$ {' '.join(command)}", flush=True)
+        started = time.time()
+        completed = subprocess.run(
+            command,
+            cwd=recipe,
+            env=environment,
+            check=False,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+        )
+        wall = time.time() - started
+        # Printed whole: a sweep point that failed is the one whose
+        # output is wanted, and the timings are parsed out of it below.
+        print(completed.stdout, flush=True)
+        if completed.returncode:
+            report("FAIL", f"--nj {shards} exited with {completed.returncode}")
+            return 1
+        timings = intervals(completed.stdout.splitlines())
+        rows.append((shards, wall, timings))
+        search = timings.get("search")
+        report(
+            f"nj {shards}",
+            f"{wall:.0f}s wall, graph {timings.get('build', float('nan')):.0f}s, "
+            f"search {search:.1f}s"
+            + (
+                f" = {search / SWEEP_UTTERANCES:.2f}s an utterance"
+                if search is not None
+                else ""
+            ),
+        )
+        path = os.path.join(out, "aw_1.0", "hyp.wrd.trn")
+        if os.path.isfile(path):
+            with open(path, "r", encoding="utf-8") as handle:
+                hypotheses[shards] = handle.read()
+
+    print("\n| nj | search (s) | s an utterance | speedup |", flush=True)
+    print("| --- | --- | --- | --- |", flush=True)
+    base = rows[0][2].get("search") if rows else None
+    for shards, _, timings in rows:
+        search = timings.get("search")
+        if search is None:
+            print(f"| {shards} | unknown | | |", flush=True)
+            continue
+        speedup = f"{base / search:.2f}x" if base else ""
+        print(
+            f"| {shards} | {search:.1f} | "
+            f"{search / SWEEP_UTTERANCES:.2f} | {speedup} |",
+            flush=True,
+        )
+
+    # Free, and a property worth checking on real acoustics: the
+    # hypotheses are meant to be byte-identical for every `--nj`, which
+    # `in_scp_order` makes true by construction rather than by the
+    # accident of a contiguous split.
+    distinct = set(hypotheses.values())
+    if len(distinct) > 1:
+        report("FAIL", f"{len(distinct)} distinct hypothesis files across --nj")
+        return 1
+    if hypotheses:
+        report("OK", f"identical hypotheses at every --nj ({len(hypotheses)} runs)")
+    return 0
+
+
 def main() -> int:
     describe_host()
 
@@ -332,7 +641,14 @@ def main() -> int:
         report("epochs logged", str(len(epochs)))
     else:
         report("NOTE", f"no training log at {log}")
-    return 0
+
+    if not PREDICT:
+        return 0
+    if not predict(recipe, environment):
+        return 1
+    if not SWEEP_NJ:
+        return 0
+    return sweep(recipe, environment)
 
 
 if __name__ == "__main__":
