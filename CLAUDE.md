@@ -1452,6 +1452,30 @@ catches a broken feature pipeline or a decoder that deletes everything and
 nothing subtler. The second recorded run is what should tighten it, and
 `test_ledger.py` caps any gate's allowance at three points so the
 widening cannot continue quietly.
+**The second run is recorded now and the gate was deliberately not
+tightened.** Run 46166589174 -- the run whose silent skip is what put this
+ledger under test at all -- trained the same eight epochs of the same
+recipe on the same processor model and scored **47.21%** against 46.56%,
+with `decode-faster` at **49.1%** against 48.8%. So the spread this corpus
+has shown is **0.65 points**, 132 word errors of 20,138, and the gate's
+two points is about three times it rather than an unestimated allowance.
+Tightening on a sample of two would still be "a band that was a guess
+written down", which is what yesno's re-anchoring refused to do on the
+same evidence, so what the second reading buys is the spread and what
+tightens the gate is a third reading that agrees with it. It lives in
+`other_runs` with its own provenance and loss curve, and
+`measured_wer` stays the first run's, because `max_wer` was set from it
+and an anchor that moves to whichever run was last is not an anchor.
+**Recording it is a gate rather than a note**, which is the only reason
+it belongs in the ledger: `test_ledger.py` requires every recorded run to
+be inside `max_wer`, requires `spread` to agree with the runs it is
+derived from, and now **fails a gate narrower than the recorded spread**
+-- so the two-point band cannot be tightened past the evidence without a
+test saying so. The second run also repeats the search property: 20.3%
+deletions against `decode-faster`'s 22.9%, the fourth checkpoint on which
+the Python search wins by deleting less. It cost 36.8 minutes an epoch on
+an AMD EPYC 7763, and decoded in 20m16s against 6m55s -- 2.9x again, the
+same ratio as the first run on a different machine.
 **`measured_wer` is the Python search, not Kaldi's.** The ledger is a
 regression gate on the system's output, and gating on `decode-faster`
 would make it depend on a dependency being deleted. Kaldi's number is

@@ -36,7 +36,28 @@
     "Kaldi's decode-faster read the same log probabilities against its own",
     "TLG.fst and is recorded beside it as `kaldi_wer` -- a cross-check on",
     "the whole graph and search chain rather than a gate, and one that",
-    "will disappear with Kaldi."
+    "will disappear with Kaldi.",
+    "",
+    "**A second run is recorded now, in `other_runs`, and `max_wer` was",
+    "deliberately not tightened.** Run 46166589174 trained the same eight",
+    "epochs of the same recipe on the same runner model and scored 47.21%",
+    "against this entry's 46.56% -- 0.65 points, 132 word errors of",
+    "20,138, with the Python search ahead of decode-faster both times. So",
+    "the gate's two points is no longer an unestimated allowance: it is",
+    "about three times the one spread this corpus has shown.",
+    "",
+    "Two runs is still not a band. The comment above said the second run",
+    "is what should tighten the gate, and tightening on a sample of two",
+    "would make 'a band that was a guess written down' -- which is what",
+    "yesno's re-anchoring refused to do on the same evidence, one word",
+    "error in 1,856 moving in both directions. What the second run buys",
+    "is the spread, recorded in `spread`, and what tightens the gate is a",
+    "third reading that agrees with it.",
+    "",
+    "`measured_wer` stays the first run's, because `max_wer` was set from",
+    "it and because an anchor that moves to whichever run was last is not",
+    "an anchor. Judge a change against `measured_wer` and read `spread`",
+    "to know how much of a difference is the runner."
   ],
   "model": "rnnp",
   "test_set": "dev_clean_2",
@@ -75,7 +96,7 @@
       2.351041,
       2.104903,
       1.971688,
-      1.891980,
+      1.89198,
       1.855526,
       1.827947
     ],
@@ -87,6 +108,51 @@
     "image": "ghcr.io/zhaozeyu1995/bennevis-kaldi@sha256:07f0565d6795d3cf09cccc0b263df3d7e9cff83aecc68aa829ed02aaa1b92731",
     "runner": "AMD EPYC 7763, 4 cores, 16GiB",
     "note": "CPU, torch 2.15, SpecAugment off, 8 epochs of ctc, 36.6 minutes an epoch. Kaldi's stage 7 decoded all 1,089 utterances in 7m07s at nj=8; the Python search took 20m38s at nj=8 after a 55s graph build, so 2.9x at 2.24 points better."
+  },
+  "other_runs": [
+    {
+      "topology": "ctc",
+      "wer": 47.21,
+      "errors": 9508,
+      "breakdown": {
+        "substitutions": 5270,
+        "deletions": 4085,
+        "insertions": 153
+      },
+      "kaldi_wer": 49.1,
+      "kaldi_breakdown": {
+        "correct": 51.6,
+        "substitutions": 25.5,
+        "deletions": 22.9,
+        "insertions": 0.7,
+        "sentence_error": 97.2
+      },
+      "epochs": 8,
+      "valid_loss": [
+        4.531924,
+        2.898493,
+        2.350474,
+        2.105987,
+        1.973353,
+        1.897105,
+        1.850825,
+        1.831766
+      ],
+      "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/46166589174",
+      "date": "2026-11-28",
+      "image": "ghcr.io/zhaozeyu1995/bennevis-kaldi@sha256:a96f6c57d61b8a775feff6353be05ebbc5d279fb296b5a223981ef2ec6fb7247",
+      "runner": "AMD EPYC 7763, 4 cores, 16GiB",
+      "note": "The run whose silent skip put this ledger under test at all: it scored 47.21% and nothing compared the number with the 48.6% here, because tests/recipes/test_yesno.py had yesno's ledger path as a module constant. 36.8 minutes an epoch, 4h54m of training, stages 0 to 4 in 3.0 minutes from a warm corpus cache. decode-faster did all 1,089 utterances in 6m55s at nj=8; the Python search took 20m16s after a 56s graph build, so 2.9x again, and the largest decoder process sampled 3,023MiB. The run is recorded as a failure because the feature gate's statistics tolerances were still built on bit-exactness -- see PR #127 -- and the recipe itself succeeded."
+    }
+  ],
+  "spread": {
+    "runs": 2,
+    "wer": [
+      46.56,
+      47.21
+    ],
+    "points": 0.65,
+    "note": "Every recorded reading of the same eight epochs of `ctc`, worst minus best. Two readings, so this is a distance rather than a distribution, and it is the figure a third run is read against. The two differ in nothing the recipe controls: same commit range for training, same recipe, same runner model, different image build and different machine. Training is not bit-reproducible across runners, which is why a WER taken from a single run cannot gate finer than this."
   },
   "features": {
     "measured_at": "fbank, 80 dimensions",
