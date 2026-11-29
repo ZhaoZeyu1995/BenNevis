@@ -933,6 +933,35 @@ pins the default and demonstrates the intersection blow-up in one
 operation on 5,000 entries -- 7 arcs against 15,057 -- so the default
 cannot go back without meeting the reason.
 
+**Rescoring is a stated requirement, and it constrains the decoder's
+shape rather than its output format.** The author has asked that the
+decoding mechanism stay extensible for **RNNLM rescoring**, and the
+thing to understand is that `BenNevis/decode/viterbi.py` is
+`FasterDecoder`: one-best *by construction*. Kaldi keeps `FasterDecoder`
+and `LatticeFasterDecoder` as separate classes for the same reason --
+the difference is not how the result is written out but what the search
+is allowed to forget.
+**`_recombine` is the extension point**, and the only one: it keeps one
+token per state, the cheapest, and the losing arcs are dropped there and
+nowhere else. A lattice records them instead, so `history` becomes a
+list of arcs within a lattice beam rather than one `(parent, arc)` pair
+a generation. Nothing above it changes -- the frame loop, the cutoffs,
+the factoring and the prefix search are all indifferent to how many arcs
+survive into a state.
+Three consequences are already measured and should be read before
+anyone builds it. **`closure_beam` thins alternatives, not just work**:
+it is sound for one-best because a residual is non-negative, and a
+lattice keeps near-misses deliberately, so it wants setting relative to
+a lattice beam rather than the one-best beam -- which is why Kaldi tunes
+`lattice_beam` separately. **The lattice's weights would be max-based
+rather than sum-based**, because `compose_lg` skips determinisation and
+so keeps the cheapest path where `fstdeterminizestar --use-log=true`
+log-adds the ones sharing an input string; one-best picks the same path
+either way, a lattice does not, so a rescoring lane compares against
+Kaldi's lattices rather than reproducing them. And **an arc carries its
+words already**, through `words_of`, including the ragged case
+`remove_epsilon` produces.
+
 **`TLG` is now gated as a function, and the probe runs on the output
 side.** The question a decoder asks is what it costs to recognise a word
 sequence, which under a CTC topology is a **minimum over every token
@@ -1352,6 +1381,30 @@ levels:
 | lead 3.1 | 10.78 | 4.28 | 2.27 |
 | lead 1.2 | 18.50 | 8.30 | 3.09 |
 | identical words | -- | **12 of 12** | 11 of 12 |
+
+**The parameter-free form was tried first and does nothing**, which is
+worth recording because it looked obviously right. `_cutoff` is faithful
+to Kaldi's `GetCutoff` -- an exact `kthvalue`, not an easing loop -- so
+the adaptive beam *would* tighten the closure the moment `max_active`
+bound, and it never binds: the frame's cap leaves about 4,570 tokens of
+an allowed 5,000, so `adaptive` stays at the full beam. Applying
+`max_active` **inside** the closure, by tightening the cutoff between
+rounds, therefore seemed free. Measured: 18.61 ms a frame against 19.92,
+with the closure population identical to the token. The counters say
+why -- `rounds` is **0.7 to 0.9 a frame**, so most frames do a *single*
+closure round and there is no second round for a tightened cutoff to
+act on. A knob that does nothing was not shipped.
+
+**And the per-arc penalty this file has quoted for months is not what
+binds today.** The 1.64x came from the k2-search era, where we evaluated
+32,294 arcs a frame against Kaldi's 18,300 and were 2.9x slower overall.
+Measured on the real graph now: 837,311 candidate arcs a frame at 19.92
+ms is **23.8 nanoseconds an arc**, and with the closure beam 338,356 at
+8.93 ms is 26.4. So the vectorised search is *cheap* per arc and we are
+evaluating **46x more arcs than Kaldi**, not paying 1.64x for each. That
+inverts the conclusion the floor rested on: parity is an arc-count
+problem rather than a language problem, and it does not require
+determinisation.
 
 **`closure_beam` is therefore implemented and off by default**, which is
 not timidity: the words are identical on every utterance tried at 24,

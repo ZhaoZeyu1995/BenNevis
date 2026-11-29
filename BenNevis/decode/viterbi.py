@@ -533,6 +533,48 @@ class ViterbiDecoder:
     keeps are the size of the graph's state count and are reset only where
     they were touched, so a frame costs nothing in proportion to the graph.
 
+    ## Where a lattice would attach, and what it would cost
+
+    This is `FasterDecoder`, which is **one-best by construction**: Kaldi
+    keeps that decoder and `LatticeFasterDecoder` as separate classes, and
+    the difference is not an output format but what the search is allowed
+    to forget. Anything that rescores -- an RNNLM, a larger n-gram,
+    MBR -- needs the alternatives this search discards, so the shape of
+    that extension is worth stating before someone optimises it away.
+
+    **`_recombine` is the hook.** It keeps one token per state, the
+    cheapest, and the losing arcs are dropped there and nowhere else. A
+    lattice is built by *recording* them instead: Kaldi's
+    `LatticeFasterDecoder` keeps, per token, a list of arcs that reached
+    it within `lattice_beam` of the best, and `history` here would become
+    that list rather than the single `(parent, arc)` pair per generation
+    it is now. Nothing above `_recombine` has to change, which is the
+    reason to say so here -- the frame loop, the cutoffs, the factoring
+    and the prefix search are all indifferent to how many arcs survive
+    into a state.
+
+    Three things that extension inherits, each measured rather than
+    guessed:
+
+    * **`closure_beam` thins the alternatives, not just the work.** It is
+      sound for one-best -- a residual is non-negative, so nothing a
+      pruned token reaches is cheaper than the token -- and a lattice
+      keeps near-misses *deliberately*. Kaldi tunes `lattice_beam`
+      separately from `beam` for exactly this reason, and a lattice
+      decoder here would want `closure_beam` set relative to the lattice
+      beam rather than to the one-best beam.
+    * **The lattice's weights would be max-based, not sum-based.**
+      `compose_lg` skips determinisation, so where Kaldi's
+      `fstdeterminizestar --use-log=true` log-adds the paths that share
+      an input string, this keeps the cheapest. One-best picks the same
+      path either way, which is why that trade was acceptable; a lattice
+      does **not**, so a rescoring lane would be comparing against
+      Kaldi's lattices rather than reproducing them.
+    * **An arc carries its words already.** `words_of` resolves a
+      factored arc's output labels, including the ragged case
+      `remove_epsilon` produces, so a lattice arc has somewhere to get
+      its word from without a second pass over the graph.
+
     Arguments
     ---------
     graph: SearchGraph
@@ -706,6 +748,11 @@ class ViterbiDecoder:
     ) -> torch.Tensor:
         """
         One token per state, the cheapest.
+
+        **This is where a lattice would be born**, and the only place:
+        the arcs that lose here are the alternatives any rescoring pass
+        would want, and they are discarded nowhere else. See the class
+        docstring.
 
         Two scatters rather than one: the first finds each state's best
         cost, the second picks the smallest arc index among whatever tied,
