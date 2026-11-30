@@ -1578,6 +1578,69 @@ the search is then at least as quick as `decode-faster`, the whole
 remaining gap is the graph and writing `DeterminizeStar` in Python is
 worth what it costs; if it is not, the gap is in the search and no amount
 of graph work would have found that out.**
+
+**That measurement is in, and the answer is the second one: the gap is
+in the search.** Run 46330125788 decoded the same posteriors against
+both graphs, both with the closure unbounded -- it predates the beam
+becoming the default, so it is apples to apples -- and `decode-faster`
+read the same checkpoint on the same machine at `--nj 8`:
+
+| | graph | arcs (emitting + non-emitting) | search | WER |
+| --- | --- | --- | --- | --- |
+| `decode-faster` | Kaldi's `TLG` | 12,878,151 total | **561.6s** | 69.6% |
+| our search | **Kaldi's `TLG`** | 11,817,758 + **894,195** | 1,193.5s | 69.64% |
+| our search | our `TLG` | 19,374,996 + 23,781,692 | 1,453.4s | **68.32%** |
+
+So **2.13x on an identical graph**, and four things follow.
+
+**The attribution by elimination was wrong.** Every earlier comparison
+moved the search and the graph together, so the 2.9x had been assigned
+to the graph by ruling other things out -- the knobs do nothing, the
+back-off arcs do nothing, the out-degree is the flower -- and the
+arithmetic above that says parity is an arc-count problem rather than a
+language problem, 23.8 nanoseconds an arc against 46x as many arcs,
+rests on that assignment rather than on a reading. Held still, the graph
+accounts for 1.22x of the 2.59x and the search for the other 2.13x. The
+per-arc penalty this file retired as belonging to "the k2-search era" is
+therefore real and is **larger** than the 1.64x that was retired, not
+smaller.
+
+**Determinisation is worth 1.22x, and the closure beam was worth 1.63x
+for nothing.** Kaldi's graph has 894,195 non-emitting arcs against our
+23,781,692 -- a **26.6x** cut, 3.4x on the total -- and that buys 1,453.4s
+down to 1,193.5s. The two attack the same cost and the cheap one got
+most of it first: our undeterminised graph at beam 24 extrapolates to
+about 890s against Kaldi's determinised graph at 1,193.5s, so **our
+43-million-arc graph would be the faster of the two**. That crosses
+checkpoints and is a hypothesis rather than a measurement, and it is
+cheap to settle, because stage 11 now inherits the default and the next
+dispatch measures it directly. **So wiring `DeterminizeStar` in is
+shelved rather than discharged**: the module and its oracle stay, the
+scaling probe stays, and what has changed is that the thing it would buy
+is now measured and is smaller than a beam this project already ships.
+
+**Our search and `decode-faster` agree to 0.04 points on one graph**, 69.64%
+against 69.6%, with deletions at 8,983 of 20,138 against 44.8%. Two
+independent implementations of `FasterDecoder`, the same graph and the
+same posteriors -- the strongest evidence yet that `viterbi.py` is
+faithful, and it took holding the graph still to get it. Every WER
+agreement before this one was between two searches on two graphs.
+
+**And our graph is 1.32 points better than Kaldi's under one search**,
+68.32% against 69.64%, deleting less again -- 8,561 against 8,983. That
+isolates a graph effect for the first time, in the direction this file
+predicts: ours keeps float32 where `fstminimizeencoded` quantises every
+arc to 1/1024. It is also the fifth checkpoint on which the deletion
+rate is what moves.
+Neither WER is a ledger candidate. `train` was cancelled at its ceiling
+after **four epochs at 70.4 minutes each** -- validation 4.531771,
+2.900877, 2.353923, 2.107230 -- and the `decode and compare` job reports
+`failure` because the ledger gate correctly rejected 68.32% against the
+48.6% ceiling on a four-epoch model. **70.4 minutes an epoch was an AMD
+EPYC 7763**, the same processor model that has given 20.1, 34.5, 36.6 and
+36.8: a **3.5x** spread on nominally identical hardware, which buries the
+vendor rule more thoroughly than the entry above already had.
+
 Four things in it are not guessable, and two were defects.
 **`InitDecoding` closes the initial token set, and this search did not.**
 Kaldi inserts the start state and then calls `ProcessNonemitting` with
@@ -1989,11 +2052,26 @@ straddle. **This is the split nightly's one unguarded seam.** The base
 image is pinned by digest precisely so that "an image that moved
 underneath the WER ledger would turn it into noise", and the two halves
 of a six-hour run resolving our *own* image independently reintroduces
-exactly that, one level up. The fix is for `train` to resolve the digest
-and pass it to `decode` as an output, which is a separate change; what
-makes it worth doing is that this run found it by accident, and a run
-that straddled a rebuild with a real behaviour change in it would have
-been read as a WER movement.
+exactly that, one level up. What makes it worth fixing is that this run
+found it by accident, and a run that straddled a rebuild with a real
+behaviour change in it would have been read as a WER movement.
+**It is fixed now, and the seam is closed.** `train` declares an `image`
+output carrying the digest its own `Pull the Kaldi image` step resolved,
+and `decode` takes that as its `IMAGE` instead of resolving the tag a
+second time. The pull step stays one copy in both jobs -- it writes the
+digest to `$GITHUB_OUTPUT` either way and only `train` declares it --
+because a drifted pull is how the two would come to record different
+digests in the capture manifest; the resolution step is now the one that
+deliberately differs, so it is out of `test_nightly_split.py`'s
+identical-preamble list and pinned by a coupling test instead.
+**The fallback is reachable rather than defensive, and it warns.**
+`decode` is `always()`, so it runs when `train` was lost before it pulled
+anything, and the output is then empty -- so the tag has to stay as the
+escape. What it must not be is silent, because a straddle nobody is told
+about is the whole defect, so that branch emits a `::warning::` naming
+it. All three properties are mutation-verified: resolving the tag
+unconditionally, `train` dropping the output, and the pull step drifting
+each fail a test.
 **And three strictly increasing readings are as consistent with a trend
 as with noise.** 46.56 → 47.21 → 47.52 is monotone, and the anchor is
 both the smallest and the oldest, so a tighter band would be asserting
