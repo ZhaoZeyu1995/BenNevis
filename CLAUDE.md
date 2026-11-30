@@ -1499,6 +1499,11 @@ levels:
 | lead 1.2 | 18.50 | 8.30 | 3.09 |
 | identical words | -- | **12 of 12** | 11 of 12 |
 
+Those are synthetic acoustics and twelve utterances. **Beam 24 is the
+shipped default now**, on 1,089 real ones that agree to the byte -- see
+the entry further down, which also says why the class's default stays
+unbounded.
+
 **Two more levers were tried and neither pays, and between them they
 say what the next one has to look like.**
 
@@ -1682,14 +1687,57 @@ refused with `--search k2`, since `intersect_dense_pruned` has no
 non-emitting pass and would read the epsilons as a token the network
 emits.
 
-**`closure_beam` is therefore implemented and off by default**, which is
-not timidity: the words are identical on every utterance tried at 24,
-and "every utterance tried" is twelve synthetic ones. A default that
-changes the search wants a WER on real posteriors, which is the next
+**`closure_beam` was implemented and off by default**, which was not
+timidity: the words were identical on every utterance tried at 24, and
+"every utterance tried" was twelve synthetic ones. A default that
+changes the search wants a WER on real posteriors, which was the next
 measurement rather than a conclusion. The factoring threshold was swept
 first and is *not* the lever -- 2, 8, 32 and 128 all land within 4% of
 each other on flat acoustics, trading 20,289 emitting arcs for 138,626
 while the non-emitting count stays near 820,000.
+
+**That measurement is in, and `--closure-beam` defaults to 24 now.** Run
+46313131471 decoded mini-librispeech's 1,089 `dev_clean_2` utterances
+twice from one checkpoint and the same posteriors -- stage 10's sweep
+exists so that a comparison is of two searches rather than of two
+training runs -- and the two `hyp.wrd.trn` files are **byte-identical**,
+md5 `b8fc955f3dc73660a51f0fff5ad273a2` either way:
+
+| | closure beam unbounded | closure beam 24 |
+| --- | --- | --- |
+| WER | 47.52% | **47.52%** |
+| sub / del / ins | 5,322 / 4,085 / 163 | identical |
+| search, `--nj 8` | 1,073.2s | **658.7s** |
+| an utterance | 0.985s | **0.605s** |
+| the whole stage | 18m49s | 11m54s |
+
+So **1.63x for nothing**, and the twelve synthetic utterances had been
+telling the truth. Three things about it are worth keeping.
+**It puts the search within 13% of `decode-faster`.** Kaldi's stage 7
+took **584.6s** on that runner, so the same posteriors and the same
+`--nj 8` give 1.84x unbounded and **1.13x** at beam 24 -- against the
+2.9x this file records for the two previous mini-librispeech runs. That
+is a different regime from the one the determinisation argument was
+built in: the remaining gap is small enough that a graph 3.36x the size
+of Kaldi's is no longer evidently what binds, and the next thing to
+measure is which of the two it is rather than how to shrink the graph.
+**The default is the CLI's and not the class's**, deliberately.
+`ViterbiDecoder` still defaults to `None`, which takes the emitting
+pass's own cutoff and is the exactly equivalent search -- the one the
+293-graph oracle compares against exhaustive intersection, and the
+reason that oracle still means what it says. `run/decode_k2.py` carries
+the tuning, the way it already carries `batch_size=8`, and `inf` is the
+escape that gets the unbounded closure back from a recipe. **The beam is
+lossy in principle and was only ever going to be settled empirically**:
+`closure_cutoff` is `min(cutoff, best + closure_beam)`, so with
+`--beam 32` a token between `best + 24` and `best + 32` is not expanded
+and *can* be lost. Soundness is the weaker claim -- nothing a pruned
+token reaches is cheaper than the token -- and it is not the claim the
+default rests on. 1,089 utterances agreeing to the byte is.
+**And the recipes' sentinel is `default` rather than `none` now**, which
+is a renaming with a reason: `none` passed no flag, so once the flag had
+a value the label said "unbounded" while meaning "24". The same stale
+comment problem one level down, and this file's own rule about it.
 
 **The real run has decided it, and the table above is optimistic by 2.5
 to 4x.** The figures in it -- 1.70 ms a frame, 1.02 seconds an utterance,

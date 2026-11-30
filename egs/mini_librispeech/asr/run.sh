@@ -33,16 +33,18 @@ set -eo pipefail
 . ./path.sh || exit 1
 
 nj=8
-# Which closure beams stage 10 decodes at. `none` is the beam the
-# decoder ships with -- the emitting pass's own cutoff, as Kaldi hands
-# `ProcessNonemitting` its own -- and is the only entry by default, so
-# the stage does exactly one decode as it always has. Adding a number
-# runs a second decode of the **same** posteriors beside it, which is
-# how the beam is measured: the non-emitting closure grows the token
-# list to some 74,000 where the frame's cap keeps 4,570, so 94% of what
-# it expands dies in the same frame, and bounding it measured 2.0x to
-# 2.6x on synthetic acoustics with the words unchanged.
-closure_beams="none"
+# Which closure beams stage 10 decodes at. `default` is whatever
+# `decode_k2.py` ships with, and is the only entry by default, so the
+# stage does exactly one decode as it always has. Adding a number runs a
+# second decode of the **same** posteriors beside it, which is how this
+# beam came to be the default at all: the non-emitting closure grows the
+# token list to some 74,000 where the frame's cap keeps 4,570, so 94% of
+# what it expands dies in the same frame, and bounding it at 24 decoded
+# mini-librispeech's 1,089 utterances to a **byte-identical**
+# `hyp.wrd.trn` in 658.7s of search against 1,073.2s -- run 46313131471,
+# one checkpoint, both decodes from the same posteriors. `inf` is the
+# unbounded closure, which is what the comparison was against.
+closure_beams="default"
 # Whether stage 11 decodes against Kaldi's own TLG as well, which is how
 # the search is measured with the graph held identical. Off by default: it
 # is a second full decode of the same posteriors, and it needs OpenFST.
@@ -257,13 +259,21 @@ if [ ${stage} -le 10 ] && [ ${stop_stage} -ge 10 ]; then
         for x in ${recog_sets}; do
             # One decode per closure beam, so a comparison is of the
             # **same posteriors** rather than of two training runs. The
-            # default is `none` alone, which is the single decode this
+            # default is `default` alone, which is the single decode this
             # stage has always done, into the directory the WER ledger
             # gate reads; anything else is an extra decode beside it.
+            #
+            # `default` passes no flag, so the beam is whatever
+            # `decode_k2.py` defaults to -- 24 since run 46313131471,
+            # which decoded this corpus twice from one checkpoint and got
+            # byte-identical hypotheses for 1.63x of the search. Pass
+            # `inf` to get the unbounded closure back; it is the same
+            # search exactly, so the two are a timing comparison rather
+            # than an accuracy one.
             for cb in ${closure_beams}; do
                 cb_opt=""
                 out="exp/${model}-${topo}/dec_k2_${x}"
-                if [ "${cb}" != "none" ]; then
+                if [ "${cb}" != "default" ]; then
                     cb_opt="--closure-beam ${cb}"
                     out="${out}_cb${cb}"
                 fi
@@ -304,6 +314,14 @@ fi
 # here, so the settings trap that stage 10 has to be checked for -- a
 # lexicon rebuilt with the wrong silence probability, wrong rather than
 # broken -- cannot arise in this stage at all.
+#
+# It passes no `--closure-beam` either, so it runs the search as shipped,
+# which is the comparison this stage wants to make. The beam should
+# barely bite here: it bounds the non-emitting closure, and Kaldi's
+# determinised graph has few epsilon arcs where ours has 23.8 million
+# from label factoring. It remains sound on a graph from elsewhere for
+# the reason `SearchGraph.from_fsa` refuses a negative non-emitting arc
+# -- a residual that could be negative would break the prefix search too.
 #
 # Off by default, because it is a second full decode and needs OpenFST for
 # `fstprint`. The printed graph is 334MB on mini-librispeech and is
