@@ -41,6 +41,17 @@ on:
           time against that.
         required: false
         default: ""
+      kaldi_graph:
+        description: >-
+          "true" to run stage 11, which decodes the SAME posteriors
+          against Kaldi's own TLG. The search is Kaldi's FasterDecoder
+          either way and the graph is not -- 43.3M arcs against 12.9M --
+          so every comparison so far has moved both at once. This holds
+          the graph identical and measures the search alone, which is
+          what decides whether writing DeterminizeStar in Python is worth
+          what it costs. Blank on a scheduled run, so stage 11 is skipped.
+        required: false
+        default: ""
       recipe:
         description: >-
           Which recipe to run, as a path under egs/. The scheduled run is
@@ -63,6 +74,9 @@ env:
   RECIPE: ${{ github.event.inputs.recipe || 'egs/yesno/asr' }}
   # Blank on a scheduled run, so stage 10 decodes once as it always has.
   CLOSURE_BEAMS: ${{ github.event.inputs.closure_beams || '' }}
+  # Blank on a scheduled run, so stage 11 is skipped and the scheduled
+  # yesno nightly costs exactly what it did.
+  KALDI_GRAPH: ${{ github.event.inputs.kaldi_graph || '' }}
 
 jobs:
   train:
@@ -582,6 +596,9 @@ jobs:
           fi
           if [ -n "${CLOSURE_BEAMS}" ]; then
             opts+=(--closure_beams "${CLOSURE_BEAMS}")
+          fi
+          if [ -n "${KALDI_GRAPH}" ]; then
+            opts+=(--kaldi_graph "${KALDI_GRAPH}")
           fi
           docker run --rm \
             -v "$PWD:/workspace" \

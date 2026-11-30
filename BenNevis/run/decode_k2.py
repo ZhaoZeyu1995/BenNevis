@@ -181,8 +181,20 @@ def main(argv=None) -> int:
     parser.add_argument("lang_dir", help="for words.txt and phones.txt")
     parser.add_argument("predict_dir", help="holding output.scp and ref.wrd.trn")
     parser.add_argument("decode_dir", help="where to write the hypotheses")
-    parser.add_argument("--lexicon", required=True, help="the recipe's lexicon.txt")
-    parser.add_argument("--arpa", required=True, help="the ARPA language model")
+    # Not `required`, because `--kaldi-graph` builds no graph and so reads
+    # neither. Checked below instead, so the message can say which of the
+    # two modes is missing an input rather than argparse saying only that
+    # a flag is absent.
+    parser.add_argument(
+        "--lexicon",
+        default=None,
+        help="the recipe's lexicon.txt; unused with --kaldi-graph",
+    )
+    parser.add_argument(
+        "--arpa",
+        default=None,
+        help="the ARPA language model; unused with --kaldi-graph",
+    )
     parser.add_argument("--topo", required=True, help="which topology")
     parser.add_argument("--variant", default="k2")
     parser.add_argument("--sil_prob", type=float, default=0.0)
@@ -239,6 +251,30 @@ def main(argv=None) -> int:
         "6.3%% of the arcs is not 6.3%% of the search: the out-degree the "
         "search meets is the lexicon's flower, which this does not "
         "touch. Kept so the measurement is repeatable",
+    )
+    parser.add_argument(
+        "--kaldi-graph",
+        dest="kaldi_graph",
+        default=None,
+        help=(
+            "decode with Kaldi's own TLG instead of building one: the path "
+            "to fstprint's output for it. The point is to hold the graph "
+            "identical and measure the search alone, since ours is 43.3M "
+            "arcs against Kaldi's 12.9M and every comparison so far has "
+            "moved both at once. Needs --kaldi-tokens."
+        ),
+    )
+    parser.add_argument(
+        "--kaldi-tokens",
+        dest="kaldi_tokens",
+        default=None,
+        help=(
+            "the tokens.txt beside Kaldi's T.fst, the one WITH <eps>. The "
+            "two token tables differ by one -- <blk> is 1 there and 0 in "
+            "k2/tokens.txt -- so the input labels are resolved by name "
+            "through both, and passing the integers through would line "
+            "<blk> up against SIL and decode quietly wrongly."
+        ),
     )
     parser.add_argument("--beam", type=float, default=32.0)
     parser.add_argument(
@@ -323,17 +359,58 @@ def main(argv=None) -> int:
         logging.error("no %s; run predict first", scp)
         return 1
 
-    graph = build_graph(
-        lang_dir,
-        Path(args.lexicon),
-        Path(args.arpa),
-        args.topo,
-        variant=args.variant,
-        sil_prob=args.sil_prob,
-        position_dependent_phones=args.position_dependent_phones,
-        lexicon_structure=args.lexicon_structure,
-        minimise_lg=args.minimise_lg,
-    )
+    epsilon = None
+    if args.kaldi_graph:
+        if not args.kaldi_tokens:
+            logging.error("--kaldi-graph needs --kaldi-tokens")
+            return 1
+        if args.lexicon or args.arpa:
+            # Refused rather than ignored. The lexicon and the ARPA decide
+            # what a built graph *is*, so accepting them here would invite
+            # the reading that this decode is against a graph made from
+            # them -- and the whole point of the flag is that it is not.
+            logging.error(
+                "--kaldi-graph decodes against a graph that is already "
+                "built, so --lexicon and --arpa have nothing to do; drop "
+                "them rather than leave them looking as though they applied"
+            )
+            return 1
+        if args.search != "viterbi":
+            # `intersect_dense_pruned` has no `ProcessNonemitting`, which
+            # is the whole reason `compose_lg` removes epsilons at all, so
+            # it cannot be given a graph that keeps them. Refusing says so
+            # rather than decoding a graph whose epsilons are read as a
+            # token the network emits.
+            logging.error(
+                "--kaldi-graph needs --search viterbi; the k2 search has no "
+                "non-emitting pass and Kaldi's graph keeps its input epsilons"
+            )
+            return 1
+        from BenNevis.decode.kaldi_graph import load_kaldi_decoding_graph
+
+        graph, epsilon = load_kaldi_decoding_graph(
+            Path(args.kaldi_graph),
+            Path(args.kaldi_tokens),
+            lang_dir / args.variant / "tokens.txt",
+        )
+    else:
+        if not args.lexicon or not args.arpa:
+            logging.error(
+                "building a decoding graph needs --lexicon and --arpa; pass "
+                "--kaldi-graph instead to decode against one Kaldi built"
+            )
+            return 1
+        graph = build_graph(
+            lang_dir,
+            Path(args.lexicon),
+            Path(args.arpa),
+            args.topo,
+            variant=args.variant,
+            sil_prob=args.sil_prob,
+            position_dependent_phones=args.position_dependent_phones,
+            lexicon_structure=args.lexicon_structure,
+            minimise_lg=args.minimise_lg,
+        )
     logging.info("decoding graph: %d states, %d arcs", graph.shape[0], graph.num_arcs)
 
     words = read_symbol_table(lang_dir / "words.txt")
@@ -361,7 +438,7 @@ def main(argv=None) -> int:
         from BenNevis.utils.memory import trim_malloc
 
         search_graph = SearchGraph.from_fsa(
-            graph, factor_threshold=args.factor_threshold
+            graph, factor_threshold=args.factor_threshold, epsilon=epsilon
         )
         logging.info(
             "prepared for token passing: %d states, %d emitting and %d "
