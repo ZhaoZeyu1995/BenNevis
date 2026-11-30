@@ -272,9 +272,13 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--lm-dir", type=Path, required=True)
     parser.add_argument(
         "--parts",
-        nargs="+",
+        nargs="*",
         default=list(PARTS),
-        help="which corpus parts to fetch",
+        help="which corpus parts to fetch. `--parts` with nothing after "
+        "it fetches none of the audio, which is what a graph-only job "
+        "wants: the language model and the lexicon are 21MB against the "
+        "corpus's 458MB, and a determinisation or graph probe reads no "
+        "audio at all.",
     )
     parser.add_argument(
         "--all-lms",
