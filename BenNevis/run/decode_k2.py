@@ -280,7 +280,7 @@ def main(argv=None) -> int:
     parser.add_argument(
         "--closure-beam",
         type=float,
-        default=None,
+        default=24.0,
         help="a separate, tighter beam for the non-emitting closure. The "
         "closure is handed the emitting pass's cutoff, as Kaldi hands "
         "`ProcessNonemitting` its own, and that does not blow up for "
@@ -290,10 +290,13 @@ def main(argv=None) -> int:
         "token list to some 74,000 and the frame's cap then keeps 4,570, "
         "so 94%% dies in the same frame. Pruning it is sound because a "
         "residual is non-negative: nothing a token reaches is cheaper "
-        "than the token. Measured on synthetic acoustics, 24 is 2.0x to "
-        "2.6x faster with the same words on every utterance tried and 16 "
-        "is 4x to 6x; the default is unset until that is confirmed on "
-        "real posteriors with a WER",
+        "than the token. The default of 24 is measured on real "
+        "posteriors: run 46313131471 decoded mini-librispeech's 1,089 "
+        "utterances twice from one checkpoint and the hypothesis files "
+        "are byte-identical, at 658.7s of search against 1,073.2s. Pass "
+        "`inf` for the unbounded closure, which is what the class "
+        "defaults to -- it is the exactly equivalent search and the one "
+        "the oracle tests compare against",
     )
     parser.add_argument("--max_active", type=int, default=5000)
     parser.add_argument("--min_active", type=int, default=20)

@@ -9,13 +9,24 @@ that changes the search wants a WER on real posteriors, and the only
 honest way to get one is to decode the **same** posteriors twice: two
 runs would be two models, and this corpus's own spread is 0.65 points.
 
-So stage 10 loops over `closure_beams`. What these tests pin is the part
-that would quietly cost something:
+**That measurement exists now and it is why 24 is the default.** Run
+46313131471 decoded mini-librispeech's `dev_clean_2` twice from one
+checkpoint, and the two `hyp.wrd.trn` files are **byte-identical** --
+1,089 utterances, 47.52% either way -- for 658.7s of search against
+1,073.2s, which is 1.63x. So the sweep this stage exists for has
+answered its question, and what it is kept for is re-asking it: the
+sentinel is `default` rather than a number, and `inf` is the unbounded
+closure the comparison was against.
 
-* the **default is `none` alone**, so a scheduled nightly decodes once as
-  it always has -- an extra decode of mini-librispeech is twenty minutes
-  of a 120-minute job;
-* the `none` decode still writes `dec_k2_<set>`, because that is the
+What these tests pin is the part that would quietly cost something:
+
+* the **sweep's default is `default` alone**, so a scheduled nightly
+  decodes once as it always has -- an extra decode of mini-librispeech is
+  twenty minutes of a 120-minute job;
+* the **decoder's own default is 24**, read off the parser rather than
+  matched as a substring, because that number is the whole of this
+  change and a recipe passing no flag is what carries it;
+* the `default` decode still writes `dec_k2_<set>`, because that is the
   directory `tests/recipes/test_recipe_wer.py` reads, and a ledger gate
   that stopped finding its input would **skip** rather than fail, which
   is this repository's most-repeated defect;
@@ -28,6 +39,7 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2026
 """
 
+import ast
 from pathlib import Path
 
 import pytest
@@ -36,6 +48,11 @@ yaml = pytest.importorskip("yaml")
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 WORKFLOW = REPO_ROOT / ".github" / "workflows" / "nightly.yml"
+DECODE_K2 = REPO_ROOT / "BenNevis" / "run" / "decode_k2.py"
+
+#: The beam the decoder ships with, measured on real posteriors by run
+#: 46313131471: byte-identical hypotheses at 1.63x of the search.
+SHIPPED_CLOSURE_BEAM = 24.0
 
 #: The recipes with a stage 10. Asserted against the tree below rather
 #: than trusted, the way `test_decode_k2_settings.py` does it.
@@ -74,13 +91,13 @@ def test_the_recipes_listed_are_the_recipes_with_a_stage_ten():
 
 @pytest.mark.parametrize("recipe", RECIPES)
 class TestTheDefaultChangesNothing:
-    def test_the_default_is_none_alone(self, recipe):
+    def test_the_sweep_is_the_sentinel_alone(self, recipe):
         lines = [
             line
             for line in run_sh(recipe).splitlines()
             if line.startswith("closure_beams=")
         ]
-        assert lines == ['closure_beams="none"'], lines
+        assert lines == ['closure_beams="default"'], lines
 
     def test_the_unbounded_decode_keeps_the_ledger_s_directory(self, recipe):
         """
@@ -94,14 +111,82 @@ class TestTheDefaultChangesNothing:
 
     def test_only_a_named_beam_adds_the_flag(self, recipe):
         """
-        `none` must pass no flag at all, so the shipped behaviour is the
-        decoder's own default rather than a number that happens to match
-        it.
+        `default` must pass no flag at all, so the shipped behaviour is
+        the decoder's own default rather than a number that happens to
+        match it -- which is what makes changing that default reach the
+        recipes without touching them.
         """
         body = stage_ten(recipe)
-        assert 'if [ "${cb}" != "none" ]; then' in body
+        assert 'if [ "${cb}" != "default" ]; then' in body
         assert 'cb_opt="--closure-beam ${cb}"' in body
         assert "${cb_opt}" in body, "the flag is built and never passed"
+
+
+class TestTheDecoderShipsWithTheMeasuredBeam:
+    """
+    The number itself, read off the parser.
+
+    A recipe passes no flag for `default`, so this one value is what
+    every decode in the project actually runs at -- and a substring
+    search for it would be the fourth instance of the family this
+    repository keeps recording, after `"G.fst" in name` matching
+    `LG.fst.txt`, `--compile-fsts` reading as a binary called `fsts`,
+    and `local/format_lms.sh` found inside the comment saying it is no
+    longer called. So the default is taken from the syntax tree.
+    """
+
+    @staticmethod
+    def closure_beam_argument():
+        """
+        The `add_argument` call for `--closure-beam`, as an AST node.
+
+        Parsed rather than imported because this file is tier 1 and
+        `decode_k2` reaches for k2.
+        """
+        tree = ast.parse(DECODE_K2.read_text(encoding="utf-8"))
+        found = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "add_argument"
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and node.args[0].value == "--closure-beam"
+        ]
+        assert len(found) == 1, f"expected one --closure-beam, got {len(found)}"
+        return found[0]
+
+    def test_the_default_is_the_measured_beam(self):
+        keywords = {kw.arg: kw.value for kw in self.closure_beam_argument().keywords}
+        assert "default" in keywords, "an unset default would be None"
+        default = ast.literal_eval(keywords["default"])
+        assert default == SHIPPED_CLOSURE_BEAM, default
+
+    def test_the_default_is_a_number_rather_than_unset(self):
+        """
+        The state being left behind, asserted on its own because it is
+        the one a reader of the help text would doubt: `None` meant the
+        closure took the emitting pass's cutoff, which is 1.63x dearer
+        for the same hypotheses.
+        """
+        keywords = {kw.arg: kw.value for kw in self.closure_beam_argument().keywords}
+        assert ast.literal_eval(keywords["default"]) is not None
+
+    def test_the_help_says_how_to_get_the_unbounded_search_back(self):
+        """
+        `inf` is the escape, and it has to be discoverable: with the
+        default set there is otherwise no way to ask for the search the
+        oracle tests compare against, and a timing comparison against it
+        is how this default would be revisited.
+        """
+        keywords = {kw.arg: kw.value for kw in self.closure_beam_argument().keywords}
+        help_text = "".join(
+            part.value
+            for part in ast.walk(keywords["help"])
+            if isinstance(part, ast.Constant) and isinstance(part.value, str)
+        )
+        assert "inf" in help_text, help_text
 
 
 class TestTheWorkflowPassesItOn:
