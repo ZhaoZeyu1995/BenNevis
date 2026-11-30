@@ -373,7 +373,12 @@ class TestAgainstTheEpsilonRemovedGraph:
             # 143 comparable draws. It still discriminates by four orders
             # of magnitude, since a path genuinely lost costs a whole arc
             # and the smallest weight these graphs draw is about 0.03.
-            assert decoder.best_cost == pytest.approx(cost, abs=1e-5), text
+            assert decoder.best_cost == pytest.approx(cost, abs=1e-5), (
+                "DIAGNOSTIC\n"
+                f"text={text!r}\n"
+                f"log_probs={log_probs[0].tolist()!r}\n"
+                f"ours={decoder.best_cost!r} oracle={cost!r}"
+            )
             want = words_from_best_path(best)[0]
             if got != want:
                 tied += 1
