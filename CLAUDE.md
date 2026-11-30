@@ -1970,6 +1970,63 @@ deletions against `decode-faster`'s 22.9%, the fourth checkpoint on which
 the Python search wins by deleting less. It cost 36.8 minutes an epoch on
 an AMD EPYC 7763, and decoded in 20m16s against 6m55s -- 2.9x again, the
 same ratio as the first run on a different machine.
+**The third reading agrees, the gate was still not tightened, and the
+reason is a defect in the nightly rather than in the number.** Run
+46313131471 scored **47.52%**, so the three readings are 46.56, 47.21
+and 47.52 and the spread is **0.96 points** against a gate that allows
+2.04. The ledger's own comment had said a third reading agreeing with
+the spread is what tightens it, and two things about this one argue the
+other way.
+**Its two jobs ran different images.** `train` and `decode and compare`
+each resolve `ghcr.io/<owner>/bennevis-kaldi:latest` in their own `Work
+out the image name` step, and the torch pin's rebuild landed between
+them -- so the checkpoint was trained under **torch 2.15.0** and decoded
+under **2.11.0**, logged as such by both jobs, on digests `a96f6c57` and
+`495c5a3e`. So it is not the clean first reading on 2.11.0 it appeared
+to be: the training half matches the two readings above and the decoding
+half does not, and a gate tightened on it would be tightened on a
+straddle. **This is the split nightly's one unguarded seam.** The base
+image is pinned by digest precisely so that "an image that moved
+underneath the WER ledger would turn it into noise", and the two halves
+of a six-hour run resolving our *own* image independently reintroduces
+exactly that, one level up. The fix is for `train` to resolve the digest
+and pass it to `decode` as an output, which is a separate change; what
+makes it worth doing is that this run found it by accident, and a run
+that straddled a rebuild with a real behaviour change in it would have
+been read as a WER movement.
+**And three strictly increasing readings are as consistent with a trend
+as with noise.** 46.56 → 47.21 → 47.52 is monotone, and the anchor is
+both the smallest and the oldest, so a tighter band would be asserting
+that it is the centre. A spread is the right summary of a sample this
+size.
+**What the third reading does buy is the thing the first two could not
+show: the validation loss turned over.** 4.5315, 2.9019, 2.3509,
+2.1000, 1.9750, 1.8894, 1.8517, **1.8481**, 1.8612 -- epoch 8 is the
+minimum and epoch 9 is worse, so eight epochs is where this recipe and
+this model stop improving, and the first entry's prediction that "a
+ninth epoch would buy something" is **refuted**. The deeper model was
+the right thing to name. The run reached nine epochs only because it was
+dispatched with no `max_epochs` and took the config's 20, then hit the
+330-minute ceiling at 34.5 minutes an epoch on an Intel Xeon 6975P-C;
+`best.pt` is epoch 8's either way, and the checkpoint is comparable
+because `ReduceLROnPlateau` does not depend on the epoch count.
+**That turnover broke a test, and the test was wrong rather than the
+data.** `test_ledger.py` asserted `losses == sorted(losses,
+reverse=True)` -- a plain monotone fall -- which held only for as long as
+no recorded run had reached its minimum. Asserting it would have forced
+the entry to drop the ninth reading and so to hide the one epoch that
+carries information. It now asserts the curve falls **strictly to its
+minimum**, that the minimum is not the first epoch, and that a new
+`best_epoch` field names it, which is also what says which epoch the WER
+came from. The sanity check the old assertion was really making -- that
+the numbers were copied rather than typed -- survives, and is
+mutation-verified three ways: a wrong `best_epoch`, two swapped losses
+and a flat stretch each fail it. **Relaxing an assertion to admit data
+is the shape this file warns about everywhere**, so the distinction
+matters: this one was a proxy for transcription errors that had been
+written as a claim about optimisation, and the replacement is strictly
+stronger about the thing it was for.
+
 **`measured_wer` is the Python search, not Kaldi's.** The ledger is a
 regression gate on the system's output, and gating on `decode-faster`
 would make it depend on a dependency being deleted. Kaldi's number is

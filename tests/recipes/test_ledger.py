@@ -54,6 +54,37 @@ def load(name):
         return json.load(handle)
 
 
+def assert_the_curve_falls_to_its_minimum(losses, best_epoch, where):
+    """
+    A validation curve must fall, and then it may turn.
+
+    This was `losses == sorted(losses, reverse=True)` -- a plain
+    monotone fall -- and it held for as long as no recorded run had
+    reached its minimum. Run 46313131471 did: epoch 8 is 1.848061 and
+    epoch 9 is 1.861238, which is a model that started to overfit and is
+    *the* thing a loss curve is recorded to show. Asserting monotonicity
+    would have forced the entry to drop the ninth reading and so to hide
+    the one epoch that carries information.
+
+    What survives is the check the old assertion was really making --
+    that the numbers were copied rather than typed. The curve must fall
+    strictly up to its minimum, the minimum must not be the first epoch,
+    and `best_epoch` must name it, which is what says which epoch the
+    checkpoint and therefore the WER came from.
+    """
+    assert losses, where
+    least = min(losses)
+    index = losses.index(least)
+    head = losses[: index + 1]
+    assert head == sorted(head, reverse=True), f"{where}: the loss must fall"
+    assert len(set(head)) == len(head), f"{where}: a flat stretch is not a fall"
+    assert index > 0, f"{where}: the first epoch cannot be the best one"
+    assert best_epoch == index + 1, (
+        f"{where}: best_epoch is {best_epoch} and the minimum "
+        f"{least} is at epoch {index + 1}"
+    )
+
+
 def test_there_are_ledgers_to_check():
     """
     A parametrised suite over an empty list passes. That is how the
@@ -189,7 +220,7 @@ class TestEveryLedger:
             assert "@sha256:" in run["image"]
             losses = run["valid_loss"]
             assert len(losses) == run["epochs"]
-            assert losses == sorted(losses, reverse=True), "the loss must fall"
+            assert_the_curve_falls_to_its_minimum(losses, run["best_epoch"], run["run"])
 
     def test_the_spread_is_what_the_recorded_runs_say(self, name):
         """
@@ -388,6 +419,9 @@ class TestMiniLibrispeech:
         The loss curve is what says whether more epochs would help, and
         it is the first thing wanted when a later run scores differently.
         """
-        losses = ledger["training"]["valid_loss"]
-        assert len(losses) == ledger["training"]["epochs"]
-        assert losses == sorted(losses, reverse=True), "the loss must fall"
+        training = ledger["training"]
+        losses = training["valid_loss"]
+        assert len(losses) == training["epochs"]
+        assert_the_curve_falls_to_its_minimum(
+            losses, training["best_epoch"], "the anchor"
+        )
