@@ -1437,6 +1437,73 @@ inverts the conclusion the floor rested on: parity is an arc-count
 problem rather than a language problem, and it does not require
 determinisation.
 
+**The search can now be run on Kaldi's own graph, and that is the
+measurement the parity question actually rests on.** Every comparison
+between the two lanes has moved two things at once: the search is Kaldi's
+`FasterDecoder` either way, and the graph is **43,263,880 arcs against
+12,878,151**, because Kaldi determinises in the log semiring and minimises
+and k2 has neither. So the 2.9x has been attributed to the graph by
+*elimination* -- the knobs do nothing, the back-off arcs do nothing, the
+out-degree is the flower -- and the arithmetic that says parity is
+reachable, 23.8 nanoseconds an arc against 46x as many arcs a frame, rests
+on that attribution rather than on a reading.
+`BenNevis/decode/kaldi_graph.py` reads `fstprint`'s output for `TLG.fst`
+and `run/decode_k2.py --kaldi-graph` decodes with it, so the graph can be
+held identical and the search measured alone. Stage 11 of both recipes
+does that on the same posteriors stage 10 decodes, under
+`--kaldi_graph true`, and the nightly takes it as a dispatch input. **If
+the search is then at least as quick as `decode-faster`, the whole
+remaining gap is the graph and writing `DeterminizeStar` in Python is
+worth what it costs; if it is not, the gap is in the search and no amount
+of graph work would have found that out.**
+Four things in it are not guessable, and two were defects.
+**`InitDecoding` closes the initial token set, and this search did not.**
+Kaldi inserts the start state and then calls `ProcessNonemitting` with
+`max()` before any frame, so a path leaving the start state on an epsilon
+is available to the first frame. It was invisible here for as long as the
+only non-emitting arcs were factoring's own, because those leave the
+states factoring *invented* and nothing reaches one except through an
+emitting arc -- so the start state never had one. A graph OpenFST built
+does. The oracle caught it as **a different word**, not as a crash, which
+is the shape to expect from a missing initialisation. It is pinned in both
+directions: that factoring makes non-emitting arcs at all, that none of
+them leaves the start state, and that the decode is unchanged -- so the
+change cannot move the WER ledger and the argument for that is
+machine-checked rather than written down.
+**A negative non-emitting cost is refused rather than tolerated.** The
+closure is sound because a non-emitting arc can only make a path dearer,
+and `_residual_key` clamps at zero so a negative cost would sort into the
+first bucket and the prefix would stop being a superset. Left to run it
+does not fail -- a negative epsilon cycle makes the search **loop**, which
+is the same failure mode the graph probe has and the same cause: k2 reads
+the last column of a text FST as a *score*, the negative of a cost, and a
+fixture written with positive weights builds negative ones.
+**The streaming reader exists because `from_openfst` cannot be used, and
+it is gated against it anyway.** mini-librispeech's `TLG.fst` is 334MB as
+text, and holding it as one string, splitting it into 12.9 million line
+objects and joining it again costs several times that -- the same Python
+object overhead that made the graph probe need `array.array`s. So
+`load_openfst_graph` streams into numpy arrays, and `k2.Fsa.from_openfst`
+is the oracle for it on every graph small enough for both: seven shapes
+including a start state that is not 0, several weighted final states and a
+weight `fstprint` omitted, each required to agree **arc for arc**. Same
+argument as the TLG probe's two routes checked against each other on
+yesno.
+**And the token tables are resolved by name, which the test asserts as a
+shift rather than as a mapping.** `<blk>` is 1 in Kaldi's table and 0 in
+ours all the way down, so the test that catches a loader passing integers
+through is the one asserting the map is *not* the identity. `<eps>` has no
+id in our table at all, so it is given one above every real token and
+declared to the search as its `epsilon`; the token count is read off the
+emitting arcs, so that cannot inflate the output layer. The output side
+needs none of this, because `words.txt` is the same file for both.
+One deliberate refusal: `--kaldi-graph` with `--lexicon` or `--arpa` is an
+error rather than ignoring them, because accepting them would invite the
+reading that this decode is against a graph built from them. It is also
+refused with `--search k2`, since `intersect_dense_pruned` has no
+non-emitting pass and would read the epsilons as a token the network
+emits.
+
 **`closure_beam` is therefore implemented and off by default**, which is
 not timidity: the words are identical on every utterance tried at 24,
 and "every utterance tried" is twelve synthetic ones. A default that

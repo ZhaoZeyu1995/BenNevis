@@ -214,6 +214,7 @@ class SearchGraph:
         cls,
         fsa,
         factor_threshold: int = DEFAULT_FACTOR_THRESHOLD,
+        epsilon: Optional[int] = None,
     ) -> "SearchGraph":
         """
         Prepare a k2 FSA for this search, factoring its parallel arcs.
@@ -229,6 +230,17 @@ class SearchGraph:
             state per distinct `(state, label)` pair for no measured gain;
             a number above the largest group factors nothing, which is the
             unfactored search and is how the equivalence is tested.
+        epsilon: Optional[int]
+            The input label that means *no frame is consumed*, if the
+            graph has one. `None`, the default, is right for every graph
+            this project builds: `compose_lg` ends in `remove_epsilon`,
+            so the only non-emitting arcs are the ones factoring makes.
+            An **OpenFST** decoding graph keeps its input epsilons, and
+            giving their label here puts them in the non-emitting list,
+            where `ProcessNonemitting` already handles exactly this.
+            It must not be a label the acoustic model emits; the token
+            count is taken from the remaining arcs, so an epsilon id
+            above every real token does not inflate the output layer.
 
         Returns
         -------
@@ -273,6 +285,48 @@ class SearchGraph:
                 "this search treats -1 as finality and every other label as "
                 "a token the acoustic model emits"
             )
+
+        # The graph's own non-emitting arcs, taken out before the grouping
+        # so they are never a *member* of one: an epsilon arc consumes no
+        # frame, so there is no acoustic score to share and nothing for
+        # factoring to buy. Removing them from the middle of a state's
+        # arcs leaves the rest sorted, which is what the grouping needs.
+        epsilon_arcs = None
+        if epsilon is not None:
+            is_eps = label == epsilon
+            epsilon_arcs = (
+                src[is_eps],
+                dst[is_eps],
+                cost[is_eps],
+                source_arc[is_eps],
+            )
+            # **A negative epsilon cost is refused, not tolerated.** The
+            # closure is sound because a non-emitting arc can only make a
+            # path dearer, which is what lets a token already past the
+            # cutoff be abandoned; and `_residual_key` clamps at zero, so
+            # a negative cost would sort into the first bucket and the
+            # prefix would stop being a superset. A decoding graph built
+            # from -log probabilities has no such arc, so meeting one
+            # means a sign error -- and k2 reads the last column of a text
+            # FST as a *score*, the negative of a cost, which is how that
+            # error is usually made. Left to run it does not fail: a
+            # negative epsilon cycle makes the search loop.
+            if epsilon_arcs[2].numel() and float(epsilon_arcs[2].min()) < 0.0:
+                raise ValueError(
+                    "a non-emitting arc costs less than nothing "
+                    f"({float(epsilon_arcs[2].min()):.6g}); the closure and "
+                    "its prefix search both need every non-emitting arc to "
+                    "be non-negative, and k2's scores are the negative of "
+                    "costs, so check the sign of the graph's weights"
+                )
+            keep = ~is_eps
+            src, dst, label, cost, source_arc = (
+                src[keep],
+                dst[keep],
+                label[keep],
+                cost[keep],
+                source_arc[keep],
+            )
         num_tokens = int(label.max()) + 1 if label.numel() else 0
 
         groups, group_min = _group_by_state_and_label(src, label, cost)
@@ -286,6 +340,7 @@ class SearchGraph:
             group_min,
             num_states,
             factor_threshold,
+            epsilon_arcs,
         )
 
         aux = fsa.aux_labels
@@ -360,6 +415,7 @@ def _factor(
     group_min: torch.Tensor,
     num_states: int,
     threshold: int,
+    epsilon_arcs: Optional[Tuple[torch.Tensor, ...]] = None,
 ) -> Dict[str, object]:
     """
     Split the arcs into an emitting list and a non-emitting one.
@@ -368,6 +424,14 @@ def _factor(
     larger one becomes a single emitting arc into a state of its own,
     carrying the group's minimum cost, plus one non-emitting arc per
     member carrying what that member costs above the minimum.
+
+    `epsilon_arcs`, when given, is `(src, dst, cost, source_arc)` for arcs
+    the *source graph* already made non-emitting -- an OpenFST graph's
+    input epsilons. They join the same list as the factored members and
+    are indistinguishable to the search, because the two mean the same
+    thing to it: a non-negative cost to move without consuming a frame.
+    What a residual and an epsilon weight share is exactly the property
+    `_prefix_limits` rests on, so one sorted key serves both.
     """
     sizes = torch.bincount(groups, minlength=group_min.numel())
     factored = sizes >= max(threshold, 2)
@@ -397,7 +461,15 @@ def _factor(
     # lets the search expand only a prefix of them -- see `_prefix_limits`.
     group_of_member = groups[member_factored]
     eps_src = num_states + rank[group_of_member]
+    eps_dst = dst[member_factored]
     eps_cost = cost[member_factored] - group_min[group_of_member]
+    eps_arc = source_arc[member_factored]
+    if epsilon_arcs is not None:
+        extra_src, extra_dst, extra_cost, extra_arc = epsilon_arcs
+        eps_src = torch.cat([eps_src, extra_src])
+        eps_dst = torch.cat([eps_dst, extra_dst])
+        eps_cost = torch.cat([eps_cost, extra_cost])
+        eps_arc = torch.cat([eps_arc, extra_arc])
     key = _residual_key(eps_src, eps_cost)
     inside = torch.argsort(key)
 
@@ -409,9 +481,9 @@ def _factor(
         emit_cost=emit_cost[order].float(),
         emit_arc=emit_arc[order].int(),
         eps_row_splits=_row_splits(eps_src[inside], total_states),
-        eps_dst=dst[member_factored][inside].int(),
+        eps_dst=eps_dst[inside].int(),
         eps_cost=eps_cost[inside].float(),
-        eps_arc=source_arc[member_factored][inside].int(),
+        eps_arc=eps_arc[inside].int(),
         eps_key=key[inside],
     )
 
@@ -811,6 +883,23 @@ class ViterbiDecoder:
         # The start state alone needs no cutoff, so the first frame's
         # candidates are pruned with the plain beam.
         adaptive = self.beam
+
+        # **`InitDecoding` closes the initial token set, and this did not.**
+        # Kaldi inserts the start state and then calls `ProcessNonemitting`
+        # with `max()` before any frame, so a path leaving the start state
+        # on an epsilon is available to the first frame. It was invisible
+        # here for as long as the only non-emitting arcs were factoring's
+        # own: those leave *invented* states, which nothing reaches except
+        # through an emitting arc, so the start state never had one. A
+        # graph OpenFST built does, and without this the whole first frame
+        # loses every path that begins with an epsilon -- which the oracle
+        # caught as a different word, not as a crash.
+        #
+        # The cutoff is infinite, as Kaldi's is and for Kaldi's reason:
+        # before the first frame there is no best cost to be relative to,
+        # so `closure_beam` has nothing to bound and is not applied.
+        if g.num_non_emitting_arcs:
+            active, cost = self._close(active, cost, float("inf"), history)
 
         for frame in range(log_probs.shape[0]):
             acoustic = -(log_probs[frame].double() * self.acoustic_scale)

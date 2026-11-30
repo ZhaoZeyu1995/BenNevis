@@ -43,6 +43,10 @@ nj=8
 # it expands dies in the same frame, and bounding it measured 2.0x to
 # 2.6x on synthetic acoustics with the words unchanged.
 closure_beams="none"
+# Whether stage 11 decodes against Kaldi's own TLG as well, which is how
+# the search is measured with the graph held identical. Off by default: it
+# is a second full decode of the same posteriors, and it needs OpenFST.
+kaldi_graph=false
 ngpu=1
 topos="ctc"
 
@@ -280,3 +284,68 @@ if [ ${stage} -le 10 ] && [ ${stop_stage} -ge 10 ]; then
     done
 fi
 
+# **Stage 11 holds the graph identical and measures the search alone.**
+# Every comparison between the two lanes so far has moved two things at
+# once. The search is Kaldi's `FasterDecoder` either way, but our graph is
+# 43,263,880 arcs where `prepare_graph.sh` builds 12,878,151 -- Kaldi
+# determinises in the log semiring and minimises, and k2 has neither. So
+# the 2.9x against `decode-faster` is attributed to the graph by
+# elimination rather than by measurement, and the arithmetic that says
+# parity is reachable -- 23.8 nanoseconds an arc, 46x as many arcs a frame
+# as Kaldi -- rests on that attribution.
+#
+# This decodes the **same posteriors** against Kaldi's own `TLG.fst`. If
+# the search is then at least as quick as stage 7's `decode-faster`, the
+# whole remaining gap is the graph and writing `DeterminizeStar` in Python
+# is worth what it costs. If it is not, the gap is in the search, and no
+# amount of graph work would have found that out.
+#
+# It passes no `--lexicon` and no `--arpa` on purpose: nothing is built
+# here, so the settings trap that stage 10 has to be checked for -- a
+# lexicon rebuilt with the wrong silence probability, wrong rather than
+# broken -- cannot arise in this stage at all.
+#
+# Off by default, because it is a second full decode and needs OpenFST for
+# `fstprint`. The printed graph is 334MB on mini-librispeech and is
+# deleted after, since nothing downstream reads it.
+if [ ${stage} -le 11 ] && [ ${stop_stage} -ge 11 ]; then
+    echo "$0: stage 11: decode with Kaldi's own TLG, for comparison"
+    # The flag is checked here rather than in the guard so the guard keeps
+    # the one-line form every other stage has -- which is what
+    # tests/recipes/test_run_stages.py reads to check that each stage is
+    # guarded and announced, and a compound condition is invisible to it.
+    if [ "${kaldi_graph}" != "true" ]; then
+        echo "$0: stage 11 is off; pass --kaldi_graph true to run it"
+    elif ! command -v fstprint >/dev/null 2>&1; then
+        echo "$0: stage 11 needs fstprint, which is OpenFST's. This is" >&2
+        echo "$0: Kaldi's decoding lane, and the graph it reads is the one" >&2
+        echo "$0: stage 4 built. Pass --kaldi_graph false to skip it." >&2
+        exit 1
+    else
+        for topo in ${topos}; do
+            for x in ${recog_sets}; do
+                graph_lang=data/lang_test_tgsmall_${topo}
+                printed=$(mktemp -t TLG.XXXXXX) || exit 1
+                echo "$0: stage 11: printing ${graph_lang}/TLG.fst"
+                fstprint "${graph_lang}/TLG.fst" > "${printed}" || {
+                    rm -f "${printed}"
+                    echo "$0: fstprint failed for ${graph_lang}/TLG.fst" >&2
+                    exit 1
+                }
+                python3 run/decode_k2.py \
+                    data/${x} "${graph_lang}" \
+                    exp/${model}-${topo}/pred_${x} \
+                    exp/${model}-${topo}/dec_k2_${x}_kaldigraph \
+                    --topo ${topo} \
+                    --nj ${nj} \
+                    --kaldi-graph "${printed}" \
+                    --kaldi-tokens "${graph_lang}/tokens.txt" || {
+                    rm -f "${printed}"
+                    echo "$0: decode_k2.py failed on Kaldi's graph for ${topo}/${x}" >&2
+                    exit 1
+                }
+                rm -f "${printed}"
+            done
+        done
+    fi
+fi
