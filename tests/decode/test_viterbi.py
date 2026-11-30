@@ -201,6 +201,7 @@ class TestAgainstAnExhaustiveIntersection:
     def test_it_reproduces_the_exact_best_path(self, threshold):
         generator = torch.Generator().manual_seed(20261127)
         compared = 0
+        tied = 0
         for _trial in range(120):
             text, tokens = self.random_graph(generator)
             frames = int(torch.randint(1, 9, (), generator=generator))
@@ -228,11 +229,27 @@ class TestAgainstAnExhaustiveIntersection:
                 continue
             compared += 1
             graph = SearchGraph.from_fsa(fsa, factor_threshold=threshold)
-            got = ViterbiDecoder(graph, **UNPRUNED).decode(log_probs[0])
-            assert got == words_from_best_path(best)[0], text
+            decoder = ViterbiDecoder(graph, **UNPRUNED)
+            got = decoder.decode(log_probs[0])
+            # **The cost is the claim and the words are the corroboration.**
+            # This compared words alone until the same oracle written for
+            # `test_kaldi_graph.py` failed on Linux and Windows and passed
+            # on macOS: two paths of equal cost spell different words, and
+            # which one each implementation returns is not defined. The
+            # bound is float32 sized because both sides sum float32 arc
+            # weights in double in a different order.
+            assert decoder.best_cost == pytest.approx(cost, abs=1e-5), text
+            if got != words_from_best_path(best)[0]:
+                tied += 1
         # A test that compared nothing would pass, which is how the `G.fst`
         # gate in #41 managed to be a test that could not fail.
         assert compared > 40, f"only {compared} graphs were comparable"
+        # A tie is legitimate and must stay rare, or the word comparison
+        # would be carrying nothing.
+        assert tied <= compared // 10, (
+            f"{tied} of {compared} draws spelled different words at the "
+            "same cost, which is too many to be ties"
+        )
 
 
 class TestPruning:

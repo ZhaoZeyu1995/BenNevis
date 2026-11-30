@@ -840,6 +840,12 @@ class ViterbiDecoder:
         self._arc[dst] = _NO_ARC
         return chosen
 
+    #: The cost of the path the last `decode` returned, or `None` when it
+    #: returned nothing. Set by `decode`, so it belongs to the call rather
+    #: than to the decoder, and reading it after a different call is
+    #: meaningless.
+    best_cost: Optional[float] = None
+
     def decode(self, log_probs: torch.Tensor) -> List[int]:
         """
         The word ids of the best path through one utterance.
@@ -937,6 +943,7 @@ class ViterbiDecoder:
             active, cost = self._close(active, cost, closure_cutoff, history)
             active, cost, adaptive = self._cap(active, cost, history)
 
+        self.best_cost = None
         if not history:
             return []
         # Kaldi prefers a token in a final state and falls back to the best
@@ -946,6 +953,15 @@ class ViterbiDecoder:
         if not bool(torch.isfinite(total).any()):
             total = cost
         index = int(torch.argmin(total))
+        # **The cost, because the word sequence is not the well-defined
+        # answer and the cost is.** Two paths of equal cost may spell
+        # different words -- 50,129 of mini-librispeech's entries share a
+        # pronunciation with another word -- so an oracle test that
+        # compares only words is comparing something the search is not
+        # obliged to reproduce. CLAUDE.md records that as the first thing
+        # the lexicon-tree tests got wrong; this is what lets a test
+        # compare the thing that is defined.
+        self.best_cost = float(total[index])
 
         words: List[int] = []
         for parent, arc, non_emitting in reversed(history):

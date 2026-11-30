@@ -109,6 +109,15 @@ class TestItMatchesK2sOwnReader:
         with pytest.raises(ValueError, match="names no state"):
             load_openfst_graph(["", "   "])
 
+    def test_it_refuses_an_fst_with_no_final_state(self):
+        """
+        Refused here rather than left to k2, which aborts with a message
+        about its own representation -- "no arcs with label -1" -- and a
+        C++ stack trace, for a file that simply accepts nothing.
+        """
+        with pytest.raises(ValueError, match="no final state"):
+            load_openfst_graph(["0 1 1 1 0.5"])
+
 
 class TestSymbolTables:
     """
@@ -270,8 +279,20 @@ class TestAgainstTheEpsilonRemovedGraph:
     `k2.remove_epsilon` produces an epsilon-free FSA accepting the same
     token sequences with the same weights and words, so an exhaustive
     `intersect_dense` over *that* is the oracle for a decode of the graph
-    that still has them. Both the cost and the word sequence are compared,
-    which is the standard the factoring is held to.
+    that still has them.
+
+    **What is compared is the cost, and the words only where they are
+    determined.** The first version of this compared word sequences alone
+    and failed on Linux and Windows while passing on macOS, on a draw
+    where two paths of equal cost spell different words -- so the two
+    implementations broke a tie differently and one platform's float
+    arithmetic happened to agree. That is the same ill-posedness
+    CLAUDE.md records from the lexicon tree, where 50,129 entries share a
+    pronunciation and "the" best path is whichever the search reached
+    first. The cost is the well-defined quantity; a word sequence is only
+    ever "one the graph gives that cost". The ties are counted and bounded
+    so this does not become a test that passes by calling every
+    disagreement a tie.
     """
 
     @staticmethod
@@ -306,6 +327,7 @@ class TestAgainstTheEpsilonRemovedGraph:
         generator = torch.Generator().manual_seed(20261130)
         compared = 0
         epsilons_seen = 0
+        tied = 0
         for _trial in range(200):
             text, tokens = self.random_graph(generator)
             frames = int(torch.randint(1, 8, (), generator=generator))
@@ -342,10 +364,28 @@ class TestAgainstTheEpsilonRemovedGraph:
                 continue
             compared += 1
             prepared = SearchGraph.from_fsa(fsa, epsilon=0)
-            got = ViterbiDecoder(prepared, **UNPRUNED).decode(log_probs[0])
-            assert got == words_from_best_path(best)[0], text
+            decoder = ViterbiDecoder(prepared, **UNPRUNED)
+            got = decoder.decode(log_probs[0])
+            # The cost first: this is the claim. The bound is float32
+            # sized rather than exact, because both sides sum float32
+            # arc weights and acoustic scores in double and do it in a
+            # different order -- measured worst gap **6.85e-07** over the
+            # 143 comparable draws. It still discriminates by four orders
+            # of magnitude, since a path genuinely lost costs a whole arc
+            # and the smallest weight these graphs draw is about 0.03.
+            assert decoder.best_cost == pytest.approx(cost, abs=1e-5), text
+            want = words_from_best_path(best)[0]
+            if got != want:
+                tied += 1
         assert epsilons_seen > 100, f"only {epsilons_seen} graphs had an epsilon"
         assert compared > 40, f"only {compared} graphs were comparable"
+        # A tie is legitimate and must stay rare: if most draws "tied",
+        # the cost assertion above would be carrying the whole test and
+        # the word comparison would mean nothing.
+        assert tied <= compared // 10, (
+            f"{tied} of {compared} draws spelled different words at the "
+            "same cost, which is too many to be ties"
+        )
 
 
 class TestTheInitialClosureIsFreeOnOurOwnGraphs:

@@ -226,6 +226,17 @@ def load_openfst_graph(
 
     if start is None:
         raise ValueError("the FST names no state at all")
+    if not final_state:
+        # Refused here rather than left to k2, which aborts with
+        # "there was a problem working out the final-state in the FSA.
+        # No arcs with label -1" -- a message about k2's representation
+        # rather than about the file, printed with a C++ stack trace. A
+        # decoding graph always has a final state; an FST without one
+        # accepts nothing.
+        raise ValueError(
+            "the FST has no final state, so it accepts nothing; a "
+            "decoding graph always has one"
+        )
 
     src = np.asarray(src_list, dtype=np.int64)
     dst = np.asarray(dst_list, dtype=np.int64)

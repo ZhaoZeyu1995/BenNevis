@@ -1497,6 +1497,31 @@ id in our table at all, so it is given one above every real token and
 declared to the search as its `epsilon`; the token count is read off the
 emitting arcs, so that cannot inflate the output layer. The output side
 needs none of this, because `words.txt` is the same file for both.
+**And the oracle for it was ill-posed in a way that took two platforms to
+show.** The first version compared word sequences alone, and it **passed on
+macOS and failed on Linux and Windows** -- on a draw where two paths of
+equal cost spell different words, so the two implementations broke a tie
+differently and one platform's float arithmetic happened to agree with
+k2's. That is the same ill-posedness this file already records from the
+lexicon tree, where 50,129 entries share a pronunciation and "the" best
+path is whichever the search reached first; what is new is that it can be
+a *platform* difference rather than a visible ambiguity, so a suite can be
+green on a developer's machine and red in CI for a reason that is nobody's
+defect.
+`ViterbiDecoder.best_cost` exists for this: the cost is the well-defined
+quantity and a word sequence is only ever "one the graph gives that cost".
+Both oracles compare it now, at **1e-5 absolute** -- measured worst gap
+**6.85e-07** over 143 comparable draws, which is float32 accumulation
+noise because both sides sum float32 arc weights and acoustic scores in
+double and do it in a different order. It still discriminates by four
+orders of magnitude, since a path genuinely lost costs a whole arc and the
+smallest weight those graphs draw is about 0.03. Word disagreements are
+counted and bounded at a tenth, so the test cannot pass by calling every
+disagreement a tie.
+**The 293-graph oracle in `test_viterbi.py` had the same latent flaw** and
+has been changed with it, because it had been green everywhere only by
+luck of which ties its seed happened to draw.
+
 One deliberate refusal: `--kaldi-graph` with `--lexicon` or `--arpa` is an
 error rather than ignoring them, because accepting them would invite the
 reading that this decode is against a graph built from them. It is also
