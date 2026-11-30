@@ -1041,6 +1041,77 @@ machine -- 5,447,106 composed arcs and 6,111,314 cleaned, matching the
 figures above to the arc -- so graph questions no longer need a nightly
 to ask. The ARPA is a download, not a commit.
 
+**`fstdeterminizestar` is written in Python now, read off the source
+rather than reconstructed.** `BenNevis/decode/determinize.py` is the one
+stage of Kaldi's chain the pipeline skips, and the whole of the remaining
+decoding gap. It is **not wired in and not yet run on a real graph** --
+see the limit below -- but the algorithm is verified against an
+exhaustive enumeration in both semirings.
+Four things in `src/fstext/determinize-star-inl.h` decide the answer and
+none is guessable from the shell. They are recorded because reading them
+is what made this tractable, after a first design that got two of the
+four wrong.
+**The epsilon closure is a generic shortest-distance, not a Dijkstra.**
+Each element carries an *unprocessed* weight and only that increment is
+propagated, with the state re-queued when the total moves by more than
+`kDelta`. A Dijkstra that settled each state once is correct in the
+tropical semiring and **wrong in the log one**, where a state's weight is
+the sum over every epsilon path to it rather than the cheapest -- and
+`--use-log=true` is what `prepare_graph.sh` passes.
+**A subset holds one element per state, and two routes to one state must
+carry the same output string.** Every element of a subset was reached by
+the same input string, so differing strings mean one input with two
+outputs: Kaldi stops with "FST was not functional -> not
+determinizable", and so does this. **That is what the disambiguation
+symbols are for**, and it is why `prepare_graph.sh` strips them *after*
+determinising -- stripping first makes the input non-functional and this
+raises rather than producing a smaller wrong graph. Measured on random
+draws: 96 of 150 untied transducers are non-functional, so the refusal is
+the common path rather than the exotic one.
+**Normalisation divides out the common weight and the common output
+prefix**, both onto the arc *into* the subset. The common weight is
+`Plus` over the subset -- the minimum in tropical, the log-sum in log --
+and that is the entire effect of `--use-log=true`. Residuals are
+non-negative either way, since `Plus` is never dearer than the cheapest
+member.
+**The hash key is the subset *before* its closure.** Closure happens when
+a subset is popped, not when it is created. Keying on the closed subset
+would merge states Kaldi keeps apart, and is a different algorithm.
+**And one place this deliberately differs from Kaldi, with a consequence
+worth having.** Kaldi's `Output` writes a multi-label output string as a
+**chain of states joined by input epsilons**, because an OpenFST arc
+carries one output label -- that is why its determinised graphs have
+input epsilons at all and why `fstrmepslocal` follows. A k2 `aux_labels`
+may be **ragged**, so the string rides its own arc and no state is
+invented: the result is input-epsilon-free by construction. So a graph
+determinised here needs no `epsilon` passed to `SearchGraph.from_fsa`,
+and the non-emitting closure -- 23.8 million arcs, the measured cost of
+*not* determinising -- is **gone rather than replaced**.
+The correctness standard is an oracle, as it was for the factoring. On a
+graph small enough to enumerate, every input string's answer is known:
+the semiring sum of its paths' weights, and the one output string a
+functional transducer gives it. 150 functional draws, 713 input strings,
+both semirings, plus 96 refusals -- and the determinised graphs are
+smaller, 1,554 arcs to 1,075. A second draw style ties each arc's output
+to its input label, making the transducer functional by construction,
+because the untied draws exercise the refusal well and the construction
+badly.
+Two tolerances in it were got wrong first and both for the same reason
+this file keeps recording: **a k2 arc weight is float32**, as Kaldi's
+`BaseFloat` is, so a construction that computes in double and stores
+single reads back 1.769 as 1.76900008. That is the storage's resolution
+rather than accumulated error and it does not grow with the path.
+**What it cannot do yet is the real graph, and the obstacle is this
+file's own lesson.** `_read_fsa` calls `.tolist()` on every arc, which is
+some 160 bytes an arc -- a gigabyte for 6.1 million arcs before the
+construction starts, the same overhead that made the graph probe need
+`array.array`s and that turned out to be a 20x speed cost as well as a
+memory one. The order is therefore: get it right, measure it on the
+sub-vocabularies the `k2.determinize` figures were taken at -- 2,000,
+8,000 and 32,000 words -- then decide what has to be rewritten. The
+comparison to beat is `k2.determinize`'s 1.30x, 2.15x and 2.97x *growth*
+at those sizes; Kaldi's whole first pipeline is 19s.
+
 **Minimisation does not need a deterministic input, which is the opposite
 of what the pipeline suggests.** OpenFST's `AcceptorMinimize` uses Revuz
 only for `kAcyclic | kIDeterministic` and otherwise falls back to
