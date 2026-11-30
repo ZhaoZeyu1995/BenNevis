@@ -43,7 +43,11 @@ from BenNevis.decode.kaldi_graph import (  # noqa: E402
     read_symbol_table,
     token_label_map,
 )
-from BenNevis.decode.viterbi import SearchGraph, ViterbiDecoder  # noqa: E402
+from BenNevis.decode.viterbi import (  # noqa: E402
+    SearchGraph,
+    ViterbiDecoder,
+    _prefix_limits,
+)
 
 pytestmark = pytest.mark.k2
 
@@ -373,12 +377,7 @@ class TestAgainstTheEpsilonRemovedGraph:
             # 143 comparable draws. It still discriminates by four orders
             # of magnitude, since a path genuinely lost costs a whole arc
             # and the smallest weight these graphs draw is about 0.03.
-            assert decoder.best_cost == pytest.approx(cost, abs=1e-5), (
-                "DIAGNOSTIC\n"
-                f"text={text!r}\n"
-                f"log_probs={log_probs[0].tolist()!r}\n"
-                f"ours={decoder.best_cost!r} oracle={cost!r}"
-            )
+            assert decoder.best_cost == pytest.approx(cost, abs=1e-5), text
             want = words_from_best_path(best)[0]
             if got != want:
                 tied += 1
@@ -432,3 +431,70 @@ class TestTheInitialClosureIsFreeOnOurOwnGraphs:
         logits[0, 1] = 0.0
         decoder = ViterbiDecoder(prepared, **UNPRUNED)
         assert decoder.decode(logits.log_softmax(-1)) == [2]
+
+
+class TestTheClampComesBeforeTheCast:
+    """
+    An infinite budget must select every arc, on every architecture.
+
+    `decode` passes an infinite cutoff for the initial closure, as
+    `InitDecoding` passes `BaseFloat`'s max, and `_prefix_limits` turned
+    that into an integer before clamping it. A float-to-integer
+    conversion that does not fit is **undefined in C and the
+    architectures disagree**: arm64 saturates to INT64_MAX, which clamped
+    to the ceiling and selected every arc, while x86-64 returns
+    INT64_MIN, which clamped to zero and selected none.
+
+    So the initial closure expanded everything on macOS and **nothing**
+    on Linux and Windows, and the only symptom was a decoded path 1.33
+    nats dearer than the oracle's, on x86 alone. A suite green on a
+    developer's machine and red in CI, for a reason neither platform's
+    output names.
+
+    This is the architecture-independent statement of the defect, which
+    is why it is a test of `_prefix_limits` and not of a decode: the
+    decode-level assertion passes on arm64 either way and could not have
+    been written here to fail.
+    """
+
+    #: Three non-emitting arcs out of state 0 at 0.5, 1.0 and 2.0, plus an
+    #: emitting one so the graph has a token at all.
+    GRAPH = "0 1 0 1 0.5\n0 2 0 2 1.0\n0 3 0 3 2.0\n0 4 1 0 0.25\n1\n2\n3\n4\n"
+
+    def graph(self):
+        return SearchGraph.from_fsa(
+            load_openfst_graph(self.GRAPH.splitlines()), epsilon=0
+        )
+
+    def test_the_premise_is_three_arcs_out_of_the_start_state(self):
+        prepared = self.graph()
+        assert int(prepared.eps_row_splits[1] - prepared.eps_row_splits[0]) == 3
+
+    @pytest.mark.parametrize("budget", [float("inf"), 1e30, 1e9])
+    def test_a_budget_too_large_to_quantise_selects_every_arc(self, budget):
+        prepared = self.graph()
+        limits = _prefix_limits(
+            prepared,
+            torch.zeros(1, dtype=torch.int64),
+            torch.tensor([budget], dtype=torch.float64),
+        )
+        assert int(limits[0]) == 3, budget
+
+    @pytest.mark.parametrize(
+        "budget, expected", [(0.0, 0), (0.6, 1), (1.5, 2), (5.0, 3)]
+    )
+    def test_and_a_budget_that_does_quantise_still_selects_a_prefix(
+        self, budget, expected
+    ):
+        """
+        The other half: a fix that returned the full count whatever the
+        budget would pass the test above and give up the whole point of
+        the prefix search.
+        """
+        prepared = self.graph()
+        limits = _prefix_limits(
+            prepared,
+            torch.zeros(1, dtype=torch.int64),
+            torch.tensor([budget], dtype=torch.float64),
+        )
+        assert int(limits[0]) == expected, budget

@@ -1497,6 +1497,42 @@ id in our table at all, so it is given one above every real token and
 declared to the search as its `epsilon`; the token count is read off the
 emitting arcs, so that cannot inflate the output layer. The output side
 needs none of this, because `words.txt` is the same file for both.
+**And the first thing the new oracle found was a defect of mine that only
+x86 has: `float('inf')` cast to an integer.** `decode` passes an infinite
+cutoff for the initial closure, as `InitDecoding` passes `BaseFloat`'s
+max, and `_prefix_limits` read
+`clamp((budget * _KEY_SCALE).ceil().long(), 0, ...)` -- **the cast before
+the clamp**. A float-to-integer conversion that does not fit is undefined
+in C and the two architectures disagree: **arm64 saturates to INT64_MAX**,
+which clamped to the ceiling and selected every arc, while **x86-64
+returns INT64_MIN**, which clamped to zero and selected none. So the
+initial closure expanded everything on macOS and **nothing** on Linux and
+Windows, and the only symptom was a decoded path **1.33 nats dearer than
+the oracle's** on x86 alone.
+The clamp is in float now, before the cast, in both `_residual_key` and
+`_prefix_limits` -- `torch.clamp` of an infinity in floating point is the
+bound, so the order is the whole fix. Three things about this are worth
+keeping.
+**The test for it is a test of `_prefix_limits`, not of a decode.** The
+decode-level assertion passes on arm64 whether the bug is there or not,
+so a test written on a developer's Apple machine could not have been made
+to fail; the architecture-independent statement is "an infinite budget
+selects every arc", and it is paired with "a finite one still selects a
+prefix" so a fix that always returned the full count would not pass.
+**A green suite on a developer's machine is not evidence about CI, and
+this is the sharpest instance of that in the project.** Tiers 1, 1b and 2
+all passed locally, and 3,386 random graphs over 40 seeds gave a worst
+cost gap of 6.37e-07 -- while CI was failing on two of three platforms.
+**And it was reproducible only by capturing the draw**, because torch's
+RNG does not agree across versions, so the same seed draws different
+graphs on CI's torch 2.11.0 than on a 2.15 venv. The technique that
+settled it was pushing a commit whose assertion message prints the
+failing graph and its log probabilities; a CI-only failure in a
+randomised test wants that before it wants a theory. The first theory was
+wrong, and said so with some confidence: the gap was read as a tie
+between two equal-cost paths, which the cost comparison then refuted at
+1.33 nats.
+
 **And the oracle for it was ill-posed in a way that took two platforms to
 show.** The first version compared word sequences alone, and it **passed on
 macOS and failed on Linux and Windows** -- on a draw where two paths of

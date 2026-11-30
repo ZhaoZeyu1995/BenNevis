@@ -510,8 +510,15 @@ def _residual_key(src: torch.Tensor, residual: torch.Tensor) -> torch.Tensor:
     key above the residual. That makes the whole array non-decreasing and
     one `searchsorted` can answer every active token's question at once.
     """
-    quantised = torch.clamp(
-        (residual * _KEY_SCALE).floor().long(), 0, _KEY_CEILING * _KEY_SCALE
+    # **Clamped in float, before the cast, and that order is the whole
+    # point.** A float-to-integer conversion that does not fit is
+    # undefined in C, and the two architectures disagree: arm64 saturates
+    # to INT64_MAX while x86-64 returns INT64_MIN. Clamping after the cast
+    # therefore turns an over-large value into the ceiling on one machine
+    # and into **zero** on the other. See `_prefix_limits`, where that
+    # cost a day.
+    quantised = (
+        torch.clamp(residual * _KEY_SCALE, 0, _KEY_CEILING * _KEY_SCALE).floor().long()
     )
     return src * (_KEY_CEILING * _KEY_SCALE + 1) + quantised
 
@@ -533,8 +540,21 @@ def _prefix_limits(
     asked for it: at beam 32 the closure was evaluating 162,533 arcs a
     frame and keeping 24% of them.
     """
-    quantised = torch.clamp(
-        (budget * _KEY_SCALE).ceil().long(), 0, _KEY_CEILING * _KEY_SCALE
+    # **The clamp is in float, before the cast.** This read
+    # `clamp((budget * _KEY_SCALE).ceil().long(), 0, ...)`, and an
+    # infinite budget -- which `decode` passes for the initial closure,
+    # as `InitDecoding` passes `BaseFloat`'s max -- made the cast
+    # overflow. That is undefined in C and the architectures disagree:
+    # arm64 saturates to INT64_MAX, which clamped to the ceiling and
+    # selected every arc, while x86-64 returns INT64_MIN, which clamped
+    # to **zero** and selected none. So the initial closure expanded
+    # nothing on Linux and Windows and everything on macOS, and the
+    # symptom was a path 1.33 nats dearer than the oracle's on x86 alone
+    # -- a green suite on a developer's machine and a red one in CI.
+    # Clamping first is correct on both, because `torch.clamp` of an
+    # infinity in floating point is the bound.
+    quantised = (
+        torch.clamp(budget * _KEY_SCALE, 0, _KEY_CEILING * _KEY_SCALE).ceil().long()
     )
     width = _KEY_CEILING * _KEY_SCALE + 1
     bound = torch.searchsorted(graph.eps_key, active * width + quantised, right=True)
