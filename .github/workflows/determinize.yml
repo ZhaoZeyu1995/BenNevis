@@ -1,0 +1,120 @@
+# Does `determinize_star` fit, and does it shrink the graph?
+#
+# `BenNevis/decode/determinize.py` is verified on transducers small
+# enough to enumerate exhaustively. This answers the other question --
+# whether a Python subset construction can determinise a real `LG` at
+# all -- and it is the measurement that decides whether the remaining
+# 2.9x against `decode-faster` is reachable, because our graph is
+# 43,263,880 arcs where Kaldi's is 12,878,151 and the decoder's cost is
+# proportional to arcs.
+#
+# **Dispatch only.** It is a measurement rather than a gate: nothing here
+# can fail a pull request, and nothing should run it on a schedule. It
+# also downloads the language model, which the scheduled nightly runs
+# yesno and has no use for.
+#
+# It fetches **no audio**: `--parts` with nothing after it takes the
+# language model and the lexicon alone, 21MB against the corpus's 458MB,
+# because the probe reads no features and trains nothing.
+name: Determinisation scaling probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      words:
+        description: >-
+          Vocabulary sizes, space separated. The default is the three
+          sizes compose_lg's docstring records k2.determinize's growth
+          at -- 1.30x at 2,000, 2.15x at 8,000, 2.97x at 32,000 -- so
+          our column lands beside figures that already exist.
+        required: false
+        default: "2000 8000 32000"
+      semirings:
+        description: >-
+          "tropical log", or either alone. log is Kaldi's own setting
+          and the one that decides the size; tropical is the one whose
+          weights can be verified against the baseline, since log-adding
+          paths changes them by design.
+        required: false
+        default: "tropical log"
+      max_states:
+        description: "Refuse rather than fill the runner."
+        required: false
+        default: "20000000"
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: Determinisation scaling probe
+    runs-on: ubuntu-latest
+    # Generous, because the point is to find out how long it takes. A
+    # hosted runner stops at six hours whatever this says, and the probe
+    # prints each row as it finishes so a job that runs out of time
+    # still yields the sizes it reached.
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      # The same pins as ci.yml's tier 2 job, because a measurement taken
+      # against a different k2 is not comparable with anything else here.
+      # tests/ci/test_determinize_workflow.py fails if the two disagree.
+      - name: Install torch (CPU) pinned to the k2 wheel
+        run: |
+          pip install torch==2.11.0 torchaudio \
+            --index-url https://download.pytorch.org/whl/cpu
+
+      - name: Install k2 (CPU wheel matching torch 2.11.0)
+        run: |
+          pip install k2==1.24.4.dev20261124+cpu.torch2.11.0 \
+            --find-links https://k2-fsa.github.io/k2/cpu.html
+
+      - name: Install the package
+        run: pip install -e .
+
+      - name: Fetch the language model and the lexicon, and no audio
+        env:
+          WGETRC: ${{ github.workspace }}/.github/wgetrc
+        run: |
+          set -eo pipefail
+          mkdir -p artefacts corpus data/local/lm
+          python3 egs/mini_librispeech/asr/local/download.py \
+            --corpus corpus \
+            --data-url www.openslr.org/resources/31 \
+            --lm-url www.openslr.org/resources/11 \
+            --lm-dir data/local/lm \
+            --parts
+
+      - name: Run the probe
+        env:
+          WORDS: ${{ github.event.inputs.words }}
+          SEMIRINGS: ${{ github.event.inputs.semirings }}
+          MAX_STATES: ${{ github.event.inputs.max_states }}
+        run: |
+          set -eo pipefail
+          python3 tools/graph/determinize_probe.py \
+            --lexicon corpus/librispeech-lexicon.txt \
+            --arpa data/local/lm/lm_tgsmall.arpa.gz \
+            --words ${WORDS} \
+            --semirings ${SEMIRINGS} \
+            --max-states "${MAX_STATES}" \
+            --out artefacts/determinize.json \
+            2>&1 | tee artefacts/determinize.log
+
+      # `always()`, because a probe killed at the ceiling or by the
+      # kernel has still measured the sizes it reached, and those rows
+      # are the whole point. Three measurements have been lost to a job
+      # that died with its results only in a log.
+      - name: Upload the measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: determinize-probe
+          path: artefacts/
+          if-no-files-found: warn

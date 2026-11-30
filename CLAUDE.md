@@ -1101,6 +1101,52 @@ this file keeps recording: **a k2 arc weight is float32**, as Kaldi's
 `BaseFloat` is, so a construction that computes in double and stores
 single reads back 1.769 as 1.76900008. That is the storage's resolution
 rather than accumulated error and it does not grow with the path.
+**The scaling measurement is a dispatchable workflow now**, which is
+what will answer whether it fits: `.github/workflows/determinize.yml`
+runs `tools/graph/determinize_probe.py` at 2,000, 8,000 and 32,000 words
+on the real lexicon and the real 3-gram, in both semirings, and reports
+arcs, time and peak memory per size against the graph `compose_lg`
+builds today.
+**And the historical table it is meant to sit beside is not
+reproducible.** The 1.30x/2.15x/2.97x figures record arc counts without
+saying *which* words they were measured on, so nobody can rebuild the
+inputs. That is a gap in the record rather than in the result, and the
+probe closes it by writing the rule down -- the N most probable unigrams
+the lexicon can also pronounce, excluding the sentence boundaries -- and
+by printing its own baseline column, so the ratio stands whatever the
+old selection was.
+Four things about the job are decisions.
+**It fetches no audio.** The probe reads no features and trains nothing,
+so `--parts` with nothing after it takes the language model and the
+lexicon alone, 21MB against the corpus's 458MB. That needed
+`download.py`'s `--parts` to become `nargs="*"`, which is a one-word
+change and the same kind of arithmetic as fetching one n-gram instead of
+three.
+**Each row is printed and the JSON rewritten as it finishes**, not at the
+end. The largest size is the one that may not fit, and three
+measurements in this project have already been lost to a job that died
+with its results only in a log; the upload is `always()` for the same
+reason.
+**A size that fails stops the larger ones in that semiring**, because the
+next one up is dearer and a probe that spends an hour confirming it also
+does not fit has learned nothing.
+**And the equivalence check only runs in the tropical semiring**, which
+is not laziness: with `--use-log=true` the weights change *by design*,
+since paths sharing an input string are log-added rather than minimised,
+so there is nothing for the baseline to be equal to. Tropical
+determinisation leaves the weights alone, so there the graph is checked
+as a function on phone sequences drawn from the restricted lexicon --
+and on the synthetic smoke run the worst gap was 4.77e-07, which is
+float32 again.
+Two faults in the probe were mine and both are worth the entry.
+`read_lexicon` returns a **list of `(word, phones)` pairs**, not a
+mapping, so `set(entries)` was a set of tuples and keying it by word was
+wrong. And `build_disambig_fst_text` takes `(lexicon, words, phones)`
+where I passed `(lexicon, phones, words)` -- **a graph that is wrong
+rather than one that fails**, in the family this file keeps recording,
+and it failed loudly here only by luck. Every call in the probe is by
+keyword now.
+
 **What it cannot do yet is the real graph, and the obstacle is this
 file's own lesson.** `_read_fsa` calls `.tolist()` on every arc, which is
 some 160 bytes an arc -- a gigabyte for 6.1 million arcs before the
