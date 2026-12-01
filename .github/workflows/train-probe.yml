@@ -1,0 +1,153 @@
+# Where does a training epoch's time go, and do threads or batches buy
+# any of it back?
+#
+# mini-librispeech costs 20 to 70.4 minutes an epoch on a CI runner with
+# no predictor -- the same AMD EPYC 7763 has given 20.1 and 70.4, a 3.5x
+# spread -- and until now nothing said *where* that time goes. One
+# reading settles the shape: a single utterance's forward and backward
+# through this recipe's own encoder measured 1,938ms on a developer
+# machine at one thread, and 1,519 utterances of that is about forty
+# minutes. So the encoder is very nearly the whole epoch and the graph
+# loss, the data loader and the optimiser are rounding error.
+#
+# That leaves two knobs worth measuring, both currently set to values
+# nobody has tested:
+#
+#   * `OMP_NUM_THREADS=1`, which the nightly passes to the training
+#     container. It was set as a control while the 20-versus-34-minute
+#     variance was being diagnosed and never revisited.
+#   * `max_sum_dur: 30.0`, which against a mean utterance of 11.85s
+#     makes batches of one or two utterances.
+#
+# A BLSTM at these widths is some seven thousand small matrix-vector
+# products per utterance -- 1,185 timesteps by three layers by two
+# directions -- so neither knob's effect follows from core count, and a
+# developer machine cannot answer it either: that measurement was arm64
+# and its multi-threaded leg was contaminated by other work on the same
+# box. This runs on the hardware the nightly trains on.
+#
+# **Dispatch only.** It is a measurement, not a gate: nothing here can
+# fail a pull request and nothing should run it on a schedule. It
+# downloads no corpus and trains nothing -- the features are synthetic,
+# because the subject is how long an encoder takes on a tensor of a given
+# shape and real audio would only add a download.
+#
+# It installs the tier 2 torch pin rather than pulling the Kaldi image.
+# The image installs the same CPU wheel at the same version, so the
+# arithmetic is the same; its interpreter is Debian's 3.11 against this
+# 3.12, which does not bear on how long an LSTM takes. The figure to
+# read is the ratio between rows rather than either absolute second,
+# which is this project's standing habit with runner timings.
+name: Training throughput probe
+
+on:
+  workflow_dispatch:
+    inputs:
+      threads:
+        description: >-
+          Thread counts to sweep, space separated. The default spans the
+          nightly's own setting of 1 and the four cores a runner has, so
+          the row that matters is directly beside the row we ship.
+        required: false
+        default: "1 2 4"
+      batches:
+        description: >-
+          Batch sizes to sweep, space separated. 1 and 2 are what
+          max_sum_dur 30.0 actually produces; 8 and 16 say what raising
+          it would buy, which is a research decision and wants a number
+          before it is taken.
+        required: false
+        default: "1 2 8 16"
+      frames:
+        description: >-
+          Frames an utterance. The default is mini-librispeech's mean
+          utterance of 11.85s at Kaldi's 10ms shift, so one row is
+          directly comparable with an epoch.
+        required: false
+        default: "1185"
+      recipe:
+        description: "The recipe whose conf/model/*.yaml names the encoder."
+        required: false
+        default: egs/mini_librispeech/asr
+        type: choice
+        options:
+          - egs/mini_librispeech/asr
+          - egs/yesno/asr
+      steps:
+        description: "Timed steps per configuration, after one warm-up."
+        required: false
+        default: "3"
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: probe
+    runs-on: ubuntu-latest
+    # Generous rather than tight: the largest batch at the largest thread
+    # count is the row that might not fit, and a probe killed at its
+    # ceiling having printed the cheap rows has still said something.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # The tier 2 pin, so the measurement is on the torch the nightly
+      # trains with. No k2: the probe builds an encoder and times it,
+      # and the graph loss is not what this measures.
+      - name: Install torch
+        run: |
+          python -m pip install --upgrade pip
+          pip install torch==2.11.0 torchaudio \
+            --index-url https://download.pytorch.org/whl/cpu
+          pip install pyyaml
+
+      # Recorded for the same reason the nightly records it: a figure
+      # from a runner whose cores and memory are unknown cannot be
+      # compared with anything, and the 3.5x epoch spread is the standing
+      # reason to distrust an unlabelled timing.
+      - name: Record what the runner is
+        run: |
+          mkdir -p artefacts
+          {
+            echo "runner: ${RUNNER_NAME:-unknown}"
+            echo "nproc: $(nproc)"
+            echo "cpu: $(awk -F: '/model name/ {print $2; exit}' /proc/cpuinfo)"
+            grep -E '^(MemTotal|MemAvailable):' /proc/meminfo
+          } | tee artefacts/host.log
+
+      - name: Probe the encoder
+        env:
+          THREADS: ${{ github.event.inputs.threads || '1 2 4' }}
+          BATCHES: ${{ github.event.inputs.batches || '1 2 8 16' }}
+          FRAMES: ${{ github.event.inputs.frames || '1185' }}
+          RECIPE: ${{ github.event.inputs.recipe || 'egs/mini_librispeech/asr' }}
+          STEPS: ${{ github.event.inputs.steps || '3' }}
+        run: |
+          # Unquoted on purpose: these are space-separated lists for
+          # nargs="+", and quoting them would pass one argument of
+          # several words.
+          # shellcheck disable=SC2086
+          python3 tools/profile/encoder_probe.py \
+            --recipe "${RECIPE}" \
+            --threads ${THREADS} \
+            --batches ${BATCHES} \
+            --frames "${FRAMES}" \
+            --steps "${STEPS}" \
+            --out artefacts/encoder_probe.json \
+            2>&1 | tee artefacts/encoder_probe.log
+
+      # `always()`, because the largest row is the one that may not fit
+      # and the rows before it are the measurement. The probe rewrites
+      # the JSON after every row for the same reason.
+      - name: Upload the measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: encoder-probe
+          path: artefacts/
+          if-no-files-found: warn
