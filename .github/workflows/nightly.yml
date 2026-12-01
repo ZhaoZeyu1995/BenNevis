@@ -295,34 +295,41 @@ jobs:
               exit 0
             fi
           fi
+          # **`OMP_NUM_THREADS=2`, not one, and measured rather than
+          # assumed.** It was 1, set as a control while the
+          # 20-versus-34-minute epoch variance was being diagnosed, and
+          # never revisited. Run 46555326663 swept it on a 4-vCPU runner
+          # at this recipe's own encoder and real utterance length: a
+          # training step costs 1,575.6 ms an utterance at one thread and
+          # 1,181.8 at two, and at the batch of two that `max_sum_dur`
+          # actually produces, 1,416.2 against 899.4 -- so one thread was
+          # costing **1.57x** of the lane that is very nearly the whole
+          # epoch. Four threads is *worse* than two, 1,013.1, because a
+          # 4-vCPU runner is two physical cores and the rest is
+          # oversubscription. Two is also torch's own default here, so
+          # this is explicit agreement with it rather than a tuning
+          # guess -- stated rather than omitted so that a runner with a
+          # different core count cannot quietly change the arithmetic.
+          #
+          # The decode job keeps 1, deliberately, and the asymmetry is
+          # measured too: `decode_shards` forks, four processes being
+          # 3.3x where four threads were 1.44x, and `viterbi.py` sets
+          # `torch.set_num_threads(1)` in each shard. Threads there would
+          # contend with `--nj`.
+          #
+          # **This comment lives above the command and not inside it.**
+          # It was written between two `-e` flags of the backslash-
+          # continued `docker run`, which bash joins into one line -- so
+          # the `#` commented out the rest of the command, docker ran
+          # with no image at all and said `'docker run' requires at
+          # least 1 argument`, and the scheduled nightly died in 90
+          # seconds. `tests/ci/test_workflow_shell.py` pins it.
           docker run --rm \
             -v "$PWD:/workspace" \
             -w "/workspace/${RECIPE}" \
             -e HOME=/tmp \
             -e PYTHONPATH=/workspace \
             -e WANDB_MODE=disabled \
-            # **Two, not one, and measured rather than assumed.** This
-            # was 1, set as a control while the 20-versus-34-minute
-            # epoch variance was being diagnosed, and never revisited.
-            # Run 46555326663 swept it on a 4-vCPU runner at this
-            # recipe's own encoder and real utterance length: a training
-            # step costs 1,575.6 ms an utterance at one thread and
-            # 1,181.8 at two, and at the batch of two that
-            # `max_sum_dur` actually produces, 1,416.2 against 899.4 --
-            # so one thread was costing **1.57x** of the lane that is
-            # very nearly the whole epoch. Four threads is *worse* than
-            # two, 1,013.1, because a 4-vCPU runner is two physical
-            # cores and the rest is oversubscription. Two is also
-            # torch's own default here, so this is explicit agreement
-            # with it rather than a tuning guess -- stated rather than
-            # omitted so that a runner with a different core count
-            # cannot quietly change the arithmetic.
-            #
-            # The decode job keeps 1, deliberately, and the asymmetry is
-            # measured too: `decode_shards` forks, four processes being
-            # 3.3x where four threads were 1.44x, and `viterbi.py` sets
-            # `torch.set_num_threads(1)` in each shard. Threads there
-            # would contend with `--nj`.
             -e OMP_NUM_THREADS=2 \
             -e WGETRC=/workspace/.github/wgetrc \
             "$IMAGE" \
