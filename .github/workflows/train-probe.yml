@@ -99,12 +99,17 @@ jobs:
       # The tier 2 pin, so the measurement is on the torch the nightly
       # trains with. No k2: the probe builds an encoder and times it,
       # and the graph loss is not what this measures.
+      # torch, numpy and pyyaml, which is the probe's whole import
+      # chain: `BenNevis.models.rnnp` imports numpy and
+      # `BenNevis.utils.nets`, and that imports nothing further. Read off
+      # the chain rather than guessed -- the first dispatch installed
+      # torch and pyyaml alone and died on `import numpy as np`.
       - name: Install torch
         run: |
           python -m pip install --upgrade pip
           pip install torch==2.11.0 torchaudio \
             --index-url https://download.pytorch.org/whl/cpu
-          pip install pyyaml
+          pip install numpy pyyaml
 
       # Recorded for the same reason the nightly records it: a figure
       # from a runner whose cores and memory are unknown cannot be
@@ -128,6 +133,14 @@ jobs:
           RECIPE: ${{ github.event.inputs.recipe || 'egs/mini_librispeech/asr' }}
           STEPS: ${{ github.event.inputs.steps || '3' }}
         run: |
+          # **`pipefail` before the tee, or the step cannot fail.** The
+          # pipeline's status is otherwise tee's, which succeeds
+          # whatever the probe did -- and the first dispatch of this
+          # workflow reported `success` with a traceback in its log,
+          # which is the same defect CLAUDE.md records for the graph
+          # gate and the G.fst gate. A measurement that cannot report
+          # its own failure is worse than no measurement.
+          set -eo pipefail
           # Unquoted on purpose: these are space-separated lists for
           # nargs="+", and quoting them would pass one argument of
           # several words.
