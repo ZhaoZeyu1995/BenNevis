@@ -112,6 +112,12 @@ jobs:
     permissions:
       contents: read
       packages: read
+    # **The digest this job resolved, so that `decode` runs under the
+    # same image rather than resolving the tag again.** See the `Work
+    # out the image name` step in `decode` for what went wrong without
+    # it.
+    outputs:
+      image: ${{ steps.pull.outputs.digest }}
     steps:
       - uses: actions/checkout@v4
 
@@ -178,12 +184,18 @@ jobs:
           } | tee artefacts/host.log
 
       - name: Pull the Kaldi image
+        id: pull
         run: |
           docker pull "$IMAGE"
           # The digest, not the tag, is what goes in the capture manifest: a
           # reference whose provenance is unknown is not a reference.
           digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
           echo "IMAGE_DIGEST=${digest}" >> "$GITHUB_ENV"
+          # And it is what `train` hands to `decode`, so that the two
+          # halves of a six-hour run cannot straddle an image rebuild.
+          # Written in both jobs so the step stays one copy; only `train`
+          # declares it as a job output.
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
           echo "pulled ${digest}"
 
       # Both recipes fetch their corpus from openslr, and both skip the
@@ -427,10 +439,43 @@ jobs:
           echo "CAPTURE_ARGS=${args}" >> "$GITHUB_ENV"
           echo "capture arguments: ${args}"
 
+      # **This job runs under the image `train` resolved, not under
+      # whatever `:latest` points at now, and that is the fix for a
+      # defect a real run found.** Both jobs used to resolve
+      # `bennevis-kaldi:latest` independently, so a six-hour run could
+      # train under one image and decode under another -- and run
+      # 46313131471 did exactly that, the torch pin's rebuild landing
+      # between the two halves, so its WER ledger reading was trained
+      # under torch 2.15.0 and decoded under 2.11.0. The base image is
+      # pinned by digest precisely because "an image that moved
+      # underneath the WER ledger would turn it into noise", and two
+      # jobs resolving our own image separately reintroduced that one
+      # level up. That run found it by accident; a run that straddled a
+      # rebuild carrying a real behaviour change would have been read as
+      # a WER movement.
+      #
+      # The fallback is reachable rather than defensive: this job is
+      # `always()`, so it runs when `train` was lost before it pulled
+      # anything and the output is then empty. It warns, because a
+      # straddle that nobody is told about is the whole defect.
       - name: Work out the image name
+        env:
+          TRAINED_UNDER: ${{ needs.train.outputs.image }}
         run: |
           owner=$(echo "${{ github.repository_owner }}" | tr '[:upper:]' '[:lower:]')
-          echo "IMAGE=ghcr.io/${owner}/bennevis-kaldi:latest" >> "$GITHUB_ENV"
+          if [ -n "${TRAINED_UNDER}" ]; then
+            echo "IMAGE=${TRAINED_UNDER}" >> "$GITHUB_ENV"
+            echo "decoding under the image train used: ${TRAINED_UNDER}"
+          else
+            echo "IMAGE=ghcr.io/${owner}/bennevis-kaldi:latest" >> "$GITHUB_ENV"
+            # Built up rather than written on one line: a workflow
+            # command has to be a single echo, and the line length
+            # here is the repository's 88.
+            msg="train published no image digest, so this job"
+            msg="${msg} resolved bennevis-kaldi:latest for itself"
+            msg="${msg} and the run may straddle an image rebuild"
+            echo "::warning::${msg} -- see CLAUDE.md"
+          fi
 
       # The package is private unless it has been made public, so this is
       # needed even though the repository is public.
@@ -469,12 +514,18 @@ jobs:
           } | tee artefacts/host.log
 
       - name: Pull the Kaldi image
+        id: pull
         run: |
           docker pull "$IMAGE"
           # The digest, not the tag, is what goes in the capture manifest: a
           # reference whose provenance is unknown is not a reference.
           digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
           echo "IMAGE_DIGEST=${digest}" >> "$GITHUB_ENV"
+          # And it is what `train` hands to `decode`, so that the two
+          # halves of a six-hour run cannot straddle an image rebuild.
+          # Written in both jobs so the step stays one copy; only `train`
+          # declares it as a job output.
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
           echo "pulled ${digest}"
 
       # Both recipes fetch their corpus from openslr, and both skip the

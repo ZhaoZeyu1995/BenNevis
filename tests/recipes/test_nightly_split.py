@@ -231,9 +231,13 @@ class TestThePreambleDoesNotDrift:
     comparison would be against the wrong Kaldi.
     """
 
+    #: `Work out the image name` is deliberately absent: it is the one
+    #: step that must differ, because `decode` takes the digest `train`
+    #: resolved rather than resolving the tag again. The coupling that
+    #: replaces the identity check is pinned by
+    #: `TestTheTwoJobsRunUnderOneImage`.
     SHARED = (
         "Work out the capture arguments",
-        "Work out the image name",
         "Log in to the registry",
         "Make the artefact directory",
         "Record what the runner is",
@@ -264,3 +268,92 @@ class TestThePreambleDoesNotDrift:
             names = [s.get("name") for s in steps_of(job)]
             positions = [names.index(name) for name in self.SHARED]
             assert positions == sorted(positions), f"{job} reorders the preamble"
+
+
+class TestTheTwoJobsRunUnderOneImage:
+    """
+    **A six-hour run must not straddle an image rebuild, and one did.**
+    Both jobs used to resolve `ghcr.io/<owner>/bennevis-kaldi:latest`
+    in their own `Work out the image name` step, so run 46313131471
+    trained its checkpoint under torch 2.15.0 and decoded it under
+    2.11.0 -- the torch pin's rebuild having landed between the two
+    halves -- and its WER ledger reading is a straddle rather than a
+    reading of either configuration.
+
+    The base image is pinned by digest precisely because an image that
+    moved underneath the ledger would turn it into noise, and two jobs
+    resolving *our own* image independently reintroduced exactly that
+    one level up. So `train` publishes the digest it pulled and
+    `decode` consumes it, and these tests pin both ends plus the one
+    thing that makes the fix fail loudly rather than silently.
+    """
+
+    def test_train_publishes_the_digest_it_pulled(self):
+        train = jobs()["train"]
+        outputs = train.get("outputs") or {}
+        assert "image" in outputs, (
+            "the train job declares no `image` output, so decode has "
+            "nothing to pin itself to and resolves the tag again"
+        )
+        step = step_of("train", "Pull the Kaldi image")
+        assert step.get("id") == "pull", (
+            "the pull step has no `id`, so its digest cannot be "
+            "referenced as a job output"
+        )
+        assert "steps.pull.outputs.digest" in outputs["image"], (
+            f"the train job's image output is {outputs['image']!r}, "
+            f"which does not come from the pull step's digest"
+        )
+        assert 'echo "digest=${digest}" >> "$GITHUB_OUTPUT"' in step["run"], (
+            "the pull step does not write its digest to $GITHUB_OUTPUT, "
+            "so the job output would be empty"
+        )
+
+    def test_decode_waits_for_train_and_reads_its_digest(self):
+        decode = jobs()["decode"]
+        assert decode.get("needs") == "train", (
+            "decode must depend on train, or `needs.train.outputs` is "
+            "not available to it"
+        )
+        step = step_of("decode", "Work out the image name")
+        env = step.get("env") or {}
+        assert any(
+            "needs.train.outputs.image" in str(value) for value in env.values()
+        ), (
+            f"decode's image step reads {env!r}, which does not include "
+            f"the digest train resolved"
+        )
+        assert (
+            "TRAINED_UNDER" in step["run"]
+        ), "decode's image step does not use the digest it was given"
+
+    def test_decode_does_not_resolve_the_tag_unconditionally(self):
+        """
+        The fallback is reachable -- `decode` is `always()`, so it runs
+        when `train` was lost before it pulled anything -- so the tag
+        must still appear. What must not appear is a tag resolved
+        *regardless* of what train published, which is the defect.
+        """
+        run = step_of("decode", "Work out the image name")["run"]
+        assert "bennevis-kaldi:latest" in run, (
+            "decode has no fallback at all, so a lost train job would "
+            "leave it with no image rather than an unpinned one"
+        )
+        assert "if [ -n " in run, (
+            "decode resolves bennevis-kaldi:latest unconditionally, "
+            "which is the straddle run 46313131471 produced"
+        )
+        assert "::warning::" in run, (
+            "decode's fallback is silent; a straddle nobody is told "
+            "about is the whole defect, so the fallback must warn"
+        )
+
+    def test_the_pull_step_is_still_one_copy(self):
+        """
+        Only the resolution differs between the jobs. The pull itself
+        must not, because a drifted pull is how the two come to record
+        different digests in the capture manifest.
+        """
+        assert step_of("train", "Pull the Kaldi image") == step_of(
+            "decode", "Pull the Kaldi image"
+        ), "the pull step has drifted between the two jobs"
