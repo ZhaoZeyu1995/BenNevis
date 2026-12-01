@@ -217,6 +217,45 @@ class TestAMeasurementSurvivesTheJob:
             "killed on the largest configuration yields nothing"
         )
 
+    def test_a_crashed_probe_cannot_report_success(self):
+        """
+        **The defect this workflow shipped with.** The probe step ends in
+        `| tee`, so without `set -eo pipefail` the pipeline's status is
+        tee's and a traceback reports `success` -- which is exactly what
+        the first dispatch did, and exactly what CLAUDE.md records for
+        the graph gate and the `G.fst` gate. A measurement that cannot
+        report its own failure is worse than no measurement.
+        """
+        run = step("Probe the encoder")["run"]
+        assert "| tee" in run, (
+            "this test assumes the step tees its output; if that "
+            "changed, check whether pipefail is still what protects it"
+        )
+        assert "set -eo pipefail" in run, (
+            "the probe step pipes into tee without pipefail, so a "
+            "crashed probe reports success"
+        )
+
+    def test_the_probe_can_import_what_it_needs(self):
+        """
+        The other half of that first dispatch: it installed torch and
+        pyyaml and died on `import numpy as np`, which
+        `BenNevis.models.rnnp` has at module level. Asserted against the
+        model module's own imports rather than against a list, so a new
+        dependency there fails here rather than in a dispatched job.
+        """
+        rnnp = REPO_ROOT / "BenNevis" / "models" / "rnnp.py"
+        install = step("Install torch")["run"]
+        for module in ("numpy", "yaml"):
+            source = "numpy" if module == "numpy" else "yaml"
+            needed = f"import {source}" in rnnp.read_text() or module == "yaml"
+            if needed:
+                wheel = "pyyaml" if module == "yaml" else module
+                assert wheel in install, (
+                    f"the probe imports {module} but the workflow does "
+                    f"not install {wheel}"
+                )
+
     def test_the_upload_is_unconditional(self):
         assert step("Upload")["if"] == "always()"
 
