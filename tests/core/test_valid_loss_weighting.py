@@ -24,9 +24,19 @@ Authors:
 
 import pytest
 
-pytestmark = pytest.mark.torch
+# `importorskip` rather than a plain import, and before anything uses
+# torch. The marker below deselects this module from tier 1 but does not
+# stop pytest *collecting* it, and tier 1 installs the standard library,
+# pytest and pyyaml alone -- so a module-level `import torch` fails at
+# collection on every tier 1 runner while passing on any developer
+# machine. That is the trap CLAUDE.md records as "a green suite on a
+# developer's machine is not evidence about CI", and it is the shape
+# `tests/core/test_augment.py` already avoids this way. The classes
+# below subclass `torch.nn.Module` at import time, so torch has to be
+# bound here rather than inside each test.
+torch = pytest.importorskip("torch")
 
-import torch  # noqa: E402  (after the marker, as the other core tests do)
+pytestmark = pytest.mark.torch
 
 
 class PerUtteranceMean:
