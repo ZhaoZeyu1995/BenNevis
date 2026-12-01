@@ -205,3 +205,44 @@ class TestADownloadThatIsNotACheckpointFails:
             "decode-only run; allowing it to fail would decode nothing "
             "and report success"
         )
+
+
+class TestADecodeOnlyRunGetsItsOwnLane:
+    """
+    **The first dispatch of this lane never started, and that is what
+    this pins.** One concurrency group for the whole workflow serialises
+    every dispatch behind whatever is already running, and a training run
+    holds it for hours -- so run 46765622704 sat `pending` with no jobs at
+    all behind a yesno nightly, which is exactly the wait the lane exists
+    to remove.
+
+    A regression here fails nothing: the run still succeeds, it just
+    waits, which looks identical to a busy runner pool.
+    """
+
+    def test_the_group_distinguishes_the_two_kinds_of_run(self):
+        group = workflow()["concurrency"]["group"]
+        assert "checkpoint_url" in group, (
+            "the concurrency group does not mention checkpoint_url, so a "
+            "decode-only dispatch queues behind a training run that may "
+            "hold the lane for hours"
+        )
+
+    def test_the_expression_is_one_line(self):
+        """
+        A folded YAML scalar keeps the newline when its continuation is
+        *more* indented, and an expression with a newline in it is not an
+        expression GitHub will evaluate. Worth a test because the failure
+        is a workflow that does not parse, found only on push.
+        """
+        assert "\n" not in workflow()["concurrency"]["group"]
+
+    def test_neither_lane_cancels_a_run_in_progress(self):
+        """
+        A decode twenty minutes in has already paid for the corpus and
+        the graphs, and a run cancelled to make way for another is this
+        project's most expensive failure mode -- four mini-librispeech
+        runs have been lost at their ceiling with the measurement still
+        ahead of them.
+        """
+        assert workflow()["concurrency"]["cancel-in-progress"] is False
