@@ -4067,6 +4067,26 @@ cannot be asserted in tier 1b and the failure modes can.
   exercised against real servers rather than reasoned about: a 404 on
   github.com exits 56, a 200 serving 16 bytes trips the floor, and a 200
   serving 2MB of non-zip trips the zip check.
+  **And the lane's own first dispatch never started**, which is the
+  gate testing the gate for the fourth time in this file. One
+  concurrency group for the whole workflow serialises every dispatch
+  behind whatever is running, and a training run holds it for hours -- so
+  run 46765622704 sat `pending` with **no jobs at all** behind a yesno
+  nightly, which is exactly the wait this lane exists to remove. The
+  group is now `<workflow>-decode` or `<workflow>-train` on whether
+  `checkpoint_url` is set, and the two do not compete for anything: a
+  decode-only run skips `train`, finishes in about twenty minutes, and
+  reads the corpus cache rather than writing it. `cancel-in-progress`
+  stays false in both, because a decode twenty minutes in has already
+  paid for the corpus and the graphs.
+  Two details of that are worth keeping. **A folded YAML scalar keeps
+  the newline when its continuation line is *more* indented**, and an
+  expression with a newline in it is not one GitHub will evaluate -- the
+  first attempt at this had exactly that and `yaml.safe_load` is what
+  showed it, before a push would have. And **a regression here fails
+  nothing**: the run still succeeds, it just waits, which is
+  indistinguishable from a busy runner pool, so it is pinned by a test
+  rather than left to be noticed.
   **What this buys is not speed but comparability.** The model does not
   move between runs, so two decoder measurements differ in the decoder --
   which is the thing every entry above had to argue for instead of

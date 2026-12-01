@@ -85,8 +85,24 @@ on:
         required: false
         default: rnnp-ctc
 
+# **A decode-only run gets its own lane, and the first one is why.**
+# One group for the whole workflow serialises every dispatch behind
+# whatever is already running, and a training run holds it for hours --
+# so the first dispatch of the decode-only lane sat `pending` with no
+# jobs behind a yesno nightly, which is exactly the wait that lane exists
+# to remove. The two do not compete for anything that matters: a
+# decode-only run skips `train` entirely, finishes in about twenty
+# minutes, and reads the corpus cache rather than writing it.
+#
+# `cancel-in-progress` stays false in both lanes. A decode that is twenty
+# minutes in has already paid for the corpus and the graphs, and a run
+# cancelled to make way for another is this project's most expensive
+# failure mode -- four mini-librispeech runs have been lost at their
+# ceiling with the measurement still ahead of them.
 concurrency:
-  group: ${{ github.workflow }}
+  group: >-
+    ${{ github.workflow }}-${{ github.event.inputs.checkpoint_url != ''
+    && 'decode' || 'train' }}
   cancel-in-progress: false
 
 env:
