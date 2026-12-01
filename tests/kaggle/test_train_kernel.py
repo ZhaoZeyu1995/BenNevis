@@ -21,7 +21,11 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2026
 """
 
+from pathlib import Path
+
 import pytest
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
 
 class TestItUsesEveryGpuTheSessionGave:
@@ -108,3 +112,217 @@ class TestTheCommandsCarryTheRankCount:
         command = kernel.predict_command(1)
         assert f"data/lang_{kernel.TOPOS}" in command
         assert not any("lang_test" in part for part in command)
+
+
+class TestTheLaneProducesAWer:
+    """
+    **The measurement the GPU lane has never been able to make.**
+
+    Two mini-librispeech runs on Kaggle trained a model 4.2x to 7.5x
+    quicker than a CI runner and verified the training equivalent to
+    0.0008 of final validation loss, and neither produced a WER -- the
+    reason recorded in `CLAUDE.md` being that stage 4 builds the decoding
+    graphs with OpenFST the image has not got.
+
+    It was never actually needed. `decode_k2.py` builds its graph in k2
+    from the lexicon and the ARPA, and reads only `words.txt`,
+    `phones.txt` and `k2/tokens.txt` from the language directory, all of
+    which stage 3 writes. These tests pin the four things that have to
+    stay true for that to hold, and the one that decides whether the
+    number means anything.
+    """
+
+    def test_it_scores_the_whole_set_and_not_the_sweep_subset(self, kernel):
+        """
+        **A WER on 64 utterances is not the ledger's number.** The sweep
+        decodes a subset four times to measure shard scaling; this
+        decodes all of them once. The two are separate builders rather
+        than one with a flag precisely so that a subset cannot reach the
+        gate.
+        """
+        command = " ".join(kernel.score_command(4))
+        assert "sweep_input" not in command, (
+            "the scoring decode reads the sweep's 64-utterance subset, so "
+            "its WER is not comparable with the ledger"
+        )
+        assert f"pred_{kernel.RECOG_SET}" in command
+
+    def test_it_reads_the_language_directory_that_needs_no_openfst(self, kernel):
+        """
+        `data/lang_<topo>` from stage 3, never stage 4's directory. This
+        is the whole reason the lane can score at all.
+        """
+        command = kernel.score_command(4)
+        assert f"data/lang_{kernel.TOPOS}" in command
+        assert not any("lang_test" in part for part in command), (
+            "the scoring decode reads stage 4's language directory, which "
+            "needs the OpenFST the Kaggle image has not got"
+        )
+
+    def test_it_builds_its_own_graph_from_the_lexicon_and_the_arpa(self, kernel):
+        """
+        Without both of these `decode_k2.py` has no graph to search, and
+        with `--kaldi-graph` instead it would need `fstprint`.
+        """
+        command = kernel.score_command(4)
+        assert "--lexicon" in command and "--arpa" in command
+        assert "--kaldi-graph" not in command
+
+    def test_it_passes_the_two_settings_that_decide_the_lexicon(self, kernel):
+        """
+        **Wrong rather than broken.** `--sil_prob` and
+        `--position_dependent_phones` must match the recipe's own stage 1,
+        or the graph composes, the decoder runs, and every transcription
+        is quietly worse. mini-librispeech's are 0.5 and true.
+        """
+        command = kernel.score_command(4)
+        assert command[command.index("--sil_prob") + 1] == "0.5"
+        assert "--position_dependent_phones" in command
+
+    def test_it_does_not_tune_the_closure_beam(self, kernel):
+        """
+        The search that ships is the one the gate should measure, and
+        `decode_k2.py` already defaults the beam to 24.
+        """
+        assert "--closure-beam" not in kernel.score_command(4)
+
+    def test_the_shard_count_is_the_measured_one(self, kernel):
+        """
+        Four, not eight: the sweep on this hardware gave 3.74x at
+        `--nj 4` against 3.57x at `--nj 8`, so eight processes on a
+        four-core session are worse than four.
+        """
+        assert kernel.SCORE_NJ == 4
+        command = kernel.score_command(kernel.SCORE_NJ)
+        assert command[command.index("--nj") + 1] == str(kernel.SCORE_NJ)
+
+    def test_scoring_is_off_by_default(self, kernel):
+        """
+        Like `PREDICT` and `SWEEP_NJ`: a training kernel is not meant to
+        decode, and the constant is substituted at push time.
+        """
+        assert kernel.SCORE is False
+
+
+class TestTheResultsAreReadFromTheFile:
+    """
+    `decode_k2.py` writes `results.wrd.txt` and logs the same line. The
+    file is what the recipe's own WER gate reads and a log line can be
+    lost to the output buffer, so the file is the source.
+    """
+
+    LINE = "WER 47.52%  [9570/20138 words, 5322 sub, 4085 del, 163 ins]\n"
+
+    def test_it_parses_a_real_result_line(self, kernel, tmp_path):
+        path = tmp_path / "results.wrd.txt"
+        path.write_text(self.LINE)
+        assert kernel.read_results(str(path)) == {
+            "wer": 47.52,
+            "errors": 9570,
+            "reference_words": 20138,
+            "substitutions": 5322,
+            "deletions": 4085,
+            "insertions": 163,
+        }
+
+    def test_a_missing_file_is_none_rather_than_zero(self, kernel, tmp_path):
+        """
+        **Zero would read as a perfect decode.** The caller treats None
+        as a failure, which is what an unscored decode is.
+        """
+        assert kernel.read_results(str(tmp_path / "absent")) is None
+
+    def test_a_partial_line_is_none_rather_than_a_partial_reading(
+        self, kernel, tmp_path
+    ):
+        """
+        A WER with no counts behind it cannot be checked against the
+        ledger's `reference_words`, so it is refused whole.
+        """
+        path = tmp_path / "results.wrd.txt"
+        path.write_text("WER 47.52%\n")
+        assert kernel.read_results(str(path)) is None
+
+
+class TestAMultiRankReadingIsNotComparable:
+    """
+    **The trap this lane would otherwise have walked into.** DDP gives
+    each rank its own batches, so two ranks double the effective batch
+    and halve the steps an epoch -- mini-librispeech's 894 become about
+    447. The first two-rank checkpoint measured on Kaggle scored
+    **59.05%** on a subset where the ledger scores 46.56%, so comparing
+    one against a 48.6% gate would report a failure that is the rank
+    count and not the pipeline.
+
+    `ledger_verdict` therefore has three answers, and these pin all
+    three.
+    """
+
+    MEASURED = {
+        "wer": 47.52,
+        "errors": 9570,
+        "reference_words": 20138,
+        "substitutions": 5322,
+        "deletions": 4085,
+        "insertions": 163,
+    }
+
+    @pytest.fixture
+    def pointed_at_the_repository(self, kernel, monkeypatch):
+        """
+        The kernel reads the ledger out of its own checkout, so the tests
+        read the committed one -- the gate's real numbers rather than a
+        fixture's, which is what makes these assertions mean something.
+        """
+        monkeypatch.setattr(kernel, "CHECKOUT", str(REPO_ROOT))
+        monkeypatch.setattr(kernel, "RECIPE", "egs/mini_librispeech/asr")
+        monkeypatch.setattr(kernel, "TOPOS", "ctc")
+        return kernel
+
+    def test_the_committed_ledger_is_found_and_has_a_gate(
+        self, pointed_at_the_repository
+    ):
+        """
+        The only shape of assertion that catches a path that resolves to
+        nothing, which is this repository's most-repeated defect -- three
+        times over, with corpus paths as module constants.
+        """
+        entry = pointed_at_the_repository.ledger_entry()
+        assert entry is not None, "the committed mini_librispeech ledger was not found"
+        assert entry["max_wer"] == 48.6
+
+    def test_one_rank_inside_the_gate_passes(self, pointed_at_the_repository):
+        assert pointed_at_the_repository.ledger_verdict(self.MEASURED, 1) is True
+
+    def test_one_rank_outside_the_gate_fails(self, pointed_at_the_repository):
+        """
+        59.05% is the real two-rank reading, used here as a value that
+        must be refused when it is claimed to be single-rank.
+        """
+        outside = dict(self.MEASURED, wer=59.05)
+        assert pointed_at_the_repository.ledger_verdict(outside, 1) is False
+
+    def test_two_ranks_is_not_compared_at_all(self, pointed_at_the_repository):
+        """
+        None, not False: the reading is a real measurement of a different
+        training run, and calling it a failure would be wrong.
+        """
+        assert pointed_at_the_repository.ledger_verdict(self.MEASURED, 2) is None
+
+    def test_an_unmeasured_topology_is_not_a_pass(self, pointed_at_the_repository):
+        """
+        **A topology absent from a ledger is unmeasured, not passing.**
+        Only `ctc` has ever been trained on this corpus.
+        """
+        pointed_at_the_repository.TOPOS = "mmictc"
+        assert pointed_at_the_repository.ledger_verdict(self.MEASURED, 1) is None
+
+    def test_the_corpus_is_derived_from_the_recipe(self, pointed_at_the_repository):
+        """
+        Derived rather than stated, so a kernel pushed for one recipe
+        cannot be scored against another's ledger -- which would be a
+        plausible-looking number, the shape this project keeps meeting.
+        """
+        assert pointed_at_the_repository.corpus() == "mini_librispeech"
+        pointed_at_the_repository.RECIPE = "egs/yesno/asr"
+        assert pointed_at_the_repository.corpus() == "yesno"

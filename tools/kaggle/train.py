@@ -52,6 +52,7 @@ Authors:
  * Zeyu Zhao (The University of Edinburgh) 2026
 """
 
+import json
 import os
 import re
 import shutil
@@ -164,6 +165,37 @@ DEPENDENCIES = ("kaldiio", "hydra-core", "torchinfo")
 PREDICT = False
 SWEEP_NJ = ()
 SWEEP_UTTERANCES = 64
+
+#: Whether to decode the **whole** recognition set and score it, which is
+#: what makes this lane produce a WER rather than a timing. Substituted
+#: at push time like the three above, and off by default for the same
+#: reason: a training kernel is not meant to decode.
+#:
+#: **This is the measurement the GPU lane has never been able to make.**
+#: Two mini-librispeech runs here trained a model 4.2x to 7.5x quicker
+#: than a CI runner and verified the training equivalent to 0.0008 of
+#: final validation loss -- and neither produced a WER, because
+#: `run.sh`'s stage 4 builds the decoding graphs with six OpenFST
+#: programs the image has not got, and stage 6 and stage 10 read the
+#: directory stage 4 writes.
+#:
+#: They need not. `decode_k2.py` builds its graph in k2 from the lexicon
+#: and the ARPA, and reads only `words.txt`, `phones.txt` and
+#: `k2/tokens.txt` from the language directory -- all of which stage 3
+#: writes into `data/lang_<topo>`, and all of which are byte-identical to
+#: stage 4's copies, because `prepare_graph.sh` builds its own directory
+#: with the same `prepare_topo.sh` from the same `phones.txt`. So the
+#: whole BenNevis lane -- train, predict, decode, score -- needs no
+#: OpenFST, and the sweep below has in fact been decoding this way for
+#: several runs already. The only thing missing was decoding the full set
+#: instead of 64 utterances and reading the WER off the end.
+SCORE = False
+
+#: How many shards the scoring decode runs. **4, not 8**, and measured:
+#: the sweep on this very hardware gave 3.74x on four cores at `--nj 4`
+#: against 3.57x at `--nj 8`, so eight processes on a four-core session
+#: are 4% *worse* than four rather than better.
+SCORE_NJ = 4
 
 #: Binaries a recipe's stage 2 needs that Kaggle's image may lack.
 #: mini-librispeech's `wav.scp` holds `flac -c -d -s ... |`, because
@@ -791,6 +823,319 @@ def sweep(recipe: str, environment: dict) -> int:
     return 0
 
 
+def corpus() -> str:
+    """
+    The corpus the recipe belongs to, which names its WER ledger.
+
+    Derived from `RECIPE` rather than stated, so a kernel pushed for a
+    different recipe cannot be compared against the wrong ledger -- the
+    failure would be a plausible-looking number, which is the shape this
+    project keeps meeting.
+    """
+    return os.path.basename(os.path.dirname(RECIPE))
+
+
+def score_command(shards: int) -> List[str]:
+    """
+    How the scoring decode is invoked, as an argument list.
+
+    Four things in it are decisions.
+
+    **The predictions are the whole set**, `pred_<RECOG_SET>`, not the
+    sweep's 64-utterance subset -- a WER on a subset is not the ledger's
+    number and must not be read as one. `score_command` and the sweep's
+    builder are deliberately separate functions for that reason rather
+    than one with a flag.
+
+    **The language directory is stage 3's**, `data/lang_<topo>`, which is
+    what makes this lane possible at all: stage 4's directory needs
+    OpenFST and carries byte-identical symbol tables.
+
+    **`--lexicon` and `--arpa` are passed**, so the graph is built in k2
+    here, and the two settings that decide the lexicon are passed
+    explicitly -- `--sil_prob 0.5` and `--position_dependent_phones`,
+    matching this recipe's own stage 1. Getting either wrong builds a
+    graph that is **wrong rather than broken**: it composes, it decodes,
+    and every transcription is quietly worse.
+
+    **No `--closure-beam`**, so the search is the one that ships.
+
+    Arguments
+    ---------
+    shards: int
+        How many decoder processes to fork, `--nj`.
+
+    Returns
+    -------
+    List[str]
+        The argument list, to run with `cwd` at the recipe.
+    """
+    return [
+        sys.executable,
+        "-u",
+        "run/decode_k2.py",
+        f"data/{RECOG_SET}",
+        f"data/lang_{TOPOS}",
+        f"exp/rnnp-{TOPOS}/pred_{RECOG_SET}",
+        f"exp/rnnp-{TOPOS}/dec_k2_{RECOG_SET}",
+        "--lexicon",
+        "data/local/dict_nosp/lexicon.txt",
+        "--arpa",
+        "data/local/lm/lm_tgsmall.arpa.gz",
+        "--topo",
+        TOPOS,
+        "--nj",
+        str(shards),
+        "--sil_prob",
+        "0.5",
+        "--position_dependent_phones",
+    ]
+
+
+def read_results(path: str) -> Optional[dict]:
+    """
+    The figures out of `decode_k2.py`'s own `results.wrd.txt`.
+
+    Parsed from the file rather than from the log, because the file is
+    what the recipe's WER gate reads and a log line can be truncated by
+    the output buffer. The format is one line:
+
+        WER 47.52%  [9570/20138 words, 5322 sub, 4085 del, 163 ins]
+
+    Arguments
+    ---------
+    path: str
+        Where `decode_k2.py` wrote it.
+
+    Returns
+    -------
+    Optional[dict]
+        The WER and the four counts, or None when the file is absent or
+        does not parse -- never a partial reading, since a missing count
+        read as zero would make a broken decode look perfect.
+    """
+    if not os.path.isfile(path):
+        return None
+    text = open(path, "r", encoding="utf-8", errors="replace").read()
+    found = re.search(
+        r"WER\s+([\d.]+)%\s+\[(\d+)/(\d+) words,\s+"
+        r"(\d+) sub,\s+(\d+) del,\s+(\d+) ins\]",
+        text,
+    )
+    if not found:
+        return None
+    return {
+        "wer": float(found.group(1)),
+        "errors": int(found.group(2)),
+        "reference_words": int(found.group(3)),
+        "substitutions": int(found.group(4)),
+        "deletions": int(found.group(5)),
+        "insertions": int(found.group(6)),
+    }
+
+
+def ledger_entry() -> Optional[dict]:
+    """
+    This corpus and topology's entry in the committed WER ledger.
+
+    Returns
+    -------
+    Optional[dict]
+        The topology's entry, or None when there is no ledger for this
+        corpus or no entry for this topology. **A topology absent from a
+        ledger is unmeasured, not passing**, so the caller reports that
+        rather than treating the absence as a pass.
+    """
+    path = os.path.join(CHECKOUT, "tests", "golden", "wer", f"{corpus()}.json")
+    if not os.path.isfile(path):
+        return None
+    with open(path, "r", encoding="utf-8") as handle:
+        ledger = json.load(handle)
+    return (ledger.get("topologies") or {}).get(TOPOS)
+
+
+def ledger_verdict(measured: dict, world: int) -> Optional[bool]:
+    """
+    Whether a measured WER is inside this corpus's gate, when the
+    comparison is a fair one at all.
+
+    **A multi-rank run is not comparable and returns None.** DDP gives
+    each rank its own batches, so the effective batch doubles and the
+    steps an epoch halve -- mini-librispeech's 894 become about 447 --
+    and the model that comes out is legitimate but is not the model the
+    ledger's readings came from. The first two-rank checkpoint measured
+    here scored **59.05%** on a subset where the ledger scores 46.56%,
+    so comparing one against `max_wer` would report a failure that is
+    the rank count rather than the pipeline. That is why this returns
+    three answers rather than two.
+
+    Arguments
+    ---------
+    measured: dict
+        What `read_results` returned.
+    world: int
+        How many ranks trained the checkpoint.
+
+    Returns
+    -------
+    Optional[bool]
+        True inside the gate, False outside it, None when the reading
+        cannot be compared -- no ledger, no entry, or more than one rank.
+    """
+    if world != 1:
+        return None
+    entry = ledger_entry()
+    if not entry or entry.get("max_wer") is None:
+        return None
+    return measured["wer"] <= entry["max_wer"]
+
+
+def publish_scores(recipe: str) -> None:
+    """
+    Copy the decode's hypotheses, references and result line where Kaggle
+    packages a kernel's output.
+
+    The same reason the checkpoint is copied: the session is deleted and
+    a WER whose transcriptions did not survive cannot be diffed against
+    the next one. Best effort -- a failure here must not fail a decode
+    that has already produced the number.
+    """
+    produced = os.path.join(
+        recipe, "exp", f"rnnp-{TOPOS}", f"dec_k2_{RECOG_SET}", "aw_1.0"
+    )
+    wanted = [
+        (os.path.join(produced, "hyp.wrd.trn"), "hyp.wrd.trn"),
+        (os.path.join(produced, "results.wrd.txt"), "results.wrd.txt"),
+        (
+            os.path.join(
+                recipe, "exp", f"rnnp-{TOPOS}", f"pred_{RECOG_SET}", "ref.wrd.trn"
+            ),
+            "ref.wrd.trn",
+        ),
+    ]
+    for source, name in wanted:
+        try:
+            if os.path.isfile(source):
+                shutil.copyfile(source, os.path.join(PUBLISHED, name))
+            else:
+                report("NOTE", f"{source} is absent, so it was not published")
+        except OSError as problem:
+            report("NOTE", f"could not publish {name}: {problem}")
+
+
+def score_full(recipe: str, environment: dict, world: int) -> int:
+    """
+    Decode the whole recognition set and report the WER against the
+    ledger.
+
+    Arguments
+    ---------
+    recipe: str
+        The recipe directory, which is the working directory.
+    environment: dict
+        The environment the recipe runs under.
+    world: int
+        How many ranks trained the checkpoint, which decides whether the
+        reading can be compared with the ledger at all.
+
+    Returns
+    -------
+    int
+        0 when the decode produced a WER inside the gate, or produced one
+        that cannot be compared; 1 when the decode failed, produced no
+        parseable result, or came out above `max_wer`.
+    """
+    command = score_command(SCORE_NJ)
+    print(f"\n$ {' '.join(command)}", flush=True)
+    started = time.time()
+    completed = subprocess.run(
+        command,
+        cwd=recipe,
+        env=environment,
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    wall = time.time() - started
+    print(completed.stdout, flush=True)
+    if completed.returncode:
+        report("FAIL", f"the scoring decode exited with {completed.returncode}")
+        return 1
+
+    timings = intervals(completed.stdout.splitlines())
+    produced = os.path.join(
+        recipe, "exp", f"rnnp-{TOPOS}", f"dec_k2_{RECOG_SET}", "aw_1.0"
+    )
+    measured = read_results(os.path.join(produced, "results.wrd.txt"))
+    publish_scores(recipe)
+    if measured is None:
+        # Loud, because the decode succeeded: the likeliest cause is a
+        # missing `ref.wrd.trn`, which `decode_k2.py` warns about and
+        # carries on from -- an unscored decode reporting success is the
+        # silent skip this project keeps writing gates against.
+        report(
+            "FAIL",
+            "the decode produced no parseable results.wrd.txt; if "
+            f"pred_{RECOG_SET}/ref.wrd.trn is missing, nothing was scored",
+        )
+        return 1
+
+    search = timings.get("search")
+    report(
+        "decoded",
+        f"{wall:.0f}s wall at --nj {SCORE_NJ}"
+        + (f", search {search:.0f}s" if search is not None else "")
+        + f", graph {timings.get('build', float('nan')):.0f}s",
+    )
+    report(
+        "WER",
+        f"{measured['wer']:.2f}%  "
+        f"[{measured['errors']}/{measured['reference_words']} words, "
+        f"{measured['substitutions']} sub, {measured['deletions']} del, "
+        f"{measured['insertions']} ins]",
+    )
+
+    verdict = ledger_verdict(measured, world)
+    entry = ledger_entry()
+    if verdict is None:
+        if world != 1:
+            report(
+                "NOTE",
+                f"trained on {world} ranks, so the effective batch and the "
+                f"steps an epoch differ from the ledger's single-rank "
+                f"readings -- this WER is a real measurement and is not "
+                f"comparable with max_wer. Set NGPU = 1 for that.",
+            )
+        else:
+            report(
+                "NOTE",
+                f"no ledger entry for {corpus()}/{TOPOS}, so the WER is "
+                f"unmeasured against a gate rather than passing one",
+            )
+        return 0
+    assert entry is not None
+    if verdict:
+        report(
+            "PASS",
+            f"{measured['wer']:.2f}% is inside {corpus()}/{TOPOS}'s gate of "
+            f"{entry['max_wer']}%"
+            + (
+                f", against a measured {entry['measured_wer']}%"
+                if entry.get("measured_wer") is not None
+                else ""
+            ),
+        )
+        return 0
+    report(
+        "FAIL",
+        f"{measured['wer']:.2f}% is outside {corpus()}/{TOPOS}'s gate of "
+        f"{entry['max_wer']}%. **Do not widen the gate to admit it** -- "
+        f"that is how a ledger stops meaning anything; find out why.",
+    )
+    return 1
+
+
 def main() -> int:
     describe_host()
 
@@ -893,9 +1238,19 @@ def main() -> int:
         return 0
     if not predict(recipe, environment):
         return 1
+
+    # The WER first and the sweep second, deliberately. The sweep decodes
+    # 64 utterances four times to measure shard scaling; the score decodes
+    # all of them once to produce the number. If the session is cut short
+    # -- Kaggle's limit, or a lost GPU -- the thing worth having is the
+    # WER, and three measurements in this project have been lost to a job
+    # that died with its results still ahead of it.
+    status = 0
+    if SCORE:
+        status = score_full(recipe, environment, world)
     if not SWEEP_NJ:
-        return 0
-    return sweep(recipe, environment)
+        return status
+    return sweep(recipe, environment) or status
 
 
 if __name__ == "__main__":
