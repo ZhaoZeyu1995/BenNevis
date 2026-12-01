@@ -55,18 +55,28 @@ import random
 import sys
 import time
 
-import torch
 
-# `set_num_threads` before the decoder is imported, and the imports that
-# follow it are deliberately not at the top: a timing taken with torch
-# free to pick its own thread count is not comparable between runs, and
-# `viterbi.py` pins one thread per shard in production for the same
-# reason -- four threads measured 1.44x where four processes were 3.3x.
-torch.set_num_threads(1)
+def _torch():
+    """
+    torch, with one thread, imported on use rather than at the top.
 
-import k2  # noqa: E402
+    **`--compare` is pure arithmetic over two JSON files and must not
+    need torch or k2 to run.** Importing them here made the comparison
+    unusable in tier 1 -- which installs neither -- and so made the
+    tests of it tier 2, for a code path that reads two dicts. It also
+    broke tier 1 outright, by way of a test that drives this file as a
+    subprocess: the module-level import failed before `--compare` was
+    reached.
 
-from BenNevis.decode.viterbi import SearchGraph, ViterbiDecoder  # noqa: E402
+    One thread, because a timing taken with torch free to choose its own
+    count is not comparable between runs, and `viterbi.py` pins one
+    thread per shard in production for the same reason -- four threads
+    measured 1.44x where four processes were 3.3x.
+    """
+    import torch
+
+    torch.set_num_threads(1)
+    return torch
 
 
 def build(seed=7, states=30_000, tokens=364, hub_every=100):
@@ -84,6 +94,8 @@ def build(seed=7, states=30_000, tokens=364, hub_every=100):
 
     So hubs here carry many arcs over **few** labels.
     """
+    import k2
+
     rng = random.Random(seed)
     lines = []
     hub_labels = list(range(1, 25))
@@ -117,6 +129,9 @@ def profile_ops(graph, tokens, frames=150, sharpness=0.6, top=14):
     for a person and the JSON is for the comparison.
     """
     import torch.profiler as profiler
+
+    torch = _torch()
+    from BenNevis.decode.viterbi import ViterbiDecoder
 
     torch.manual_seed(11)
     log_probs = (torch.randn(frames, tokens + 1) * sharpness).log_softmax(-1)
@@ -181,6 +196,9 @@ def main():
     if "--compare" in sys.argv:
         at = sys.argv.index("--compare")
         return compare(sys.argv[at + 1], sys.argv[at + 2])
+    torch = _torch()
+    from BenNevis.decode.viterbi import SearchGraph, ViterbiDecoder
+
     fsa, tokens = build()
     g = SearchGraph.from_fsa(fsa, factor_threshold=8)
     out = {

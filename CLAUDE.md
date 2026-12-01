@@ -1572,6 +1572,27 @@ design** -- hubs carrying many arcs over *few* labels, because that is
 what factoring turns into groups, and the first version spread them over
 every label, produced no non-emitting arcs at all and measured half the
 search while looking right.
+**And it broke tier 1 on five jobs, by way of the check this file
+prescribes and I did not run.** The probe imported torch and k2 at module
+level, and the test that drives its `--compare` as a subprocess therefore
+needed both -- which tier 1 installs neither of. Locally it passed
+because a developer venv has them, which is exactly what the entry above
+says: *"`pytest -m 'not torch and not k2 and not kaldi and not gpu'` with
+k2 blocked is the only local test of what tier 1 actually does, and it is
+worth running before pushing anything that adds a module."* Two new
+modules, and it was not run.
+The fix is the better design anyway: **`--compare` is arithmetic over two
+JSON files and has no business needing torch**, so the heavy imports are
+behind a function and all ten of the probe's tests run in tier 1 rather
+than being marked into tier 2 for a code path that reads two dicts.
+One practical note for the next time that check is run: **block with
+`ModuleNotFoundError`, not `ImportError`.** pytest 8's `importorskip`
+re-raises a plain `ImportError`, on the reasoning that one coming *from*
+a module means a broken install rather than an absent module -- so a stub
+raising `ImportError` turns every `importorskip` in the suite into a
+collection error and the run says nothing about tier 1. With
+`ModuleNotFoundError` the suite reads 1,588 passed and 34 skipped.
+
 **And the test that pins this could not fail at first, for a reason
 worth adding to the collection.** It counted a replaced
 `torch.nonzero`, and `tensor[mask]` never calls that -- it reaches
