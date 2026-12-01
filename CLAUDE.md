@@ -1504,6 +1504,127 @@ shipped default now**, on 1,089 real ones that agree to the byte -- see
 the entry further down, which also says why the class's default stays
 unbounded.
 
+**And the search is 1.70x quicker with every answer bit-identical,
+because 42% of it was resolving the same boolean mask over and over.**
+This is the first decoder win in this file that is not a change of
+algorithm, and it was found by profiling rather than by reasoning.
+`tensor[mask]` resolves the mask afresh for **every tensor it is applied
+to**, and this search applies each of its four masks -- `alive`,
+`is_best`, `chosen` and `keep` -- to three or four:
+
+| | before | after |
+| --- | --- | --- |
+| `aten::nonzero` | **42.1%**, 12.5 calls a frame | 16.1%, 6.9 |
+| `aten::index` | 28.3% | 21.7% |
+| a frame, flat posteriors | 1.4774 ms | **0.8770 ms** |
+
+Resolving each mask once with `torch.nonzero(..., as_tuple=True)[0]` and
+gathering with `index_select` gives **1.70x**, and `_recombine` returns
+positions rather than a mask for the same reason -- a mask returned there
+cost six `nonzero` calls where one does.
+**`index_select` is not a style preference either**: advanced indexing
+takes a slower iterator for the same gather, measured at **8.9us a call
+against 3.6us**, so ten gathers on the frame loop moved across and that
+is the second half of the 1.70x.
+Two things in `_close` got *cheaper* rather than merely different,
+because `nonzero` returns ascending positions: the frontier is now a
+slice after one `searchsorted` where it was a cloned mask with its first
+`held` entries zeroed, and the next round's parent indices are an
+`arange` where they were a `cumsum` over the whole merged array.
+**The arrays and their order are identical either way, so this cannot
+move a word -- and that is asserted rather than argued.** Every best
+cost, word sequence and arc counter matched to the digit across three
+acoustic sharpnesses, and the 293-graph oracle passes unchanged. That is
+what makes it unlike every other entry here: no WER question to settle,
+because there is no arithmetic in it.
+**What it does to the standing comparison.** 1.70x of the 615.9s search
+is 362s against `decode-faster`'s 491.9s whole stage, so the Python lane
+would be **quicker than Kaldi's** rather than 1.25x of it -- which is the
+first time that has been true. **That is a local measurement and not a
+reading**: it is arm64 against CI's x86-64, torch 2.15 against 2.11, and
+a 210,000-arc graph against 43 million. The ratio is what transfers and
+the seconds are not, so the figure to quote is 1.70x on the probe until a
+dispatch says otherwise.
+**Two hypotheses were killed on the way, and the first is the
+instructive one.** Storing the hot arrays in the dtype the search wants,
+so the per-frame `.double()` and `.long()` conversions vanish, is
+**0.71x -- 41% worse**: gathering from a 155MB float64 array costs more
+in cache misses than converting a cache-resident 40,000-element slice
+saves. The conversions looked like pure waste and were the cheap half.
+That is `closure_beam` versus the emitting prefix again, stated the other
+way round: **a conversion removed from the hot path only pays if the
+wider array it needs is not dearer to gather from.** The second: the same
+gather with uniform-random indices costs **2.97x** what it costs with the
+contiguous runs `row_splits` produces, so the layout was already giving
+the good case and there was nothing to win there.
+**The profile after both changes says the mechanical work is done.**
+`aten::index` has left the top fourteen entirely; what is left is
+`index_select` at 22.6% in 47.5 calls a frame, which is the gathers
+themselves, `nonzero` at 18.0% in 6.9, which is one per mask,
+`searchsorted` at 12.5% in two and `kthvalue` at 10.3% in two.
+**And the obvious next idea is measured dead, prospectively this time.**
+`_prefix_limits` searches the **whole** non-emitting key array, 23.8
+million entries on the real graph, so its share is badly understated by
+a probe two orders of magnitude smaller -- and `searchsorted` does get
+dearer with size, measured at 176us for 5,000 queries against 100,000
+keys and **543.5us against 23.8 million**, 3.08x. Bounding the search to
+each state's own arc range would cut the depth from log2(23.8M) = 25
+probes to log2(2000) = 11 and keep them inside a cache-resident window,
+which looked obviously right. Vectorised, those 11 steps measure
+**588.4us** -- *slower* than the global search it replaces, because 11
+iterations of four tensor operations cost more dispatch than the extra
+depth costs memory. So it was not written.
+That is the third time this file records the same rule and the first
+time it was applied before the work rather than after: **a bound only
+pays if it is cheaper than the thing it skips.** `closure_beam` is a
+scalar comparison against an array the search would touch anyway and
+wins 2.36x; the emitting prefix added a 155MiB random-access array and
+won nothing; pre-converting the hot arrays was 0.71x; and this would
+have traded one memory-bound kernel for forty-four dispatches.
+What is left is therefore either irreducible or algorithmic.
+`kthvalue` is Kaldi's own `GetCutoff` semantics and `searchsorted` is
+the cheapest form of the prefix bound that exists; moving either can
+move an answer, which the 1.70x could not.
+`tools/profile/decoder_probe.py` is the instrument, and it is a gate
+rather than a stopwatch: it prints a fingerprint beside the timing and
+its `--compare` **exits 1** when any cost, word sequence or arc counter
+moved, because a decoder change that moves an answer is a different
+change from the one being measured. **Its graph's shape is the whole
+design** -- hubs carrying many arcs over *few* labels, because that is
+what factoring turns into groups, and the first version spread them over
+every label, produced no non-emitting arcs at all and measured half the
+search while looking right.
+**And it broke tier 1 on five jobs, by way of the check this file
+prescribes and I did not run.** The probe imported torch and k2 at module
+level, and the test that drives its `--compare` as a subprocess therefore
+needed both -- which tier 1 installs neither of. Locally it passed
+because a developer venv has them, which is exactly what the entry above
+says: *"`pytest -m 'not torch and not k2 and not kaldi and not gpu'` with
+k2 blocked is the only local test of what tier 1 actually does, and it is
+worth running before pushing anything that adds a module."* Two new
+modules, and it was not run.
+The fix is the better design anyway: **`--compare` is arithmetic over two
+JSON files and has no business needing torch**, so the heavy imports are
+behind a function and all ten of the probe's tests run in tier 1 rather
+than being marked into tier 2 for a code path that reads two dicts.
+One practical note for the next time that check is run: **block with
+`ModuleNotFoundError`, not `ImportError`.** pytest 8's `importorskip`
+re-raises a plain `ImportError`, on the reasoning that one coming *from*
+a module means a broken install rather than an absent module -- so a stub
+raising `ImportError` turns every `importorskip` in the suite into a
+collection error and the run says nothing about tier 1. With
+`ModuleNotFoundError` the suite reads 1,588 passed and 34 skipped.
+
+**And the test that pins this could not fail at first, for a reason
+worth adding to the collection.** It counted a replaced
+`torch.nonzero`, and `tensor[mask]` never calls that -- it reaches
+`aten::nonzero` inside the C++ indexing kernel. So the counter read
+**identically** under two mutations that reinstated mask indexing, and
+the old code, which made no explicit call at all, would have scored
+*lower* and passed the budget trivially. Counted with the profiler the
+same mutations read 12.88 and 8.88 a frame against 6.88, and all three
+reinstatements now fail the test.
+
 **Two more levers were tried and neither pays, and between them they
 say what the next one has to look like.**
 
