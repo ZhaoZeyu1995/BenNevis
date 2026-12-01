@@ -769,9 +769,26 @@ class Trainer:
     def _valid_epoch(self):
         """
         Validate the model for one epoch.
+
+        **The epoch's loss is the mean over utterances, not the mean over
+        batches, and the difference is a defect this used to have.**
+        `GraphLoss`'s `mean` reduction returns the mean over the batch's
+        utterances, so averaging those means over batches weights an
+        utterance by the reciprocal of *its batch's* size. That is the
+        mean over utterances only while every batch is the same size, and
+        the last batch is almost never full: `egs/yesno/asr` validates
+        29 utterances at `val_batch_size: 2`, which is fourteen pairs and
+        a single, and that single was counted for 1/15 of the epoch where
+        it is 1/29 of the data -- double weight on whichever utterance
+        happens to fall last.
+        Weighting each batch by how many utterances it holds makes the
+        number **invariant to `val_batch_size`**, which is what licenses
+        validating in batches at all: at the mini-librispeech recipe's
+        `val_batch_size: 1` it is arithmetically identical to what this
+        did before, so that recipe's recorded curves are unaffected.
         """
-        num_steps = 0
-        loss_value_sum = 0
+        num_utterances = 0
+        loss_value_sum = 0.0
         if self.gpu_id == 0:
             valid_progress_bar = tqdm(
                 disable=None,
@@ -784,12 +801,18 @@ class Trainer:
         for batch in self.valid_dl:
             batch_size = batch["batch_size"]
             loss_value = self._valid_batch(batch, pin_memory=self.valid_dl.pin_memory)
-            num_steps += 1
-            loss_value_sum += loss_value
+            # Weighted by the batch's own utterance count, so the result
+            # is the mean over utterances whatever the batching. The
+            # rank's own count is the right weight for the same reason
+            # the all-reduce in `_valid_batch` is: `DistributedSampler`
+            # gives every rank the same number of samples, padding the
+            # tail to do so.
+            num_utterances += batch_size
+            loss_value_sum += loss_value * batch_size
             if self.gpu_id == 0:
                 valid_progress_bar.update(batch_size * self.world_size)
 
-        valid_loss = loss_value_sum / num_steps
+        valid_loss = loss_value_sum / max(num_utterances, 1)
         if self.gpu_id == 0:
             self.metrics_dict["val_loss"] = valid_loss
             valid_progress_bar.close()
