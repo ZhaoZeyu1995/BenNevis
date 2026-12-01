@@ -289,15 +289,52 @@ class TestTheSweepSpansWhatWeShip:
             "one or two utterances a batch; the sweep must cover them"
         )
 
-    def test_the_nightly_still_passes_one_thread(self):
+    def test_the_two_jobs_differ_on_threads_for_a_measured_reason(self):
         """
-        The premise the probe exists to question. If the nightly stops
-        forcing a single thread, this test fails and the probe's
-        framing -- and CLAUDE.md's -- needs rewriting rather than
-        quietly surviving.
+        **The premise the probe questioned, now answered, and the
+        asymmetry it produced.**
+
+        This test used to assert the nightly "still passes one thread",
+        meaning the training baseline. After the training job moved to
+        two it went on passing -- because the *decode* job still passes
+        one -- so it was green while checking something it did not
+        claim. That is the stale-assertion shape CLAUDE.md records, and
+        the fix is to name the job.
+
+        Training gets 2: run 46555326663 measured 1,575.6 ms an
+        utterance at one thread against 1,181.8 at two, and 1,416.2
+        against 899.4 at the batch of two `max_sum_dur` produces -- so
+        one thread cost 1.57x of the lane that is nearly the whole
+        epoch. Four was worse than two, because a 4-vCPU runner is two
+        physical cores.
+
+        Decoding keeps 1, and that is measured too rather than
+        inherited: `decode_shards` forks, four processes being 3.3x
+        where four threads were 1.44x, and `viterbi.py` calls
+        `torch.set_num_threads(1)` in each shard, so threads there would
+        contend with `--nj`.
         """
-        nightly = (REPO_ROOT / ".github" / "workflows" / "nightly.yml").read_text()
-        assert "OMP_NUM_THREADS=1" in nightly, (
-            "the nightly no longer forces one thread, so the probe's "
-            "baseline row is no longer the shipped configuration"
+        nightly = yaml.safe_load(
+            (REPO_ROOT / ".github" / "workflows" / "nightly.yml").read_text()
+        )
+
+        def threads_in(job):
+            found = set()
+            for candidate in nightly["jobs"][job]["steps"]:
+                run = candidate.get("run") or ""
+                for value in ("1", "2", "4"):
+                    if f"OMP_NUM_THREADS={value}" in run:
+                        found.add(value)
+            return found
+
+        assert threads_in("train") == {"2"}, (
+            f"the training job passes OMP_NUM_THREADS="
+            f"{sorted(threads_in('train'))}; the probe measured two as "
+            f"1.57x one and four as worse than two"
+        )
+        assert threads_in("decode") == {"1"}, (
+            f"the decode job passes OMP_NUM_THREADS="
+            f"{sorted(threads_in('decode'))}; decoding forks with --nj "
+            f"and viterbi.py pins each shard to one thread, so threads "
+            f"there contend rather than help"
         )

@@ -2363,6 +2363,76 @@ cannot be asserted in tier 1b and the failure modes can.
   If this ever needs to go further, `MALLOC_ARENA_MAX` attacks the cause
   rather than the symptom, but it has to be set before the allocator
   initialises, so it belongs in the launcher and not in `fit`.
+- **Where a training epoch's time goes is measured now, and the answer
+  is that the encoder is nearly all of it.** mini-librispeech costs 20
+  to 70.4 minutes an epoch with no predictor, and nothing in this file
+  said what that time *was*. `tools/profile/encoder_probe.py` builds the
+  recipe's own encoder -- read from its `conf/model/*.yaml`, so the
+  shape measured cannot drift from the shape trained -- and times a
+  forward and backward on a 1,185-frame utterance, which is this
+  corpus's mean at a 10ms shift. Run 46555326663, on a 4-vCPU AMD EPYC
+  9V45:
+
+  | | batch 1 | batch 2 | batch 8 | batch 16 |
+  | --- | --- | --- | --- | --- |
+  | **1 thread** | 1,575.6 | 1,416.2 | 6,289.5 | 8,546.3 |
+  | **2 threads** | 1,181.8 | **899.4** | 1,288.7 | 5,489.7 |
+  | **4 threads** | 1,476.0 | 1,013.1 | 1,298.1 | 4,898.1 |
+
+  milliseconds an utterance. 1,519 utterances at 1,416 ms is 35.9
+  minutes, which **is** the observed epoch -- so the graph loss, the
+  data loader and the optimiser are rounding error, and anything that
+  does not touch the encoder cannot move a training run.
+  **`OMP_NUM_THREADS=1` was costing 1.57x**, and that is the whole of
+  what this measurement bought back. It was set as a control while the
+  20-versus-34-minute variance was being diagnosed and never revisited;
+  the training job passes **2** now. Two is also torch's own default
+  here -- it reported `2 default threads` on a box whose `nproc` is 4 --
+  so this is explicit agreement with it rather than a tuning guess, and
+  it is stated rather than omitted so a runner with a different core
+  count cannot quietly change the arithmetic. **Four is worse than
+  two**, because a 4-vCPU runner is two physical cores and the rest is
+  oversubscription.
+  **The decode job keeps 1, and the asymmetry is measured on both
+  sides.** `decode_shards` forks because four processes were 3.3x where
+  four threads were 1.44x, and `viterbi.py` pins each shard with
+  `torch.set_num_threads(1)`, so threads there contend with `--nj`
+  rather than helping. `tests/ci/test_train_probe.py` pins the two
+  jobs' values separately, which it has to: the test that used to say
+  "the nightly still passes one thread" went on passing after training
+  moved to two, because *decode* still passes one -- green while
+  checking something it did not claim, which is the stale-assertion
+  shape this file keeps recording.
+  **And raising the training batch is measured harmful, which kills the
+  obvious idea.** `max_sum_dur` is 30 seconds against a mean utterance
+  of 11.85, so batches hold one or two, and widening it looked like the
+  large free win. Per utterance the cost **rises** beyond batch 2 --
+  6,289.5 ms at batch 8 on one thread against 1,416.2 at batch 2, which
+  is 4.4x for 4x the data and so not compute scaling at all.
+  **The probe's two lanes localise the cause between them.** The
+  validation lane is the same encoder under `no_grad` and it does *not*
+  blow up: 171.8, 150.8, 101.4, 90.6 ms an utterance at batches 1 to 16,
+  improving throughout. So what breaks the training lane is the backward
+  pass's stored activations -- a BLSTM keeps its gates for every one of
+  1,185 timesteps across three layers and two directions -- and the
+  limit is memory on a 16GiB runner, which is the same wall that
+  SIGKILLed three runs. Note the probe does **not** sample peak resident
+  size, so that is an inference from the lane difference rather than a
+  reading, and it is the obvious next thing to add.
+  Two consequences for the recipes. `val_batch_size` is **16** on
+  mini-librispeech, which validates 1,089 utterances and was doing so
+  one at a time -- more steps than its 894 training steps -- worth 3.0x
+  of a three-minute lane; that is only safe because `_valid_epoch`
+  weights by utterance count now, so the number is invariant to the
+  batching. And the training batch is left where it is, deliberately,
+  with the measurement recorded here so the idea is not had twice.
+  **What this does not reach is the 3.5x runner spread.** These are
+  ratios on one machine; the absolute minutes are not a promise, and the
+  same processor model has given 20.1 and 70.4 minutes an epoch. The
+  measurement to prefer over all of this remains the GPU lane, where
+  Kaggle's two T4s did 4.8 minutes an epoch against 20 to 36 on four CPU
+  cores, verified equivalent to 0.0008 of final validation loss.
+
 - **Progress bars are off when stderr is not a terminal, and every epoch
   logs a line.** `tqdm` writes a fresh line per update off-terminal, so a
   nightly run produced thousands of near-identical lines with no epoch
