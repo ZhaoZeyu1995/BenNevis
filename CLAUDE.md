@@ -1557,12 +1557,34 @@ wider array it needs is not dearer to gather from.** The second: the same
 gather with uniform-random indices costs **2.97x** what it costs with the
 contiguous runs `row_splits` produces, so the layout was already giving
 the good case and there was nothing to win there.
-**The remaining profile says where a next attempt should look**, and
-neither candidate is free: `aten::searchsorted` is 11% in two calls a
-frame, almost all of it `_prefix_limits` over the whole non-emitting arc
-key, and `aten::kthvalue` is 9.4% in `_cutoff`. Both are algorithmic
-rather than mechanical, so both can move an answer, which the 1.70x
-could not.
+**The profile after both changes says the mechanical work is done.**
+`aten::index` has left the top fourteen entirely; what is left is
+`index_select` at 22.6% in 47.5 calls a frame, which is the gathers
+themselves, `nonzero` at 18.0% in 6.9, which is one per mask,
+`searchsorted` at 12.5% in two and `kthvalue` at 10.3% in two.
+**And the obvious next idea is measured dead, prospectively this time.**
+`_prefix_limits` searches the **whole** non-emitting key array, 23.8
+million entries on the real graph, so its share is badly understated by
+a probe two orders of magnitude smaller -- and `searchsorted` does get
+dearer with size, measured at 176us for 5,000 queries against 100,000
+keys and **543.5us against 23.8 million**, 3.08x. Bounding the search to
+each state's own arc range would cut the depth from log2(23.8M) = 25
+probes to log2(2000) = 11 and keep them inside a cache-resident window,
+which looked obviously right. Vectorised, those 11 steps measure
+**588.4us** -- *slower* than the global search it replaces, because 11
+iterations of four tensor operations cost more dispatch than the extra
+depth costs memory. So it was not written.
+That is the third time this file records the same rule and the first
+time it was applied before the work rather than after: **a bound only
+pays if it is cheaper than the thing it skips.** `closure_beam` is a
+scalar comparison against an array the search would touch anyway and
+wins 2.36x; the emitting prefix added a 155MiB random-access array and
+won nothing; pre-converting the hot arrays was 0.71x; and this would
+have traded one memory-bound kernel for forty-four dispatches.
+What is left is therefore either irreducible or algorithmic.
+`kthvalue` is Kaldi's own `GetCutoff` semantics and `searchsorted` is
+the cheapest form of the prefix bound that exists; moving either can
+move an answer, which the 1.70x could not.
 `tools/profile/decoder_probe.py` is the instrument, and it is a gate
 rather than a stopwatch: it prints a fingerprint beside the timing and
 its `--compare` **exits 1** when any cost, word sequence or arc counter
