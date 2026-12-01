@@ -12,5 +12,18 @@ min_dur: 0.5
 max_dur: 30.0
 max_sum_dur: 30.0
 num_workers: 4
-val_batch_size: 1
+# **16, and that is now exactly equivalent to 1.** `_valid_epoch`
+# weights each batch by the utterances it holds, so the epoch's loss is
+# the mean over utterances whatever the batching -- it used to average
+# batch means over batches, which made this setting load-bearing. See
+# tests/core/test_valid_loss_weighting.py.
+#
+# Worth raising because this recipe validates 1,089 utterances, which at
+# one a time was more steps than its 894 training steps. Measured on run
+# 46555326663 at this encoder and 1,185 frames: 171.8 ms an utterance at
+# batch 1 and one thread, 56.8 at batch 16 and two threads, so 3.0x of a
+# lane that was costing about three minutes an epoch. The validation
+# pass runs under `no_grad`, so unlike the training lane it keeps
+# improving with batch size rather than running into memory.
+val_batch_size: 16
 pin_memory: true
