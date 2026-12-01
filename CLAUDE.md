@@ -1609,15 +1609,87 @@ smaller.
 for nothing.** Kaldi's graph has 894,195 non-emitting arcs against our
 23,781,692 -- a **26.6x** cut, 3.4x on the total -- and that buys 1,453.4s
 down to 1,193.5s. The two attack the same cost and the cheap one got
-most of it first: our undeterminised graph at beam 24 extrapolates to
+most of it first: our undeterminised graph at beam 24 extrapolated to
 about 890s against Kaldi's determinised graph at 1,193.5s, so **our
-43-million-arc graph would be the faster of the two**. That crosses
-checkpoints and is a hypothesis rather than a measurement, and it is
-cheap to settle, because stage 11 now inherits the default and the next
-dispatch measures it directly. **So wiring `DeterminizeStar` in is
-shelved rather than discharged**: the module and its oracle stay, the
-scaling probe stays, and what has changed is that the thing it would buy
-is now measured and is smaller than a beam this project already ships.
+43-million-arc graph looked as though it would be the faster of the
+two**. That crossed checkpoints and was a hypothesis rather than a
+measurement, and it was cheap to settle, because stage 11 inherits the
+default and the next dispatch measures it directly.
+
+**That dispatch is in, and determinisation is not worth 1.22x. It is
+worth -1.48x.** Run 46547870718 decoded one checkpoint's posteriors
+against both graphs in one job, both lanes at the shipped closure beam
+of 24 -- neither stage passes `--closure-beam`, so the two differ in the
+graph and in nothing else -- at `--nj 8` on one AMD EPYC 9V74:
+
+| | graph | emitting + non-emitting arcs | search | WER | del |
+| --- | --- | --- | --- | --- | --- |
+| `decode-faster` | Kaldi's | 12,878,151 total | 491.9s | 69.5% | 44.4 |
+| our search | Kaldi's | 11,817,758 + 894,195 | 913.6s | 69.48% | 44.1 |
+| our search | **ours** | 19,374,996 + 23,781,692 | **615.9s** | **68.27%** | **42.2** |
+
+Full counts of 20,138 reference words: ours on our graph 5,223 sub,
+8,493 del, 32 ins; ours on Kaldi's 5,090 sub, 8,884 del, 17 ins;
+`decode-faster` 24.8 / 44.4 / 0.3 per cent at 99.4% sentence error.
+
+So our undeterminised graph is **1.48x quicker and 1.21 points better**
+than Kaldi's determinised one under the same search, where the
+extrapolation predicted 1.34x -- it was right in direction and
+conservative in size. The reason is in the arc counts and the beam acts
+on exactly the column that differs: the closure beam took our lane from
+1,453.4s to 615.9s, **2.36x**, and Kaldi's from 1,193.5s to 913.6s,
+only 1.31x, because it bounds the non-emitting pass and Kaldi's graph
+has 894,195 of those arcs against our 23,781,692. A graph operation
+that would cut the same cost is therefore competing with a scalar
+comparison that has already taken most of it, and loses.
+
+**So wiring `DeterminizeStar` in is discharged rather than shelved.**
+The module, its oracle and the scaling probe all stay -- the algorithm
+is correct, it was read off the source properly and the record of that
+is worth keeping -- but there is no longer a speed argument for the
+call site. Determinising would hand us Kaldi's graph, and Kaldi's graph
+is the slower and the less accurate of the two on this corpus. What is
+*not* discharged is the second half of Kaldi's chain: minimisation and
+epsilon-pair merging act on the graph we already ship, and nothing here
+measures them.
+
+**And our search agrees with `decode-faster` to 0.02 points**, 69.48%
+against 69.5%, closer than the 0.04 the previous run gave and on a
+different checkpoint. Our lane on our own graph is **1.25x** of
+`decode-faster`'s stage -- an upper bound, since 491.9s is the whole
+Kaldi stage including its scoring where 615.9s is our search alone.
+The sixth checkpoint on which the Python search wins by deleting less,
+and the second on which a graph effect is isolated.
+Neither WER is a ledger reading: `train` was cancelled at its ceiling
+after **four epochs at 75.7 minutes each**, and the gate correctly
+rejected 68.27% against the 48.6% ceiling.
+
+**75.7 minutes is the new worst epoch, and it was an AMD EPYC 9V74** --
+so the spread on nominally identical hosted hardware is **3.8x**, 20.1
+to 75.7. The run predates the two-thread change, and the arithmetic is
+worth stating because it is not a rescue: 1.57x of 75.7 is 48.2
+minutes, so eight epochs would be 386 minutes against a 330-minute
+ceiling. **On the slow end of the runner distribution two threads is
+still not enough to fit eight epochs**, which is the standing argument
+for the GPU lane rather than for a wider budget.
+
+**Training is bit-reproducible across runners, which this file had
+assumed it was not.** This run's four validation losses are 4.531771,
+2.900877, 2.353923, 2.107230 -- **identical to six decimals** to run
+46330125788's, five commits earlier and on an AMD EPYC 7763 rather than
+a 9V74. Neither run had reached #148, so both average the validation
+loss the old way, and mini-librispeech's `val_batch_size` was 1 either
+way, where the two averages are arithmetically the same. So the entry
+above that explains a WER spread by training "not bit-reproducible
+across runners" is wrong about *this* recipe on the CPU: the 46.56,
+47.21 and 47.52 readings have to be explained by something else, and
+the image digest each run carries is the first place to look.
+
+**#147's fix is confirmed by a live run.** `decode` logged
+`decoding under the image train used: ...bennevis-kaldi@sha256:495c5a3e`
+and emitted no `::warning::`, and both jobs ran on that one digest --
+the first mini-librispeech run whose two halves are known to be the
+same image rather than assumed to be.
 
 **Our search and `decode-faster` agree to 0.04 points on one graph**, 69.64%
 against 69.6%, with deletions at 8,983 of 20,138 against 44.8%. Two
