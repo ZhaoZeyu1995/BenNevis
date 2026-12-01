@@ -265,3 +265,91 @@ stages.
 Quotas are a courtesy, not a contract: Kaggle's own FAQ says limits and
 hardware vary, and the free accelerator changed from a P100 to two T4s in
 September 2026.
+
+## The lane produces a WER now
+
+Everything above measured training and stopped there, and `CLAUDE.md`
+recorded the reason: "stage 4 builds the decoding graphs with OpenFST and
+the image has not got it -- so this establishes training, not the
+end-to-end recipe." Making the lane score was named as the highest-value
+next move for training time.
+
+**It turned out not to need OpenFST at all.** `run/decode_k2.py` builds
+its decoding graph in k2 from the lexicon and the ARPA, and reads only
+three things from a language directory -- `words.txt`, `phones.txt` and
+`k2/tokens.txt`. All three are written by **stage 3**, and all three are
+byte-identical to stage 4's copies, because `prepare_graph.sh` builds its
+own directory by calling the same `prepare_topo.sh` on the same
+`phones.txt` that `format_lm.sh` copied unchanged. So the whole BenNevis
+lane -- train, predict, decode, score -- has no OpenFST dependency, and
+the `--nj` sweep documented above had in fact been decoding this way for
+several runs. What was missing was decoding the **whole** recognition set
+rather than 64 utterances, and reading the WER off the end.
+
+`SCORE = True` does that. It decodes `pred_<recog set>` once at
+`SCORE_NJ`, which is **4** rather than 8 because the sweep measured 3.74x
+on four cores at `--nj 4` against 3.57x at `--nj 8`, and then reports the
+WER against the committed ledger in `tests/golden/wer/<corpus>.json`.
+`hyp.wrd.trn`, `ref.wrd.trn` and `results.wrd.txt` are copied to
+`/kaggle/working`, so the transcriptions outlive the session and the next
+reading can be diffed against this one.
+
+### Set the rank count to one, or the WER is not the ledger's
+
+**This is the trap worth knowing before reading a number out of this
+lane.** DDP gives each rank its own batches, so two T4s double the
+effective batch and halve the steps an epoch -- mini-librispeech's 894
+become about 447. The model is legitimate and it is **not** the model the
+ledger's readings came from: the first two-rank checkpoint measured here
+scored **59.05%** on a subset where the ledger scores 46.56%. Comparing
+that against a 48.6% gate would report a failure that is the rank count
+rather than the pipeline.
+
+So `ledger_verdict` has **three** answers rather than two, and returns
+"not comparable" for any run of more than one rank, with the reason
+printed. Set `NGPU = 1` when the WER is the measurement. That is also
+where the 4.8 minutes an epoch came from -- both of the runs tabulated
+above used one T4 -- so a single-rank eight-epoch run is about 38 minutes,
+and the whole lane end to end is roughly:
+
+| Phase | Cost |
+| --- | --- |
+| stages 0 to 3, including the 458MiB download | ~9 min |
+| 8 epochs of `ctc` on one T4 | ~38 min |
+| `run/predict.sh` over `dev_clean_2` | a few min |
+| the scoring decode at `--nj 4` | ~12 min |
+| **total** | **about an hour** |
+
+against five and a half hours on a CI runner, of which four are training
+and which has four times been cancelled at its ceiling with the
+measurement still ahead of it.
+
+### Running it
+
+Set the constants at the top of `train.py` and push with the WER
+kernel's metadata:
+
+```bash
+cp tools/kaggle/mini-librispeech-wer-metadata.json tools/kaggle/kernel-metadata.json
+kaggle kernels push -p tools/kaggle
+```
+
+with, in `train.py`:
+
+```python
+RECIPE = "egs/mini_librispeech/asr"
+TOPOS = "ctc"
+MAX_EPOCHS = 8
+RECOG_SET = "dev_clean_2"
+NGPU = 1       # one rank, or the WER is not comparable with the ledger
+PREDICT = True
+SCORE = True
+SWEEP_NJ = ()  # the sweep is a different measurement; leave it off
+```
+
+The kernel exits non-zero when the decode fails, when it produces no
+parseable `results.wrd.txt` -- which is what an unscored decode is, and
+the silent skip this repository keeps writing gates against -- or when
+the WER is **outside** `max_wer`. If that last one happens, the thing to
+do is find out why. Widening the gate is how a ledger stops meaning
+anything.
