@@ -61,6 +61,12 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 
+# So the probe runs from anywhere without PYTHONPATH being set, which is
+# what the recipes and the nightly rely on and a developer invoking this
+# by path does not have.
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
 #: mini-librispeech's mean utterance is 11.85s, which at Kaldi's 10ms
 #: frame shift is this many frames. The default rather than a round
 #: number, so one row is directly comparable with an epoch.
@@ -222,7 +228,17 @@ def main() -> None:
         "--utterances",
         type=int,
         default=1519,
-        help="training utterances, for the projected epoch column",
+        help="training utterances, for the projected epoch column "
+        "(mini-librispeech's train_clean_5)",
+    )
+    parser.add_argument(
+        "--valid-utterances",
+        type=int,
+        default=1089,
+        help="validation utterances, which the valid lane is projected "
+        "with (mini-librispeech's dev_clean_2). Projecting both lanes "
+        "with one count would make the two columns incomparable, and "
+        "the point of the valid lane is what it adds to an epoch",
     )
     parser.add_argument(
         "--out", default="", help="where to write the JSON, if anywhere"
@@ -254,15 +270,14 @@ def main() -> None:
                     backward,
                 )
                 per_utterance = secs / batch
+                count = args.utterances if backward else args.valid_utterances
                 row = {
                     "threads": threads,
                     "lane": lane,
                     "batch": batch,
                     "ms_per_step": round(secs * 1000, 1),
                     "ms_per_utterance": round(per_utterance * 1000, 1),
-                    "projected_minutes": round(
-                        per_utterance * args.utterances / 60, 1
-                    ),
+                    "projected_minutes": round(per_utterance * count / 60, 1),
                 }
                 rows.append(row)
                 # Printed as it finishes rather than at the end. Three
@@ -292,20 +307,44 @@ def main() -> None:
                         )
                     )
     print()
-    best = min(rows, key=lambda row: row["ms_per_utterance"])
-    base = next(
-        row
-        for row in rows
-        if row["threads"] == args.threads[0]
-        and row["batch"] == args.batches[0]
-        and row["lane"] == "train"
-    )
-    print(
-        f"cheapest: threads {best['threads']} {best['lane']} batch "
-        f"{best['batch']} at {best['ms_per_utterance']} ms/utt, which is "
-        f"{base['ms_per_utterance'] / best['ms_per_utterance']:.2f}x the "
-        f"threads {base['threads']} batch {base['batch']} training row"
-    )
+    # Compared **within** a lane. The validation lane is forward-only, so
+    # it is cheaper than training by construction and a summary that
+    # ranked the two together would always name it and say nothing.
+    for lane in ("train", "valid"):
+        in_lane = [row for row in rows if row["lane"] == lane]
+        if not in_lane:
+            continue
+        base = next(
+            row
+            for row in in_lane
+            if row["threads"] == args.threads[0]
+            and row["batch"] == args.batches[0]
+        )
+        best = min(in_lane, key=lambda row: row["ms_per_utterance"])
+        gain = base["ms_per_utterance"] / best["ms_per_utterance"]
+        print(
+            f"{lane}: cheapest is threads {best['threads']} batch "
+            f"{best['batch']} at {best['ms_per_utterance']} ms/utt "
+            f"({best['projected_minutes']} min), which is {gain:.2f}x "
+            f"threads {base['threads']} batch {base['batch']}'s "
+            f"{base['ms_per_utterance']} ms/utt "
+            f"({base['projected_minutes']} min)"
+        )
+    train = [row for row in rows if row["lane"] == "train"]
+    valid = [row for row in rows if row["lane"] == "valid"]
+    if train and valid:
+        # What the two lanes together cost, which is the figure an epoch
+        # is actually made of -- and the reason the valid lane is here at
+        # all, since mini-librispeech validates 1,089 utterances one at a
+        # time against 894 training steps.
+        cheapest = min(t["projected_minutes"] for t in train) + min(
+            v["projected_minutes"] for v in valid
+        )
+        print(
+            f"an epoch at the cheapest of each: {cheapest:.1f} minutes, "
+            f"encoder only -- the graph loss, the data loader and the "
+            f"optimiser are not measured here"
+        )
 
 
 if __name__ == "__main__":
