@@ -3910,6 +3910,54 @@ cannot be asserted in tier 1b and the failure modes can.
   word-count check called `.split()` on it, which no amount of reading
   would have shown and one run against real output did.
 
+- **Decoding no longer costs a training run, and the checkpoint is a
+  release asset.** Every decoding measurement in this file had to be
+  bought with training first, and four of those runs were cancelled at
+  the ceiling *after* paying for it: 45202289714 with only stage 10
+  outstanding, 45511013199 with 900 of 1,089 utterances decoded,
+  45715720923 with 600, and 46547870718 after four epochs at 75.7
+  minutes each. A mini-librispeech epoch is 20 to 76 minutes and the
+  spread is the runner's, so **whether the decode fits is decided by
+  which machine GitHub hands out** -- which is not a property any amount
+  of decoder work can improve.
+  `models/mini-librispeech-ctc-ep8` hosts run 46313131471's `best.pt`:
+  epoch 8 of 9, step 7,152, validation **1.8480612204191**, the **47.52%**
+  reading in the ledger, sha256 `7848d063…`. Verified to download
+  unauthenticated with a matching digest, so CI and Kaggle both reach it
+  with a plain `curl`. The CI artefact it came from expired six days
+  later, which is the reason a release and not an artefact: `checkpoints`
+  is retained for **seven days**, not ninety.
+  The nightly takes `checkpoint_url` and `checkpoint_exp`. With a URL the
+  `train` job is skipped **at the job** rather than by an early `exit 0`
+  in a step -- that would still pay for the image pull and the 458MiB
+  corpus download, measured at 68 KB/s from openslr, so a decode-only run
+  would cost most of an hour before decoding anything. `decode` is
+  `always()`, so it runs regardless, and its image falls back to the tag,
+  which is sound here because there is no training half to straddle.
+  **Three guards on the download, and each catches what the others
+  cannot**, because the failure to defend against is not a dead URL but a
+  live one serving the wrong thing. Without `--fail`, curl writes the
+  error page to `best.pt` and **exits 0**; the placement step copies it
+  and torch fails minutes later inside stage 6 with an unpickling error
+  that names nothing. So: `--fail` for the status, a size floor for a
+  small 200, and `zipfile.is_zipfile` for a body of the right size that
+  is not a checkpoint -- `is_zipfile` because a torch checkpoint is a zip
+  archive and that job has no torch outside the container. All three were
+  exercised against real servers rather than reasoned about: a 404 on
+  github.com exits 56, a 200 serving 16 bytes trips the floor, and a 200
+  serving 2MB of non-zip trips the zip check.
+  **What this buys is not speed but comparability.** The model does not
+  move between runs, so two decoder measurements differ in the decoder --
+  which is the thing every entry above had to argue for instead of
+  construct. It also pins the acoustic regime: a 47.52% model has flat
+  posteriors, the search costs 11x more as posteriors flatten, and the
+  figures taken on calibrated synthetic acoustics were optimistic by 2.5
+  to 4x for exactly that reason.
+  `tests/recipes/test_decode_from_a_checkpoint.py` pins the four ways it
+  could silently decode the wrong thing, all six mutations caught --
+  including the two that would decode *nothing* and report success: a
+  `continue-on-error` on the download, and a layout the placement step's
+  `artefacts/checkpoints/*/best.pt` glob does not match.
 - **The nightly is two jobs now, and the reason is arithmetic rather than
   tidiness.** One job with a 350-minute ceiling covered data preparation,
   training, decoding and alignment, and that ceiling was reached or nearly
