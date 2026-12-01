@@ -578,8 +578,8 @@ def _arcs_within(
     token = torch.repeat_interleave(
         torch.arange(active.numel(), dtype=torch.int64), counts
     )
-    shift = row_splits[active] - (torch.cumsum(counts, 0) - counts)
-    arc = shift[token] + torch.arange(total, dtype=torch.int64)
+    shift = row_splits.index_select(0, active) - (torch.cumsum(counts, 0) - counts)
+    arc = shift.index_select(0, token) + torch.arange(total, dtype=torch.int64)
     return arc, token
 
 
@@ -601,8 +601,12 @@ def _arcs_of(
     frame is a handful of tensor operations over some ten thousand
     elements rather than a loop over them.
     """
-    starts = row_splits[active]
-    counts = row_splits[active + 1] - starts
+    # `index_select` rather than `row_splits[active]`, here and
+    # throughout the frame loop: advanced indexing goes through a slower
+    # iterator for the same gather, and profiling the shipped search put
+    # `aten::index` at 8.9us a call against `aten::index_select`'s 3.6us.
+    starts = row_splits.index_select(0, active)
+    counts = row_splits.index_select(0, active + 1) - starts
     total = int(counts.sum())
     if total == 0:
         empty = torch.zeros(0, dtype=torch.int64)
@@ -613,7 +617,7 @@ def _arcs_of(
     # `base - offset` is one value per token, so it is a gather rather than
     # two more `repeat_interleave`s -- which were 10% of the whole search.
     shift = starts - (torch.cumsum(counts, 0) - counts)
-    arc = shift[token] + torch.arange(total, dtype=torch.int64)
+    arc = shift.index_select(0, token) + torch.arange(total, dtype=torch.int64)
     return arc, token
 
 
@@ -828,12 +832,23 @@ class ViterbiDecoder:
         if active.numel() <= 1:
             return active, cost, self.beam
         cutoff, adaptive = self._cutoff(cost)
-        keep = cost <= cutoff
-        if bool(keep.all()):
+        inside = cost <= cutoff
+        if bool(inside.all()):
             return active, cost, adaptive
+        # One `nonzero` for four gathers; see `_recombine` for the profile
+        # that made this worth doing.
+        keep = torch.nonzero(inside, as_tuple=True)[0]
         parent, arc, non_emitting = history[-1]
-        history[-1] = (parent[keep], arc[keep], non_emitting)
-        return active[keep], cost[keep], adaptive
+        history[-1] = (
+            parent.index_select(0, keep),
+            arc.index_select(0, keep),
+            non_emitting,
+        )
+        return (
+            active.index_select(0, keep),
+            cost.index_select(0, keep),
+            adaptive,
+        )
 
     def _recombine(
         self, dst: torch.Tensor, cost: torch.Tensor, arc: torch.Tensor
@@ -851,11 +866,32 @@ class ViterbiDecoder:
         so which token survives does not depend on the order a reduction
         happened to visit them in. The scratch arrays are reset only at
         the states this frame touched.
+
+        **It returns positions, not a mask, and that is a measured
+        decision.** Every caller applies the answer to three or four
+        tensors, and `tensor[mask]` runs `nonzero` over the mask afresh
+        on each one -- so a mask returned here cost six `nonzero` calls
+        where one does. Profiling the shipped search found `aten::nonzero`
+        at **42.1% of the whole decode** at 12.5 calls a frame, more than
+        any arithmetic in it. The arrays and their order are identical
+        either way, so this moves no cost and no word.
         """
         self._best.scatter_reduce_(0, dst, cost, reduce="amin")
-        is_best = cost == self._best[dst]
-        self._arc.scatter_reduce_(0, dst[is_best], arc[is_best], reduce="amin")
-        chosen = is_best & (self._arc[dst] == arc)
+        is_best = torch.nonzero(cost == self._best.index_select(0, dst), as_tuple=True)[
+            0
+        ]
+        best_dst = dst.index_select(0, is_best)
+        best_arc = arc.index_select(0, is_best)
+        self._arc.scatter_reduce_(0, best_dst, best_arc, reduce="amin")
+        # The second comparison only over what won the first, since the
+        # answer is a subset of it. `nonzero` returns ascending positions,
+        # which `_close` relies on to split its frontier with a slice.
+        chosen = is_best.index_select(
+            0,
+            torch.nonzero(
+                self._arc.index_select(0, best_dst) == best_arc, as_tuple=True
+            )[0],
+        )
         self._best[dst] = _INF
         self._arc[dst] = _NO_ARC
         return chosen
@@ -934,25 +970,36 @@ class ViterbiDecoder:
                 break
             self.counters["emitting"] += int(arc.numel())
             candidate = (
-                cost[token]
-                + g.emit_cost[arc].double()
-                + acoustic[g.emit_label[arc].long()]
+                cost.index_select(0, token)
+                + g.emit_cost.index_select(0, arc).double()
+                + acoustic.index_select(0, g.emit_label.index_select(0, arc).long())
             )
             # Only the beam here. `max_active` belongs to the token list and
             # is applied below, which is where Kaldi applies it -- see
             # `_cap`.
             cutoff = float(candidate.min()) + adaptive
-            alive = candidate <= cutoff
-            arc, token, candidate = arc[alive], token[alive], candidate[alive]
-            if arc.numel() == 0:
+            # One `nonzero` for three gathers, and `index_select` rather
+            # than `tensor[mask]`, which would run it again per tensor.
+            alive = torch.nonzero(candidate <= cutoff, as_tuple=True)[0]
+            if alive.numel() == 0:
                 break
-            dst = g.emit_dst[arc].long()
+            arc = arc.index_select(0, alive)
+            token = token.index_select(0, alive)
+            candidate = candidate.index_select(0, alive)
+            dst = g.emit_dst.index_select(0, arc).long()
             chosen = self._recombine(dst, candidate, arc)
-            active, cost = dst[chosen], candidate[chosen]
+            active = dst.index_select(0, chosen)
+            cost = candidate.index_select(0, chosen)
             # int32, because this is the only thing the search allocates in
             # proportion to the utterance: 1,500 frames by 7,000 tokens is
             # 91MiB at four bytes a field and twice that at eight.
-            history.append((token[chosen].int(), arc[chosen].int(), False))
+            history.append(
+                (
+                    token.index_select(0, chosen).int(),
+                    arc.index_select(0, chosen).int(),
+                    False,
+                )
+            )
             self.counters["frames"] += 1
             # The closure gets the tighter of the two cutoffs. With
             # `closure_beam` unset this is exactly the emitting pass's,
@@ -1027,8 +1074,8 @@ class ViterbiDecoder:
             # The out-degrees first, since they are two gathers: most
             # second rounds end here, without paying for a `searchsorted`
             # over the whole non-emitting arc list.
-            starts = g.eps_row_splits[frontier]
-            counts = g.eps_row_splits[frontier + 1] - starts
+            starts = g.eps_row_splits.index_select(0, frontier)
+            counts = g.eps_row_splits.index_select(0, frontier + 1) - starts
             if int(counts.sum()) == 0:
                 return active, cost
             # Only the prefix of each state's arcs that can be within the
@@ -1043,38 +1090,59 @@ class ViterbiDecoder:
             if arc.numel() == 0:
                 return active, cost
             self.counters["non_emitting"] += int(arc.numel())
-            candidate = frontier_cost[token] + g.eps_cost[arc].double()
+            candidate = (
+                frontier_cost.index_select(0, token)
+                + g.eps_cost.index_select(0, arc).double()
+            )
             # The prefix is a superset, because the key is quantised and
             # rounded outwards, so the exact comparison still decides.
-            alive = candidate <= cutoff
-            if not bool(alive.any()):
+            alive = torch.nonzero(candidate <= cutoff, as_tuple=True)[0]
+            if alive.numel() == 0:
                 return active, cost
-            arc, token, candidate = arc[alive], token[alive], candidate[alive]
+            arc = arc.index_select(0, alive)
+            token = token.index_select(0, alive)
+            candidate = candidate.index_select(0, alive)
             self.counters["rounds"] += 1
             # The frontier's tokens are a subset of `active`, so a candidate
             # has to compete with the whole token list and not just with the
             # frontier -- a non-emitting arc may reach a state the emitting
             # pass already reached more cheaply.
             held = active.numel()
-            dst = torch.cat([active, g.eps_dst[arc].long()])
+            dst = torch.cat([active, g.eps_dst.index_select(0, arc).long()])
             merged = torch.cat([cost, candidate])
             from_arc = torch.cat([torch.full((held,), -1, dtype=torch.int64), arc])
             parent = torch.cat(
-                [torch.arange(held, dtype=torch.int64), frontier_index[token]]
+                [
+                    torch.arange(held, dtype=torch.int64),
+                    frontier_index.index_select(0, token),
+                ]
             )
             chosen = self._recombine(dst, merged, from_arc)
-            won = chosen.clone()
-            won[:held] = False
-            if int(won.sum()) == 0:
+            # **`chosen` is ascending, so the frontier is a slice.** The
+            # tokens that were already present occupy positions below
+            # `held` and the new ones above it, so one `searchsorted`
+            # splits the winners from the survivors -- where this cloned
+            # the mask, zeroed its first `held` entries and summed it.
+            split = int(torch.searchsorted(chosen, held))
+            won = chosen[split:]
+            if won.numel() == 0:
                 return active, cost
-            # Positions in the token list this round is about to become,
-            # for the next round's parents.
-            rank = torch.cumsum(chosen.long(), 0) - 1
-            active, cost = dst[chosen], merged[chosen]
-            history.append((parent[chosen].int(), from_arc[chosen].int(), True))
+            active = dst.index_select(0, chosen)
+            cost = merged.index_select(0, chosen)
+            history.append(
+                (
+                    parent.index_select(0, chosen).int(),
+                    from_arc.index_select(0, chosen).int(),
+                    True,
+                )
+            )
             # Only what improved can give anything in the round after.
-            frontier, frontier_cost = dst[won], merged[won]
-            frontier_index = rank[won]
+            # Their positions in the token list just built are simply
+            # where they sit in `chosen`, which is the `cumsum` over the
+            # whole merged array that this used to compute.
+            frontier = active[split:]
+            frontier_cost = cost[split:]
+            frontier_index = torch.arange(split, chosen.numel(), dtype=torch.int64)
         logging.warning(
             "the non-emitting closure did not settle in %d rounds; the graph "
             "has a chain of non-emitting arcs longer than this search expects",

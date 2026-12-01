@@ -1504,6 +1504,84 @@ shipped default now**, on 1,089 real ones that agree to the byte -- see
 the entry further down, which also says why the class's default stays
 unbounded.
 
+**And the search is 1.70x quicker with every answer bit-identical,
+because 42% of it was resolving the same boolean mask over and over.**
+This is the first decoder win in this file that is not a change of
+algorithm, and it was found by profiling rather than by reasoning.
+`tensor[mask]` resolves the mask afresh for **every tensor it is applied
+to**, and this search applies each of its four masks -- `alive`,
+`is_best`, `chosen` and `keep` -- to three or four:
+
+| | before | after |
+| --- | --- | --- |
+| `aten::nonzero` | **42.1%**, 12.5 calls a frame | 16.1%, 6.9 |
+| `aten::index` | 28.3% | 21.7% |
+| a frame, flat posteriors | 1.4774 ms | **0.8770 ms** |
+
+Resolving each mask once with `torch.nonzero(..., as_tuple=True)[0]` and
+gathering with `index_select` gives **1.70x**, and `_recombine` returns
+positions rather than a mask for the same reason -- a mask returned there
+cost six `nonzero` calls where one does.
+**`index_select` is not a style preference either**: advanced indexing
+takes a slower iterator for the same gather, measured at **8.9us a call
+against 3.6us**, so ten gathers on the frame loop moved across and that
+is the second half of the 1.70x.
+Two things in `_close` got *cheaper* rather than merely different,
+because `nonzero` returns ascending positions: the frontier is now a
+slice after one `searchsorted` where it was a cloned mask with its first
+`held` entries zeroed, and the next round's parent indices are an
+`arange` where they were a `cumsum` over the whole merged array.
+**The arrays and their order are identical either way, so this cannot
+move a word -- and that is asserted rather than argued.** Every best
+cost, word sequence and arc counter matched to the digit across three
+acoustic sharpnesses, and the 293-graph oracle passes unchanged. That is
+what makes it unlike every other entry here: no WER question to settle,
+because there is no arithmetic in it.
+**What it does to the standing comparison.** 1.70x of the 615.9s search
+is 362s against `decode-faster`'s 491.9s whole stage, so the Python lane
+would be **quicker than Kaldi's** rather than 1.25x of it -- which is the
+first time that has been true. **That is a local measurement and not a
+reading**: it is arm64 against CI's x86-64, torch 2.15 against 2.11, and
+a 210,000-arc graph against 43 million. The ratio is what transfers and
+the seconds are not, so the figure to quote is 1.70x on the probe until a
+dispatch says otherwise.
+**Two hypotheses were killed on the way, and the first is the
+instructive one.** Storing the hot arrays in the dtype the search wants,
+so the per-frame `.double()` and `.long()` conversions vanish, is
+**0.71x -- 41% worse**: gathering from a 155MB float64 array costs more
+in cache misses than converting a cache-resident 40,000-element slice
+saves. The conversions looked like pure waste and were the cheap half.
+That is `closure_beam` versus the emitting prefix again, stated the other
+way round: **a conversion removed from the hot path only pays if the
+wider array it needs is not dearer to gather from.** The second: the same
+gather with uniform-random indices costs **2.97x** what it costs with the
+contiguous runs `row_splits` produces, so the layout was already giving
+the good case and there was nothing to win there.
+**The remaining profile says where a next attempt should look**, and
+neither candidate is free: `aten::searchsorted` is 11% in two calls a
+frame, almost all of it `_prefix_limits` over the whole non-emitting arc
+key, and `aten::kthvalue` is 9.4% in `_cutoff`. Both are algorithmic
+rather than mechanical, so both can move an answer, which the 1.70x
+could not.
+`tools/profile/decoder_probe.py` is the instrument, and it is a gate
+rather than a stopwatch: it prints a fingerprint beside the timing and
+its `--compare` **exits 1** when any cost, word sequence or arc counter
+moved, because a decoder change that moves an answer is a different
+change from the one being measured. **Its graph's shape is the whole
+design** -- hubs carrying many arcs over *few* labels, because that is
+what factoring turns into groups, and the first version spread them over
+every label, produced no non-emitting arcs at all and measured half the
+search while looking right.
+**And the test that pins this could not fail at first, for a reason
+worth adding to the collection.** It counted a replaced
+`torch.nonzero`, and `tensor[mask]` never calls that -- it reaches
+`aten::nonzero` inside the C++ indexing kernel. So the counter read
+**identically** under two mutations that reinstated mask indexing, and
+the old code, which made no explicit call at all, would have scored
+*lower* and passed the budget trivially. Counted with the profiler the
+same mutations read 12.88 and 8.88 a frame against 6.88, and all three
+reinstatements now fail the test.
+
 **Two more levers were tried and neither pays, and between them they
 say what the next one has to look like.**
 
