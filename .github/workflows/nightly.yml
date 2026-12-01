@@ -64,6 +64,26 @@ on:
         options:
           - egs/yesno/asr
           - egs/mini_librispeech/asr
+      checkpoint_url:
+        description: >-
+          Decode a saved checkpoint instead of training one. Give the URL
+          of a best.pt -- a release asset is the intended source. When
+          this is set the train job is skipped entirely, so the run costs
+          the rebuild plus the decode rather than hours of training. This
+          exists because every decoding measurement this project has made
+          had to be bought with a training run first, and four of those
+          runs were cancelled at the ceiling *after* paying for it.
+        required: false
+        default: ""
+      checkpoint_exp:
+        description: >-
+          Which exp/<name>/checkpoints/best.pt the downloaded checkpoint
+          is, e.g. rnnp-ctc. Stated rather than derived from topos,
+          because a checkpoint placed under the wrong name decodes
+          against the wrong topology's graph -- wrong rather than broken.
+          Only read when checkpoint_url is set.
+        required: false
+        default: rnnp-ctc
 
 concurrency:
   group: ${{ github.workflow }}
@@ -109,6 +129,13 @@ jobs:
     # statistics, which is a second reason that setting is a precondition
     # rather than a tuning choice.
     timeout-minutes: 330
+    # **Skipped outright when a checkpoint was supplied.** Not an early
+    # `exit 0` inside a step, which would still pay for the image pull
+    # and the corpus download: a decode-only run wants none of this job
+    # at all. `decode` is `always()`, so it runs regardless, and its
+    # image falls back to the tag -- which is sound here because there is
+    # no training half for it to straddle.
+    if: github.event.inputs.checkpoint_url == ''
     permissions:
       contents: read
       packages: read
@@ -619,8 +646,52 @@ jobs:
       # recipe runs. `pipefail` is set above, so a failing recipe still
       # fails the step.
 
+      # **A saved checkpoint, when one was given.** `curl` into the same
+      # layout the artefact has, so the placement step below needs no
+      # branch: one directory per exp name, each holding best.pt.
+      #
+      # `--fail` is the whole of why this is not one flag shorter. Without
+      # it curl writes a 404 page to the file and exits 0, and the
+      # placement step would then copy an HTML document to best.pt and
+      # report success -- torch would fail several minutes later inside
+      # stage 6 with an unpickling error that names nothing. The size is
+      # checked too, because a release can serve a redirect that -L
+      # follows to something small.
+      - name: Download the saved checkpoint
+        if: github.event.inputs.checkpoint_url != ''
+        env:
+          URL: ${{ github.event.inputs.checkpoint_url }}
+          EXP: ${{ github.event.inputs.checkpoint_exp }}
+        run: |
+          set -euo pipefail
+          target="artefacts/checkpoints/${EXP}"
+          mkdir -p "${target}"
+          curl --fail --location --silent --show-error \
+            --output "${target}/best.pt" "${URL}"
+          bytes=$(wc -c < "${target}/best.pt")
+          echo "downloaded ${bytes} bytes to ${target}/best.pt"
+          if [ "${bytes}" -lt 1000000 ]; then
+            echo "::error::${URL} served ${bytes} bytes, which is too" \
+              "small to be a checkpoint -- a 404 page or a redirect?"
+            exit 1
+          fi
+          python3 - "${target}/best.pt" <<'PYTHON'
+          import sys
+          import zipfile
+
+          # A torch checkpoint is a zip archive. Checked here rather than
+          # by importing torch, which this job does not have outside the
+          # container, and it is the cheapest thing that distinguishes a
+          # checkpoint from anything else a web server might have served.
+          path = sys.argv[1]
+          if not zipfile.is_zipfile(path):
+              sys.exit(f"{path} is not a zip archive, so it is not a checkpoint")
+          print(f"{path} is a zip archive, as a torch checkpoint is")
+          PYTHON
+
       - name: Download the checkpoints
         id: checkpoints
+        if: github.event.inputs.checkpoint_url == ''
         continue-on-error: true
         uses: actions/download-artifact@v4
         with:

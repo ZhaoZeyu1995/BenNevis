@@ -1,0 +1,207 @@
+"""
+The decode-only lane: decoding a saved checkpoint instead of training one.
+
+**Why it exists.** Every decoding measurement this project has made had
+to be bought with a training run first, and four of those runs were
+cancelled at the ceiling *after* paying for the training -- run
+45202289714 with only stage 10 outstanding, 45511013199 with 900 of 1,089
+utterances decoded, 45715720923 with 600, and 46547870718 after four
+epochs at 75.7 minutes each. A mini-librispeech epoch costs 20 to 76
+minutes and the spread is the runner's, so whether the decode fits
+afterwards is decided by which machine GitHub hands out.
+
+With `checkpoint_url` set the `train` job is skipped outright and
+`decode` fetches a `best.pt` from a URL -- a release asset being the
+intended source. The run then costs the rebuild plus the decode, about
+twenty minutes, and the model does not move between runs, which is what
+makes two decoder measurements comparable by construction rather than by
+argument.
+
+**What these tests pin** is not that the lane works -- a dispatch says
+that -- but the four ways it could silently decode the wrong thing, or
+report success having decoded nothing.
+
+Authors:
+    * Zeyu Zhao (The University of Edinburgh) 2026
+"""
+
+from pathlib import Path
+
+import pytest
+
+yaml = pytest.importorskip("yaml")
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "nightly.yml"
+
+
+def workflow():
+    return yaml.safe_load(WORKFLOW.read_text())
+
+
+def triggers():
+    """
+    YAML 1.1 reads a bare `on` as the boolean true, so a workflow's
+    triggers live under `True`.
+    """
+    parsed = workflow()
+    return parsed[True] if True in parsed else parsed["on"]
+
+
+def inputs():
+    return triggers()["workflow_dispatch"]["inputs"]
+
+
+def job(name):
+    return workflow()["jobs"][name]
+
+
+def step(job_name, fragment):
+    for candidate in job(job_name)["steps"]:
+        if fragment in (candidate.get("name") or ""):
+            return candidate
+    raise AssertionError(f"no step of {job_name} whose name contains {fragment!r}")
+
+
+class TestTheInputsExist:
+    def test_both_inputs_are_declared(self):
+        assert "checkpoint_url" in inputs()
+        assert "checkpoint_exp" in inputs()
+
+    def test_the_url_defaults_to_empty_so_the_nightly_is_unchanged(self):
+        """
+        The scheduled run passes no inputs, so an input that defaulted to
+        a URL would turn every nightly into a decode-only run and stop
+        training altogether.
+        """
+        assert inputs()["checkpoint_url"]["default"] == ""
+        assert not inputs()["checkpoint_url"].get("required")
+
+    def test_the_experiment_name_is_stated_rather_than_derived(self):
+        """
+        `exp/<name>/checkpoints/best.pt` is where stage 6 looks, and a
+        checkpoint placed under the wrong name decodes against another
+        topology's graph -- **wrong rather than broken**, the shape this
+        repository keeps recording. So it is an input with a default
+        rather than something assembled from `topos`, which may be blank
+        and then means every topology.
+        """
+        assert inputs()["checkpoint_exp"]["default"] == "rnnp-ctc"
+
+
+class TestTrainIsSkippedRatherThanShortCircuited:
+    """
+    **Skipped at the job, not inside a step.** An early `exit 0` in `Run
+    the recipe` would still pay for the image pull and the corpus
+    download, which on mini-librispeech is 458MiB and has been measured
+    at 68 KB/s from openslr -- so a decode-only run would cost most of an
+    hour before decoding anything.
+    """
+
+    def test_the_train_job_is_conditioned_on_the_url_being_absent(self):
+        condition = job("train").get("if")
+        assert condition, "the train job has no `if`, so it runs even for a decode"
+        assert "checkpoint_url" in condition
+        assert "''" in condition or '""' in condition
+
+    def test_decode_still_runs_when_train_is_skipped(self):
+        """
+        `needs: train` with `if: always()` is what makes a skipped
+        training job leave the decode running. Without `always()` a
+        skipped dependency skips the dependent, and the lane would do
+        nothing at all while reporting success.
+        """
+        assert job("decode")["needs"] == "train"
+        assert "always()" in job("decode")["if"]
+
+
+class TestTheTwoCheckpointSourcesAreExclusive:
+    """
+    One checkpoint, from one place. Both steps writing into
+    `artefacts/checkpoints` would let an artefact overwrite the saved
+    checkpoint, or the reverse, and the WER would be of a model nobody
+    chose.
+    """
+
+    def test_the_saved_checkpoint_is_fetched_only_when_asked_for(self):
+        assert step("decode", "Download the saved checkpoint")["if"] == (
+            "github.event.inputs.checkpoint_url != ''"
+        )
+
+    def test_the_artefact_is_downloaded_only_when_no_url_was_given(self):
+        assert step("decode", "Download the checkpoints")["if"] == (
+            "github.event.inputs.checkpoint_url == ''"
+        )
+
+    def test_they_write_the_layout_the_placement_step_reads(self):
+        """
+        `Place the checkpoints` globs `artefacts/checkpoints/*/best.pt`
+        and takes the exp name from the directory. The saved checkpoint
+        therefore has to land in that shape, or the placement step finds
+        nothing, reports `placed 0 checkpoint(s)`, and stages 6 to 10
+        skip -- a decode-only run that decodes nothing and succeeds.
+        """
+        saved = step("decode", "Download the saved checkpoint")["run"]
+        assert "artefacts/checkpoints/${EXP}" in saved
+        assert "best.pt" in saved
+        placement = step("decode", "Place the checkpoints")["run"]
+        assert "artefacts/checkpoints/*/best.pt" in placement
+
+
+class TestADownloadThatIsNotACheckpointFails:
+    """
+    **Three guards, because each catches what the others cannot.** The
+    failure being defended against is not a dead URL but a live one
+    serving the wrong thing: without `--fail`, curl writes a 404 page to
+    `best.pt` and exits 0, the placement step copies it, and torch fails
+    several minutes later inside stage 6 with an unpickling error that
+    names nothing.
+
+    All three were exercised against real servers while this was written:
+    a 404 on github.com exits 56, a 200 serving 16 bytes trips the size
+    guard, and a 200 serving 2MB of non-zip trips the zip check.
+    """
+
+    @pytest.fixture
+    def script(self):
+        return step("decode", "Download the saved checkpoint")["run"]
+
+    def test_curl_refuses_an_http_error(self, script):
+        assert "--fail" in script, (
+            "curl without --fail writes the error page to best.pt and "
+            "exits 0, so a dead URL becomes an unpickling error in stage 6"
+        )
+
+    def test_it_follows_redirects(self, script):
+        """
+        A release asset is served as a redirect to a storage host, so
+        without this the download is a few hundred bytes of nothing --
+        which the size guard would then catch, one step too late to be
+        readable.
+        """
+        assert "--location" in script or " -L" in script
+
+    def test_a_small_body_is_refused(self, script):
+        assert "-lt 1000000" in script
+        assert "::error::" in script
+
+    def test_the_file_is_checked_for_being_a_torch_checkpoint(self, script):
+        """
+        `is_zipfile`, because a torch checkpoint is a zip archive and this
+        job has no torch outside the container. It is the cheapest check
+        that separates a checkpoint from anything else a web server might
+        serve at the right size.
+        """
+        assert "zipfile" in script and "is_zipfile" in script
+
+    def test_the_step_cannot_pass_by_ignoring_a_failure(self, script):
+        assert "set -euo pipefail" in script
+        assert "|| true" not in script
+        assert (
+            step("decode", "Download the saved checkpoint").get("continue-on-error")
+            is not True
+        ), (
+            "the saved-checkpoint download is the whole point of a "
+            "decode-only run; allowing it to fail would decode nothing "
+            "and report success"
+        )
