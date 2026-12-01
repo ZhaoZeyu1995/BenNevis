@@ -3432,6 +3432,59 @@ cannot be asserted in tier 1b and the failure modes can.
   word error rate and `NF-1` is the *sentence* error rate. Reading the wrong
   one gives 3.4 where the answer is 0.4 — a plausible-looking number, and a
   mistake made once while comparing the two decoders by hand.
+- **A comment explaining a measured decision broke the command the
+  decision was in, and the nightly died 90 seconds in.** #151 moved the
+  training container to `OMP_NUM_THREADS=2` and wrote the measurement up
+  beside it -- *between two `-e` flags of the backslash-continued
+  `docker run`*. Bash joins a continued line to the next one, so
+  `-e WANDB_MODE=disabled \` plus a `#` line is one line whose remainder
+  is a comment: the image and `./run.sh` were never passed, docker said
+  `'docker run' requires at least 1 argument`, and `bash -e` took the
+  step down. Run 46739439399, the scheduled nightly of 1 December, failed
+  in **3m44s**, and `decode and compare` then failed its ledger gate
+  correctly, having been handed no `exp/` at all -- so two failing jobs,
+  one cause, and **neither of them where the cause was**.
+  Three things about it are worth more than the backslash.
+  **It got through thirteen green checks, because no tier runs the
+  nightly's shell.** Tiers 1, 1b and 2 read the workflow as YAML and as
+  text; the only thing that executes that `run:` block is the nightly
+  itself, which is the job the checks exist to protect and the one they
+  cannot reach. A PR can be green and leave `master` unable to run a
+  recipe, which is the standing argument for reading a workflow's shell
+  in tier 1 rather than trusting a dispatch to find it.
+  **The test that read the setting was green throughout, and it is the
+  test that exists for exactly this setting.**
+  `test_the_two_jobs_differ_on_threads_for_a_measured_reason`, in
+  `tests/ci/test_train_probe.py`,
+  asserts `OMP_NUM_THREADS=2` by searching the step's **text** -- and the
+  text was still there, still a flag away from being a flag. That entry
+  already records this test going green while checking something it did
+  not claim, when training moved to two threads and the assertion was
+  satisfied by the *decode* job; this is the same test failing the same
+  way twice, for a different reason. **Reading a value out of a script is
+  not evidence that the script passes it**, which is the lesson
+  `--position-dependent-phones` taught one stage down and `--compress`
+  taught in the feature gate.
+  **And the mechanism is the one this file keeps collecting.** `|| exit 1`
+  that bound to the `echo`, `| tee` that made a gate unable to fail,
+  `grep` under `pipefail` that failed a passing run, `"G.fst" in name`
+  matching `LG.fst.txt`, `--compile-fsts` reading as a binary called
+  `fsts` -- every one a shell or string detail deciding whether something
+  meant anything, and this is the first of them to stop a command
+  running at all.
+  `tests/ci/test_workflow_shell.py` pins the property the defect broke,
+  over every `run:` block of every workflow: **a line ending in a
+  backslash must be continued by a command and not by a comment.** The
+  detector's two answers are pinned on text written inside the test, so a
+  matcher that found nothing could not make it vacuous -- the shape the
+  `G.fst` gate needed -- and a paired assertion requires
+  `OMP_NUM_THREADS` to appear only as an `-e` flag or inside a comment,
+  which is the distinction the text search could not make. Verified both
+  ways: reverting the fix fails it at the exact line, and the step run
+  against a `docker` stub now receives **20 arguments including the image
+  and `./run.sh`** against none before.
+  The comment itself is kept, above the command, and says why it lives
+  there.
 - **A container writing into the workspace writes as root.** The nightly's
   capture step runs in Docker, and anything it creates is root-owned, after
   which a later host-side step cannot write there. That is how the scores
