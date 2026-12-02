@@ -326,3 +326,61 @@ class TestAMultiRankReadingIsNotComparable:
         assert pointed_at_the_repository.corpus() == "mini_librispeech"
         pointed_at_the_repository.RECIPE = "egs/yesno/asr"
         assert pointed_at_the_repository.corpus() == "yesno"
+
+
+class TestTheOverridesReachTheRecipe:
+    """
+    `HYDRA_OPTS` exists so that tuning needs no commit per experiment,
+    and it is only worth having if the overrides actually arrive.
+
+    Asserted on the argument list `training_command` builds rather than
+    on the constant, which is the lesson `--compress` and
+    `--position-dependent-phones` both taught: reading a value out of a
+    harness is not evidence that the harness passes it. A kernel that
+    held the overrides and dropped them would train the shipped
+    configuration and report a WER against settings it never used --
+    worse than failing, because the number would look like a result.
+    """
+
+    def test_an_override_is_passed_to_stage_five(self, kernel, monkeypatch):
+        monkeypatch.setattr(kernel, "HYDRA_OPTS", ("opts.0.kwargs.lr=1e-3",))
+        command = kernel.training_command(1)
+        assert "--hydra_opts" in command
+        value = command[command.index("--hydra_opts") + 1]
+        assert "opts.0.kwargs.lr=1e-3" in value
+
+    def test_the_epoch_count_survives_an_override(self, kernel, monkeypatch):
+        # The two share one `--hydra_opts` string, so an override that
+        # replaced it rather than joining it would silently restore the
+        # recipe's own `max_epochs` -- a long run quietly becoming a
+        # short one.
+        monkeypatch.setattr(kernel, "HYDRA_OPTS", ("data.max_sum_dur=200.0",))
+        monkeypatch.setattr(kernel, "MAX_EPOCHS", 40)
+        value = kernel.training_command(1)[
+            kernel.training_command(1).index("--hydra_opts") + 1
+        ]
+        assert "trainer.max_epochs=40" in value
+        assert "data.max_sum_dur=200.0" in value
+
+    def test_no_override_leaves_one_argument(self, kernel, monkeypatch):
+        # The default has to be exactly what every run before this
+        # produced, or the lever changes the shipped behaviour as well as
+        # enabling a sweep.
+        monkeypatch.setattr(kernel, "HYDRA_OPTS", ())
+        monkeypatch.setattr(kernel, "MAX_EPOCHS", 8)
+        value = kernel.training_command(1)[
+            kernel.training_command(1).index("--hydra_opts") + 1
+        ]
+        assert value == "trainer.max_epochs=8"
+
+    def test_an_override_may_not_contain_a_space(self, kernel, monkeypatch):
+        # `run.sh` interpolates ${hydra_opts} unquoted, so a space splits
+        # one override into two arguments and Hydra rejects the second.
+        # Pinned because the failure is at the far end of a push, an
+        # install and a corpus download.
+        monkeypatch.setattr(kernel, "HYDRA_OPTS", ("+trainer.spec_augment={a:1,b:2}",))
+        value = kernel.training_command(1)[
+            kernel.training_command(1).index("--hydra_opts") + 1
+        ]
+        for token in value.split():
+            assert "=" in token, f"{token!r} is not a key=value override"

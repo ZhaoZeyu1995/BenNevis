@@ -45,6 +45,18 @@ nj=8
 # one checkpoint, both decodes from the same posteriors. `inf` is the
 # unbounded closure, which is what the comparison was against.
 closure_beams="default"
+# Which acoustic scales stage 10 decodes at, the same shape as
+# `closure_beams` and for the same reason: an extra decode of the **same
+# posteriors** beside the one the ledger gate reads, so a comparison is
+# of two weightings rather than of two training runs. `default` is the
+# only entry by default and passes no flag, so the stage does exactly
+# one decode at `decode_k2.py`'s 1.0 as it always has.
+#
+# It is worth sweeping because 1.0 came from `decode_faster.sh` and has
+# never been examined, while every reading taken at it deletes 19.4% of
+# the reference words. The directory gains an `_as<scale>` suffix only
+# when a scale is named, so the gate's own path is untouched.
+acoustic_scales="default"
 # Whether stage 11 decodes against Kaldi's own TLG as well, which is how
 # the search is measured with the graph held identical. Off by default: it
 # is a second full decode of the same posteriors, and it needs OpenFST.
@@ -272,23 +284,42 @@ if [ ${stage} -le 10 ] && [ ${stop_stage} -ge 10 ]; then
             # than an accuracy one.
             for cb in ${closure_beams}; do
                 cb_opt=""
-                out="exp/${model}-${topo}/dec_k2_${x}"
+                cb_tag=""
                 if [ "${cb}" != "default" ]; then
                     cb_opt="--closure-beam ${cb}"
-                    out="${out}_cb${cb}"
+                    cb_tag="_cb${cb}"
                 fi
-                echo "$0: stage 10: k2 decode, closure beam ${cb}"
-                python3 run/decode_k2.py \
-                    data/${x} data/lang_test_tgsmall_${topo} \
-                    exp/${model}-${topo}/pred_${x} "${out}" \
-                    --lexicon data/local/dict_nosp/lexicon.txt \
-                    --arpa data/local/lm/lm_tgsmall.arpa.gz \
-                    --topo ${topo} \
-                    --nj ${nj} \
-                    --sil_prob 0.5 \
-                    --position_dependent_phones \
-                    ${cb_opt} \
-                    || { echo "$0: decode_k2.py failed for ${topo}/${x} at closure beam ${cb}" >&2; exit 1; }
+                # One decode per acoustic scale, for the same reason and
+                # from the same posteriors. `default` passes no flag and
+                # so decodes at `decode_k2.py`'s 1.0, which is the only
+                # scale this project has ever decoded at -- it was
+                # inherited from `decode_faster.sh` and never swept,
+                # while the readings it produced run at a 19.4% deletion
+                # rate. A scale above one trusts the acoustics more
+                # relative to the grammar, which is the direction a
+                # deletion-heavy lattice wants.
+                for as in ${acoustic_scales}; do
+                    as_opt=""
+                    as_tag=""
+                    if [ "${as}" != "default" ]; then
+                        as_opt="--acoustic_scale ${as}"
+                        as_tag="_as${as}"
+                    fi
+                    out="exp/${model}-${topo}/dec_k2_${x}${cb_tag}${as_tag}"
+                    echo "$0: stage 10: k2 decode, closure beam ${cb}, acoustic scale ${as}"
+                    python3 run/decode_k2.py \
+                        data/${x} data/lang_test_tgsmall_${topo} \
+                        exp/${model}-${topo}/pred_${x} "${out}" \
+                        --lexicon data/local/dict_nosp/lexicon.txt \
+                        --arpa data/local/lm/lm_tgsmall.arpa.gz \
+                        --topo ${topo} \
+                        --nj ${nj} \
+                        --sil_prob 0.5 \
+                        --position_dependent_phones \
+                        ${cb_opt} \
+                        ${as_opt} \
+                        || { echo "$0: decode_k2.py failed for ${topo}/${x} at closure beam ${cb}, acoustic scale ${as}" >&2; exit 1; }
+                done
             done
         done
     done

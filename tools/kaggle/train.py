@@ -61,7 +61,7 @@ import sys
 import time
 import urllib.request
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 #: Where the k2 CUDA wheels are listed. Scraped rather than guessed, for
 #: the reason `smoke.py` gives: the CUDA minor version k2 builds against
@@ -88,6 +88,27 @@ MAX_EPOCHS = 20
 #: than read out of `run.sh`, because `recog_sets` is a shell variable in
 #: a file this kernel never sources.
 RECOG_SET = "test_yesno"
+
+#: Extra Hydra overrides for stage 5, one `key=value` to an entry.
+#: Substituted at push time like the constants around it.
+#:
+#: **This exists so that tuning the recipe does not need a commit per
+#: experiment.** The kernel clones a branch, so a change to
+#: `conf/model/*.yaml` or `conf/opts/default.yaml` has to be pushed to
+#: GitHub before a run can see it -- which makes a learning-rate sweep
+#: four commits of configuration nobody wants in the history. An
+#: override travels in this file instead, which *is* pushed directly to
+#: Kaggle, so the repository records the settings that were adopted
+#: rather than every one that was tried.
+#:
+#: Two things to know before writing one. `run.sh` interpolates
+#: `${hydra_opts}` **unquoted**, so each space-separated token becomes
+#: its own argument and a value may not contain a space -- write a dict
+#: as `{a:1,b:2}` with none. And a key the configuration does not
+#: already have needs Hydra's `+` prefix, which is how SpecAugment is
+#: turned on: it ships commented out, so it is an addition rather than
+#: an override.
+HYDRA_OPTS: Tuple[str, ...] = ()
 
 #: How many ranks to train and predict with. **0 means every GPU the
 #: session was given**, which on Kaggle is two T4s -- the recipes default
@@ -282,7 +303,7 @@ def training_command(world: int) -> List[str]:
         "--topos",
         TOPOS,
         "--hydra_opts",
-        f"trainer.max_epochs={MAX_EPOCHS}",
+        " ".join((f"trainer.max_epochs={MAX_EPOCHS}",) + tuple(HYDRA_OPTS)),
     ]
 
 
