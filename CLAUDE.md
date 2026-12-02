@@ -1735,6 +1735,40 @@ reading**: it is arm64 against CI's x86-64, torch 2.15 against 2.11, and
 a 210,000-arc graph against 43 million. The ratio is what transfers and
 the seconds are not, so the figure to quote is 1.70x on the probe until a
 dispatch says otherwise.
+
+**A dispatch has said otherwise, and the crossover is a reading now.**
+Three decode-only runs of the released `mini-librispeech-ctc-ep8`
+against the real 43,263,880-arc graph, **whole stage against whole
+stage** -- our stage 10 including its 55s graph build, Kaldi's stage 7
+including its scoring -- at `--nj 8`:
+
+| run | CPU | our stage 10 | `decode-faster` | ratio |
+| --- | --- | --- | --- | --- |
+| 46771339464, master **less** #157 | EPYC 7763 | 766.3s | 574.7s | 1.33x slower |
+| 46875712189, master | EPYC 7763 | **383.2s** | 426.5s | **1.11x quicker** |
+| 46875768300, master | EPYC **9V74** | **314.4s** | 411.6s | **1.31x quicker** |
+
+So the Python lane is quicker than Kaldi's on CI, measured twice on two
+processor models, and this is no longer the search alone against a whole
+stage -- the comparison that used to flatter us is not needed.
+**And #157 is worth 2.15x raw and about 1.60x like for like, so the
+1.70x was slightly optimistic rather than conservative.** The search
+went 703.4s to 326.9s on the same processor model, which is 2.15x --
+but `decode-faster` ran that second runner 1.35x quicker too, 574.7s
+against 426.5s, so normalising by Kaldi's own stage gives 1.224 of it
+down to 0.766, which is **1.60x**. Quoting the 2.15x would be the
+hoist reading and the 20x reading over again: *this file's own rule is
+that a ratio between two runs is not a measurement of what changed
+between them until something held still is divided out*, and Kaldi's
+stage is the thing held still.
+**The dropout fix costs the search nothing, which closes the confound
+that arithmetic would otherwise have.** Run 46766812327 searched in
+265.2s with dropout on and 46875768300 in 263.7s with it off, same
+processor model and same checkpoint -- so the 2.15x is #157's and not
+sharper posteriors', *despite* the search being 11x sensitive to
+posterior sharpness and the fix moving every posterior. That is the
+one measurement that had to exist before #157 could be credited with
+any of it.
 **Two hypotheses were killed on the way, and the first is the
 instructive one.** Storing the hot arrays in the dtype the search wants,
 so the per-frame `.double()` and `.long()` conversions vanish, is
@@ -1969,6 +2003,9 @@ against 69.5%, closer than the 0.04 the previous run gave and on a
 different checkpoint. Our lane on our own graph is **1.25x** of
 `decode-faster`'s stage -- an upper bound, since 491.9s is the whole
 Kaldi stage including its scoring where 615.9s is our search alone.
+**That 1.25x is superseded**: with #157 in, the same comparison on the
+same graph reads 1.11x and 1.31x the *other* way, whole stage against
+whole stage -- see the crossover table above.
 The sixth checkpoint on which the Python search wins by deleting less,
 and the second on which a graph effect is isolated.
 Neither WER is a ledger reading: `train` was cancelled at its ceiling
