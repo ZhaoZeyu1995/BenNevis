@@ -2163,6 +2163,52 @@ corpus. Two runs would make a band that was a guess written down.
 historical record, and the comparison against it is what showed that
 dropping pitch cost three word errors in total.
 
+**yesno has a third reading, and two of its eight gates are tightened
+on it.** Run 46750079044 scored **eight word errors of 1,856** -- level
+with the last Kaldi-pipeline run and one better than the first
+Python-pipeline one -- with all eight topologies inside their gates and
+`sclite` agreeing with `BenNevis.utils.scoring` on every one. Both jobs
+ran the single digest `495c5a3e`, so #147's fix has now held on two
+consecutive runs.
+The three readings per topology, in run order -- 46139958942,
+46155782177 and 46750079044:
+
+| topology | | | | |
+| --- | --- | --- | --- | --- |
+| `2state` | 0.43 | 0.43 | 0.43 | identical |
+| `2state-1` | 0.43 | 0.43 | 0.43 | identical |
+| `3state-skip` | 0.00 | 0.43 | 0.00 | moved |
+| `3state-skip-1` | 0.43 | 0.00 | 0.43 | moved |
+| `3state-skip-2` | 0.86 | 0.86 | 0.86 | identical |
+| `ctc` | 0.00 | 0.00 | 0.00 | identical |
+| `mmictc` | 0.43 | 0.86 | 0.86 | moved |
+| `mmictc-1` | 0.86 | 0.86 | 0.43 | moved |
+
+**Four moved by exactly one error and in both directions**, which is the
+training variation this corpus has shown since the first re-capture and
+not a pipeline difference.
+The rule is written into the ledger so the next reading applies the same
+one: the worst of the three readings plus **two** errors where all three
+agree, plus **three** where any moved, never widening, and **only when
+the move is worth at least one word error**. That last clause is what
+stopped `mmictc-1` moving 2.16 to 2.15 -- a change of 0.01 on a corpus
+whose resolution is 0.43 is rounding dressed up as a decision, and it
+would have read in the diff as a tightening. So `2state` goes 1.72 to
+1.29, `ctc` goes 1.29 to 0.86, and the other six stand: four are already
+at or below what the rule gives, which is itself worth knowing, since the
+old gates were measured-plus-three against the *83-dimensional*
+measurement and some were tighter than anyone had checked.
+**What was deliberately not done is add `other_runs` and `spread` to this
+ledger.** Those fields were designed for mini-librispeech, which has one
+topology, and `test_the_gate_covers_the_spread_it_recorded` requires
+*every* topology's allowance to exceed `spread["points"]`. On eight
+topologies the "spread" would be the difference between the best and
+worst *topology* -- 0.86 points, nothing to do with run-to-run variation
+-- and every gate would be coupled to it. A field whose meaning changes
+with the corpus is worse than no field, so the readings are recorded in
+the ledger's own comment and here instead, and extending the schema is a
+decision rather than something done in passing.
+
 **There are two ledgers now, and they are discovered rather than listed.**
 `tests/recipes/test_ledger.py` had yesno's path as a module constant, which
 is the shape that left mini-librispeech's captured reference unread until
