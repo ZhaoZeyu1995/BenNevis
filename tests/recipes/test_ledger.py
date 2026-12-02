@@ -218,6 +218,27 @@ class TestEveryLedger:
             for key in ("run", "date", "image"):
                 assert run.get(key), key
             assert "@sha256:" in run["image"]
+            if run.get("decode_only"):
+                # **A decode-only reading has no curve to record, and
+                # that is the point of it.** The nightly's
+                # `checkpoint_url` input skips `train` at the job, so
+                # such a run trains nothing and its WER is a reading of
+                # the search against fixed weights. Demanding
+                # `valid_loss` here would force the entry either to omit
+                # the run or to copy the checkpoint's curve into it, and
+                # the second is worse: it would read as this run's
+                # measurement. What is required instead is the one thing
+                # that makes the reading interpretable at all -- which
+                # checkpoint it decoded.
+                assert run.get("checkpoint"), (
+                    f"{run['run']} is decode-only and names no checkpoint, "
+                    f"so its WER cannot be attributed to any weights"
+                )
+                assert "valid_loss" not in run, (
+                    f"{run['run']} is decode-only but records a loss curve; "
+                    f"it trained nothing, so the curve is another run's"
+                )
+                continue
             losses = run["valid_loss"]
             assert len(losses) == run["epochs"]
             assert_the_curve_falls_to_its_minimum(losses, run["best_epoch"], run["run"])
@@ -413,6 +434,80 @@ class TestMiniLibrispeech:
                 100.0 * run["breakdown"]["deletions"] / ledger["reference_words"]
                 < run["kaldi_breakdown"]["deletions"]
             ), run["run"]
+
+    def test_a_decode_only_anchor_names_its_checkpoint(self, ledger):
+        """
+        The anchor is a decode of the released
+        models/mini-librispeech-ctc-ep8 rather than a run that trained
+        its own model, so `measured_wer` is a reading of the search
+        against fixed weights. Without the checkpoint recorded that
+        number cannot be attributed to anything, and the ledger would
+        read as though the recipe had been run end to end.
+        """
+        measured = ledger["measured"]
+        if not measured.get("decode_only"):
+            pytest.skip("the anchor trained its own checkpoint")
+        assert measured.get("checkpoint"), (
+            "the anchor is decode-only and names no checkpoint, so its "
+            "WER cannot be attributed to any weights"
+        )
+        assert "releases/download/" in measured["checkpoint"], (
+            "the checkpoint must be a durable URL: a CI artefact is "
+            "retained for seven days and `checkpoints` for seven, so a "
+            "link to one makes the anchor unreproducible within a week"
+        )
+
+    def test_the_fix_improved_every_superseded_reading(self, ledger):
+        """
+        **The claim the re-anchoring rests on, asserted rather than
+        written down.** Every reading in `superseded_runs` was taken
+        with dropout active at prediction time -- `F.dropout`'s
+        `training` argument defaults to True and `RNNP.forward` did not
+        pass it -- so each was measured with 10% of the encoder's
+        inter-layer activations zeroed. Removing noise from the
+        posteriors cannot make the search worse, so every superseded
+        reading must be at or above the new anchor, on both decoders.
+
+        This is also what stops the block being data nothing reads,
+        which is this repository's most-repeated defect: a committed
+        reference that no test looks at.
+        """
+        superseded = ledger.get("superseded_runs")
+        assert superseded, "mini-librispeech records no superseded runs"
+        runs = superseded["runs"]
+        assert runs, "the superseded block is empty"
+        assert superseded.get("reason"), (
+            "a superseded reading without a recorded reason is "
+            "indistinguishable from one deleted because it was awkward"
+        )
+        for run in runs:
+            entry = ledger["topologies"][run["topology"]]
+            assert run["wer"] >= entry["measured_wer"], (
+                f"{run['run']} scored {run['wer']}% with dropout on, which "
+                f"is better than the anchor's {entry['measured_wer']}% with "
+                f"it off -- so either the anchor or the explanation is wrong"
+            )
+            assert run["kaldi_wer"] >= entry["kaldi_wer"], (
+                f"{run['run']}'s decode-faster reading {run['kaldi_wer']}% "
+                f"beats the anchor's {entry['kaldi_wer']}%; decode-faster "
+                f"reads the posteriors and never sees our graph, so this is "
+                f"the half of the claim that cannot be our search"
+            )
+            for key in ("run", "date", "note"):
+                assert run.get(key), f"{run['run']}: {key}"
+
+    def test_the_superseded_readings_are_not_in_the_spread(self, ledger):
+        """
+        `spread` is derived from the anchor and `other_runs`, and the
+        superseded readings must not reach it: mixing a dropout-on with
+        a dropout-off reading would make "spread" a measurement of the
+        fix rather than of run-to-run variation, which is exactly the
+        confound the block exists to keep out.
+        """
+        recorded = {run["wer"] for run in ledger["superseded_runs"]["runs"]}
+        live = {run["wer"] for run in ledger["other_runs"]}
+        assert not (recorded & live) or ledger["spread"]["points"] == 0.0
+        assert ledger["spread"]["runs"] == 1 + len(ledger["other_runs"])
 
     def test_the_validation_loss_is_recorded_per_epoch(self, ledger):
         """
