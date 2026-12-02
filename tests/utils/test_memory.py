@@ -27,12 +27,17 @@ Authors:
 """
 
 import sys
+import time
+from types import SimpleNamespace
 
 import pytest
 
 from BenNevis.utils.memory import (
+    DEFAULT_RSS_INTERVAL,
     MemoryReporter,
+    PeakRss,
     count_live_objects,
+    max_rss_bytes,
     rss_bytes,
     tensor_bytes,
     trim_malloc,
@@ -242,3 +247,144 @@ class TestTrimMalloc:
         line = MemoryReporter().report("after epoch 1", trim=True)
         assert "trim unavailable" in line
         assert "after trim" not in line
+
+
+class TestPeakRss:
+    """
+    The peak sampler, which exists because a mean hides a kill.
+
+    The sampled decoder profile is the case for it: resident size
+    oscillating between about 5 and 10GiB, coming within 231MiB of the
+    runner's limit at one minute and exceeding it at the next. Every
+    reading in that profile was healthy on average.
+
+    These drive the sampler with a reader of their own rather than a real
+    process, because that is the only way to assert what it keeps. A
+    sampler that kept the *last* reading, or averaged them, would look
+    perfectly plausible against a process whose memory happens to be
+    rising.
+    """
+
+    def test_it_keeps_the_largest_reading_and_not_the_last(self):
+        # The peak is in the middle, so keeping the last or the mean both
+        # give a different answer, and neither is distinguishable from
+        # the right one on a monotonically growing process.
+        readings = iter([100, 900, 300])
+        with PeakRss(interval=0.001, reader=lambda: next(readings, 300)) as peak:
+            deadline = time.monotonic() + 1.0
+            while peak.samples < 3 and time.monotonic() < deadline:
+                time.sleep(0.005)
+        assert peak.peak == 900
+
+    def test_a_block_shorter_than_one_interval_is_still_measured(self):
+        # A row that returned None for its quickest configuration would
+        # read as a broken probe. An interval far longer than the block
+        # is how the test makes the thread's own reads impossible, so
+        # only the synchronous ones can answer. Note this does *not*
+        # distinguish the read on entry from the one on exit -- either
+        # alone satisfies it, which a mutation showed by surviving, and
+        # the test below is the one that pins the entry read.
+        with PeakRss(interval=3600.0, reader=lambda: 4242) as peak:
+            pass
+        assert peak.peak == 4242
+        assert peak.samples >= 1
+
+    def test_a_size_that_falls_during_the_block_keeps_its_earlier_peak(self):
+        # This is what the read on entry buys, and nothing else in this
+        # class covers it: memory already high when the block starts and
+        # lower by the time it ends. The probe meets exactly that, since
+        # it allocates the batch's input tensor before the sampler
+        # starts. With only the exit read this answers 10.
+        readings = [7000]
+        sampler = PeakRss(interval=3600.0, reader=lambda: readings[-1])
+        with sampler:
+            readings.append(10)
+        assert sampler.peak == 7000
+
+    def test_a_peak_at_the_very_end_is_caught(self):
+        # Where the work ends is a plausible place for the maximum -- the
+        # backward pass holds every activation at once -- so the reading
+        # on exit is not redundant with the one on entry.
+        readings = [10]
+        sampler = PeakRss(interval=3600.0, reader=lambda: readings[-1])
+        with sampler:
+            readings.append(5000)
+        assert sampler.peak == 5000
+
+    def test_an_unreadable_size_is_not_counted_as_zero(self):
+        # None means the question was not put. Counting it as a sample
+        # would report a measurement that never happened, and treating it
+        # as zero would make it the minimum of a set it is not in.
+        with PeakRss(interval=3600.0, reader=lambda: None) as peak:
+            pass
+        assert peak.peak is None
+        assert peak.samples == 0
+
+    def test_the_thread_stops_when_the_block_does(self):
+        # A sampler left running would go on reading through every later
+        # configuration, which both perturbs them and attributes their
+        # memory to this row.
+        calls = []
+        with PeakRss(interval=0.001, reader=lambda: calls.append(1) or 10):
+            deadline = time.monotonic() + 1.0
+            while len(calls) < 5 and time.monotonic() < deadline:
+                time.sleep(0.005)
+        settled = len(calls)
+        time.sleep(0.1)
+        assert len(calls) == settled
+
+    def test_the_interval_suits_the_platform(self):
+        # On Linux the reader is a /proc read and on macOS it forks `ps`,
+        # so one default cannot serve both: sampling a fork every 10ms
+        # would perturb the measurement it is taking.
+        if sys.platform.startswith("linux"):
+            assert DEFAULT_RSS_INTERVAL == 0.01
+        else:
+            assert DEFAULT_RSS_INTERVAL > 0.01
+
+
+class TestMaxRss:
+    """
+    `ru_maxrss`, which is an upper bound and not an attribution.
+
+    It is here as the cross-check on what the sampling missed between
+    reads, and its unit is the trap: kilobytes on Linux and bytes on
+    macOS. That difference has been misreported in this project before,
+    so it is pinned both ways rather than on whichever platform happens
+    to run the suite.
+    """
+
+    def test_it_reads_a_plausible_size_or_says_nothing(self):
+        value = max_rss_bytes()
+        if value is None:
+            assert sys.platform == "win32"
+        else:
+            # This interpreter has imported pytest; a few MiB is a floor
+            # no real process can be under, and it is the conversion
+            # being wrong by 1024 that this catches.
+            assert value > 4 * 2**20
+
+    def test_linux_kilobytes_become_bytes(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "linux")
+        monkeypatch.setattr(
+            "resource.getrusage",
+            lambda _who: SimpleNamespace(ru_maxrss=2048),
+        )
+        assert max_rss_bytes() == 2048 * 1024
+
+    def test_macos_bytes_stay_bytes(self, monkeypatch):
+        monkeypatch.setattr(sys, "platform", "darwin")
+        monkeypatch.setattr(
+            "resource.getrusage",
+            lambda _who: SimpleNamespace(ru_maxrss=2048),
+        )
+        assert max_rss_bytes() == 2048
+
+    def test_it_is_never_below_the_current_size(self):
+        # A high-water mark that came out under the current reading would
+        # mean the unit conversion is wrong, which is the one mistake
+        # this function exists to contain.
+        peak, now = max_rss_bytes(), rss_bytes()
+        if peak is None or now is None:
+            pytest.skip("resident size is not readable on this platform")
+        assert peak >= now

@@ -1,5 +1,5 @@
-# Where does a training epoch's time go, and do threads or batches buy
-# any of it back?
+# Where does a training epoch's time go, do threads or batches buy any of
+# it back, and how much memory does each configuration need at its peak?
 #
 # mini-librispeech costs 20 to 70.4 minutes an epoch on a CI runner with
 # no predictor -- the same AMD EPYC 7763 has given 20.1 and 70.4, a 3.5x
@@ -18,6 +18,19 @@
 #     variance was being diagnosed and never revisited.
 #   * `max_sum_dur: 30.0`, which against a mean utterance of 11.85s
 #     makes batches of one or two utterances.
+#
+# It samples peak resident size per configuration as well as time, which
+# is the other half of the same question. The training lane's cost per
+# utterance *rises* beyond batch 2 while the validation lane under
+# `no_grad` improves to batch 16, and that difference was read as the
+# backward pass's stored activations -- an inference from the two lanes'
+# timing, which the peak column turns into a reading. It is the same wall
+# that SIGKILLed three mini-librispeech runs on a 15.6GiB runner, so it
+# bears on what can be trained rather than only on what is quick. Each
+# configuration is preceded by a `malloc_trim` and the peak is reported
+# over the baseline taken after it, because glibc holds freed arenas and
+# the absolute peaks would otherwise climb across the sweep whatever the
+# encoder did.
 #
 # A BLSTM at these widths is some seven thousand small matrix-vector
 # products per utterance -- 1,185 timesteps by three layers by two
