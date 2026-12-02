@@ -191,10 +191,115 @@ class TestItMeasuresWhatTheRecipeTrains:
 
         conf = probe.read_model_conf(RECIPE)
         model = probe.build_encoder(conf, idim=8, odim=5)
-        secs = probe.time_steps(
+        reading = probe.time_steps(
             model, batch=1, frames=6, idim=8, steps=1, backward=False
         )
-        assert secs > 0, "a step cannot take no time"
+        assert reading["seconds"] > 0, "a step cannot take no time"
+
+    @pytest.mark.torch
+    def test_the_heap_is_trimmed_before_the_baseline_is_read(self):
+        """
+        The ordering that makes one row's peak comparable with another's.
+
+        glibc does not return a free block in a secondary arena to the
+        kernel of its own accord, so without the trim each row inherits
+        the previous row's released memory and the absolute peaks climb
+        across the sweep whatever the encoder does. Reading the baseline
+        first would record the inherited size as this row's own.
+
+        Driven rather than read off the source, because this file already
+        records a test that asserted a setting's presence in a script and
+        went green while the script was not passing it.
+        """
+        pytest.importorskip("torch")
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("probe", PROBE)
+        probe = importlib.util.module_from_spec(spec)
+        exec(compile(PROBE.read_text(), str(PROBE), "exec"), probe.__dict__)
+
+        calls = []
+        import BenNevis.utils.memory as memory
+
+        real_trim, real_rss = memory.trim_malloc, memory.rss_bytes
+        memory.trim_malloc = lambda: calls.append("trim")
+        memory.rss_bytes = lambda: calls.append("rss") or 1
+        try:
+            conf = probe.read_model_conf(RECIPE)
+            model = probe.build_encoder(conf, idim=8, odim=5)
+            probe.time_steps(model, batch=1, frames=6, idim=8, steps=1, backward=False)
+        finally:
+            memory.trim_malloc, memory.rss_bytes = real_trim, real_rss
+
+        assert "trim" in calls, "the heap is never trimmed"
+        assert "rss" in calls, "the baseline is never read"
+        assert calls.index("trim") < calls.index("rss"), (
+            "the baseline was read before the trim, so it carries the "
+            "previous configuration's freed arenas"
+        )
+
+    @pytest.mark.torch
+    def test_a_row_reports_its_sample_count_so_a_glance_is_visible(self):
+        """
+        A peak is only as good as the number of reads behind it, and the
+        sampler cannot see a spike shorter than its interval. Reporting
+        the count is what distinguishes a measured row from a glanced-at
+        one; a row with one sample should not read the same as a row with
+        four hundred.
+        """
+        pytest.importorskip("torch")
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("probe", PROBE)
+        probe = importlib.util.module_from_spec(spec)
+        exec(compile(PROBE.read_text(), str(PROBE), "exec"), probe.__dict__)
+
+        conf = probe.read_model_conf(RECIPE)
+        model = probe.build_encoder(conf, idim=8, odim=5)
+        sampled = probe.time_steps(
+            model,
+            batch=1,
+            frames=6,
+            idim=8,
+            steps=1,
+            backward=False,
+            rss_interval=0.001,
+        )
+        off = probe.time_steps(
+            model,
+            batch=1,
+            frames=6,
+            idim=8,
+            steps=1,
+            backward=False,
+            rss_interval=0.0,
+        )
+        assert off["peak"] is None and off["samples"] == 0, (
+            "a zero interval must not sample, which is what a platform "
+            "with no readable resident size is given"
+        )
+        if sampled["baseline"] is None:
+            pytest.skip("resident size is not readable on this platform")
+        assert sampled["samples"] >= 1
+        assert sampled["peak"] is not None and sampled["peak"] > 0
+
+    @pytest.mark.torch
+    def test_an_unreadable_size_is_reported_as_nothing_not_as_zero(self):
+        """
+        Zero MiB would read as "this configuration needed no memory" on a
+        platform where the question was never put -- the rule
+        `trim_malloc` follows for a missing `malloc_trim`, and the reason
+        it returns None rather than False.
+        """
+        pytest.importorskip("torch")
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location("probe", PROBE)
+        probe = importlib.util.module_from_spec(spec)
+        exec(compile(PROBE.read_text(), str(PROBE), "exec"), probe.__dict__)
+
+        assert probe.mib(None) is None
+        assert probe.mib(2 * 2**20) == 2
 
 
 class TestAMeasurementSurvivesTheJob:

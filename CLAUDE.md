@@ -2882,9 +2882,65 @@ cannot be asserted in tier 1b and the failure modes can.
   pass's stored activations -- a BLSTM keeps its gates for every one of
   1,185 timesteps across three layers and two directions -- and the
   limit is memory on a 16GiB runner, which is the same wall that
-  SIGKILLed three runs. Note the probe does **not** sample peak resident
-  size, so that is an inference from the lane difference rather than a
-  reading, and it is the obvious next thing to add.
+  SIGKILLed three runs.
+  **The probe samples peak resident size now, so that stops being an
+  inference.** `BenNevis.utils.memory.PeakRss` is a sampling thread
+  keeping the maximum, and each configuration reports its peak both
+  absolutely and over a baseline taken **after** a `malloc_trim` --
+  without the trim a row inherits the previous row's freed arenas and
+  the absolute peaks climb across the sweep whatever the encoder does,
+  which is this file's own glibc entry arriving in an instrument. The
+  summary prints the train-against-valid gap at the widest shared batch,
+  which is the activations figure directly: the two lanes are the same
+  encoder on the same batch and differ in the backward pass alone.
+  Four things about it are decisions rather than details.
+  **`ru_maxrss` cannot do this job and is still read once.** It is a
+  high-water mark for the whole process that never decreases, so it can
+  bound what the sampling missed between reads and can never attribute a
+  peak to one configuration of several. `max_rss_bytes` is there for the
+  cross-check alone, and its unit is **kilobytes on Linux and bytes on
+  macOS** -- converted in one place because that difference has been
+  misreported here before.
+  **The interval is per platform, because the reader is not.** On Linux
+  `rss_bytes` reads `/proc/self/statm` and 10ms is cheap; on macOS it
+  forks `ps`, so the default is 200ms and sampling a fork every 10ms
+  would perturb the measurement it is taking.
+  **`tracemalloc` would have been the wrong instrument**, for the reason
+  the trainer entry above records: it and `gc.get_objects` see only what
+  *Python* allocated, and a BLSTM's stored activations are torch's. The
+  same mistake twice would have been the instructive one.
+  **And it broke tier 1 on Windows, by patching a module Windows has
+  not got.** The unit conversion was pinned with
+  `monkeypatch.setattr("resource.getrusage", ...)`, and that form
+  resolves its target by **importing** `resource` -- so on Windows the
+  patch itself raises and the test fails on the one platform whose
+  branch it was checking. A stub in `sys.modules` has no such problem
+  and covers all three branches everywhere, Windows's `None` included.
+  Reproduced locally by making `resource` unimportable, which is the
+  same technique `tests/decode/test_pipeline.py` uses for k2 and the
+  only way to test a platform one is not on. This is the third Windows
+  tier 1 breakage of the same shape as `as_posix()` and the executable
+  bit, and the rule they share now has a second half: **a property one
+  platform cannot represent should be asserted where it is stored -- and
+  a test for a platform's own branch must not need that platform's
+  modules to exist.**
+  The same test also asserted `sys.platform == "win32"` where the figure
+  is None, which names the platform we expect it on rather than the
+  condition it depends on; it requires `import resource` to fail
+  instead, so a Linux build that silently lost `resource` cannot pass.
+  **What it cannot see is a peak shorter than the interval**, so the
+  sample count is reported per row -- a row with one sample has been
+  glanced at rather than measured, and nothing else would distinguish it
+  from a row with four hundred.
+  **And a mutation survived these tests twice before the design was
+  right.** `PeakRss` reads once on entry so that a block shorter than one
+  interval still yields a figure, and deleting that read went on passing,
+  because the sampling thread's first action was also a read and it
+  happened to be scheduled in time. The thread waits *before* its first
+  read now, which makes the entry read the only one such a block gets and
+  turns a race into a test. The test that pins it is the one where memory
+  is high at the start and lower at the end -- the probe's own case,
+  since it allocates the batch's input tensor before the sampler starts.
   Two consequences for the recipes. `val_batch_size` is **16** on
   mini-librispeech, which validates 1,089 utterances and was doing so
   one at a time -- more steps than its 894 training steps -- worth 3.0x

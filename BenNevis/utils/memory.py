@@ -52,9 +52,10 @@ import gc
 import os
 import subprocess
 import sys
+import threading
 import warnings
 from collections import Counter
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 __all__ = [
     "rss_bytes",
@@ -153,6 +154,157 @@ def rss_bytes() -> Optional[int]:
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     return None
+
+
+class PeakRss:
+    """
+    The highest resident size seen while a block of work runs.
+
+    `rss_bytes` is deliberately the *current* size, so it says nothing
+    about a transient peak -- and a transient peak is exactly what decides
+    whether a configuration fits on a 15.6GiB runner. Three
+    mini-librispeech runs were SIGKILLed by one, and the sampled profile
+    of the decoder showed a resident size oscillating between about 5 and
+    10GiB that came within 231MiB of death at one minute and died at the
+    next. A mean would have reported both minutes as healthy.
+
+    `resource.getrusage`'s `ru_maxrss` is the obvious alternative and
+    cannot do this job: it is a high-water mark for the whole process that
+    never decreases, so it cannot attribute a peak to one configuration of
+    several measured in sequence. It is still worth reading **once** at
+    the end, as an upper bound on what the sampling missed, and
+    `max_rss_bytes` is here for that.
+
+    **What this cannot see, stated because it bounds every conclusion
+    drawn from it: a peak shorter than the sampling interval.** The
+    sampler is a thread, so it observes the process between reads and a
+    spike that allocates and frees inside one interval is invisible. That
+    is why `samples` is reported alongside `peak`: a row with few samples
+    has not been measured so much as glanced at. Comparing `peak` with
+    `max_rss_bytes` at the end is the cheap check on whether anything was
+    missed overall.
+
+    The interval has to suit the reader, which is not uniform across
+    platforms: on Linux `rss_bytes` reads `/proc/self/statm`, which is
+    cheap enough to poll every few milliseconds, while on macOS it forks
+    `ps`, which is not. Pass an interval that suits the platform rather
+    than taking a default as portable -- `DEFAULT_RSS_INTERVAL` is the
+    per-platform suggestion.
+
+    Arguments
+    ---------
+    interval: float
+        Seconds between reads.
+    reader: Callable[[], Optional[int]]
+        How to read the current resident size. Injected so the sampler
+        can be tested without a real process to grow, which is the only
+        way to assert that it keeps the *maximum* rather than the last or
+        the mean.
+
+    Attributes
+    ----------
+    peak: Optional[int]
+        The largest reading taken, or None if none succeeded.
+    samples: int
+        How many readings succeeded, so an undersampled block is visible
+        rather than silently reported as a measurement.
+    """
+
+    def __init__(
+        self,
+        interval: float = 0.01,
+        reader: Callable[[], Optional[int]] = rss_bytes,
+    ) -> None:
+        self.interval = interval
+        self.reader = reader
+        self.peak: Optional[int] = None
+        self.samples = 0
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def _observe(self) -> None:
+        """Take one reading and keep it if it is the largest so far."""
+        value = self.reader()
+        if value is None:
+            return
+        self.samples += 1
+        if self.peak is None or value > self.peak:
+            self.peak = value
+
+    def _run(self) -> None:
+        # It waits before its first read rather than after, because the
+        # read on entry has already taken one. The other order makes the
+        # entry read a duplicate of the thread's first -- which was the
+        # original shape here, and a mutation deleting the entry read
+        # survived the tests twice because of it, the thread happening to
+        # be scheduled in time. With this order the entry read is the
+        # only one a block shorter than an interval gets, and losing it
+        # fails a test rather than opening a race.
+        #
+        # `wait` rather than `sleep` so stopping does not have to pay out
+        # the rest of an interval; it returns True once the flag is set,
+        # which is the loop's exit.
+        while not self._stop.wait(self.interval):
+            self._observe()
+
+    def __enter__(self) -> "PeakRss":
+        # Sampled once before the thread starts, so a block shorter than
+        # one interval still yields a reading rather than None -- a probe
+        # that reports nothing for its quickest row looks broken -- and
+        # so that memory already resident when the block begins is
+        # counted. The probe allocates its input tensor before this
+        # point, which is exactly that case.
+        self._observe()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)
+            self._thread = None
+        # And once after, for the same reason: the peak may well be where
+        # the work ended.
+        self._observe()
+
+
+#: Seconds between resident-size reads, per platform, because the reader
+#: is not equally cheap everywhere -- `/proc/self/statm` on Linux against
+#: a forked `ps` on macOS. Sampling a fork every 10ms would perturb the
+#: measurement it is taking.
+DEFAULT_RSS_INTERVAL = 0.01 if sys.platform.startswith("linux") else 0.2
+
+
+def max_rss_bytes() -> Optional[int]:
+    """
+    The whole process's peak resident size, as the kernel recorded it.
+
+    This is `ru_maxrss`, which never decreases -- so it is an upper bound
+    on everything that has run, useful as a cross-check on `PeakRss` and
+    useless for attributing a peak to one configuration of several.
+
+    **The unit differs by platform**: `ru_maxrss` is kilobytes on Linux
+    and bytes on macOS. That difference has been misreported in this
+    project before, which is why the conversion lives here once rather
+    than at each call site.
+
+    Returns
+    -------
+    peak: Optional[int]
+        Peak resident size in bytes, or None where `resource` is absent,
+        which is Windows.
+    """
+    try:
+        import resource
+    except ImportError:
+        # Windows has no `resource`. None rather than a guess: a zero
+        # would read as "nothing was resident".
+        return None
+    usage = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    if sys.platform == "darwin":
+        return int(usage)
+    return int(usage) * 1024
 
 
 def trim_malloc() -> Optional[bool]:
