@@ -1621,6 +1621,79 @@ its five fail against the shipped code. Nothing could have caught this
 by reading the call site, because the call site looks correct -- the
 default is in the callee.
 
+**And the fix is measured on both decoders, on one checkpoint, with the
+decode now byte-reproducible.** Two identical decode-only dispatches of
+the released `models/mini-librispeech-ctc-ep8` -- runs **46875712189**
+and **46875768300**, the first on an AMD EPYC 7763 and the second on an
+AMD EPYC **9V74**:
+
+| | dropout on | dropout off | gain |
+| --- | --- | --- | --- |
+| our search | 47.52% | **46.56%** | 0.96 points |
+| sub / del / ins | 5,322 / 4,085 / 163 | 5,295 / **3,913** / 168 | |
+| `decode-faster` | 49.7% | **48.5%** | 1.2 points |
+
+That is the cleanest statement of what the defect cost, because the
+47.52% reading is **the same `best.pt`** -- run 46313131471's, which is
+what was published -- so nothing but the dropout differs. 194 word
+errors of 20,138 recovered by passing one argument, and the deletions
+are again where it moves. **`decode-faster` improving by 1.2 points is
+the independent half**: it reads the posteriors and never sees our
+graph, so that gain cannot be anything of ours.
+**The reproducibility claim passed a stronger test than was set.** The
+plan was one machine twice; the two runs landed on different processor
+models and **both decoders' hypotheses are byte-identical** -- md5
+`642d4cc7…` for our search and `eb9dfbeb…` for `decode-faster`, in both
+runs -- where before the fix two runs on the *same* processor model
+differed on 766 of 1,089 utterances.
+**The residual is the known cross-microarchitecture feature noise and
+not dropout**, and it is worth recording because it is what honest
+success looks like here: of the 1,089 per-utterance likelihoods
+`decode-faster` prints, **100 still differ**, at a median of 1e-6 --
+the printing resolution -- and a maximum of 9.2e-05, against *all* 323
+comparable utterances shifting at a median of 6.71e-03 before. Two
+orders of magnitude smaller, and it moves no word. The overall figure
+is -0.537919 over an identical 37,597 frames in both.
+**A decode-only pair cannot measure what the old readings measured, and
+the ledger says so rather than papering over it.** `measured_wer` is
+re-anchored to 46.56% and the three dropout-on readings move to
+`superseded_runs` -- *not* into `other_runs`, because `spread` is
+derived from that list and mixing a dropout-on with a dropout-off
+reading would make the spread a measurement of the fix. So `spread` is
+now 0.00 points over two runs, which is the statement that **the decode
+repeats**, and is not the 0.96 points the old field described, which
+included training. Training variation under the fix is **unmeasured**.
+**`max_wer` was therefore deliberately not tightened**, and this is the
+decision in the re-anchoring most likely to look like laziness. A gate
+sized to a 0.00 decode spread would fail the first nightly that trains
+its own checkpoint. What tightens it is two end-to-end runs on master,
+which measure the quantity the gate actually gates. Note also that
+`test_the_gate_covers_the_spread_it_recorded` is satisfied **trivially**
+while the spread is 0.00, so it is not protecting the gate at present --
+a derived check can stop meaning anything when the thing it derives
+from changes meaning, which is this file's stale-assertion shape arriving
+in a ledger rather than in a test.
+**Two coincidences to refuse.** The new anchor's 9,376 word errors are
+*exactly* the superseded first reading's, from run 46100161743 -- a
+different checkpoint, and the splits differ, 5,295/3,913 against
+5,359/3,849. Reading that as a reproduction would be the `9376` version
+of the vendor rule. And 46.56% is likewise that reading's WER to two
+decimals, for the same reason and no other.
+**The schema had to change, because a decode-only reading has no loss
+curve**, and the alternative was worse than extending it: an entry that
+copied the checkpoint's curve would read as that run's own measurement.
+A `decode_only` run in `other_runs` is now **required** to name its
+`checkpoint` and **forbidden** to carry a `valid_loss`, the anchor's
+`checkpoint` must be a release URL rather than a seven-day artefact, and
+`superseded_runs` is gated rather than left as data nothing reads: every
+reading in it must be at or above the anchor on *both* decoders, which
+is the claim the re-anchoring rests on, asserted instead of written
+down. All four are mutation-verified. The `training` block is now
+explicitly the **checkpoint's** curve, and every loss in it is a
+dropout-on figure, `_valid_batch` having been affected identically -- a
+usable signal for choosing `best.pt`, training being seeded, but not the
+quantity it was read as. A dropout-off curve needs a fresh training run.
+
 **And the search is 1.70x quicker with every answer bit-identical,
 because 42% of it was resolving the same boolean mask over and over.**
 This is the first decoder win in this file that is not a change of
