@@ -1504,6 +1504,59 @@ shipped default now**, on 1,089 real ones that agree to the byte -- see
 the entry further down, which also says why the class's default stays
 unbounded.
 
+**The decode of a fixed checkpoint is not reproducible across runs,
+and that invalidates an assumption every WER comparison in this file
+rests on.** Four decodes of **one** checkpoint -- the released
+`models/mini-librispeech-ctc-ep8`, epoch 8, validation 1.8480612204191 --
+on the same corpus, the same 43,263,880-arc graph and the same closure
+beam of 24:
+
+| run | code | CPU | search | WER |
+| --- | --- | --- | --- | --- |
+| 46313131471 | pre-#142 | Intel Xeon 6975P-C | 658.7s | 47.52% |
+| 46766812327 | master | AMD EPYC 9V74 | **265.2s** | 47.38% |
+| 46771339464 | master less #157 | AMD EPYC 7763 | -- | 47.29% |
+| 46794600071 | **master** | **AMD EPYC 9V74** | **261.0s** | 47.47% |
+
+**The last two are the same code on the same processor model and differ
+by 17 word errors.** So the spread is not the microarchitecture, not the
+commit and not `--nj`: the decode simply does not repeat. Four readings
+span **0.23 points**, 46 word errors of 20,138.
+**What this file already said is true and narrower than it reads.**
+"the decode is deterministic given a checkpoint -- every `nj` from 1 to 8
+gives byte-identical hypotheses" holds *within* a run, and that is how it
+was measured. It was then relied on *across* runs, which is a different
+claim and is false.
+**The cause is not established and the candidates are known.** The
+features are deterministic under `--dither=0`, CMVN is bit-exact, and
+`OMP_NUM_THREADS=1` in the decode job, so the obvious sources are
+excluded. What is left, in the order worth testing: **the graph's arc
+order**, since `_recombine` breaks a tie by smallest arc index and this
+file already records that 50,129 of mini-librispeech's entries share a
+pronunciation -- so a different arc order spells a different word at
+equal cost, which is exactly a handful of substitutions and no change in
+the path's cost; and the posteriors, if any kernel in the encoder's
+forward pass reduces in a non-deterministic order. The arc counts are
+identical across all four runs, which rules out a different graph but
+not a differently *ordered* one.
+**Two consequences, and the second is the one that matters.** A decoder
+change can no longer be validated by WER equality across runs -- only by
+timing, or by decoding twice in one job as stage 10's closure-beam sweep
+already does, which is the only comparison in this project that was ever
+immune to this. And **the mini-librispeech ledger's 0.96-point spread
+has part of its explanation back**: 46.56, 47.21 and 47.52 were read as
+training variation, then training turned out bit-reproducible and the
+spread lost its cause; 0.23 points of it is the decode, measured here,
+and the rest is still open.
+**This is also what exonerated #157.** Its 1.70x was claimed
+bit-identical, and the first real-graph run came out 0.14 points from
+the figure on record -- which looked like the claim failing at scale. The
+experiment that settled it was repeating **master unchanged**, not
+reasoning about the diff: identical code moved further than the change
+had. The lesson is the one this file keeps paying for from the other
+direction -- *a difference between two runs is not evidence about what
+changed between them until the same run has been repeated.*
+
 **And the search is 1.70x quicker with every answer bit-identical,
 because 42% of it was resolving the same boolean mask over and over.**
 This is the first decoder win in this file that is not a change of
