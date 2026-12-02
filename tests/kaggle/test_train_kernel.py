@@ -384,3 +384,60 @@ class TestTheOverridesReachTheRecipe:
         ]
         for token in value.split():
             assert "=" in token, f"{token!r} is not a key=value override"
+
+
+class TestTheModelNameReachesBothTheRecipeAndThePaths:
+    """
+    `MODEL` decides a path as well as a model, and that is the whole
+    reason it is a constant.
+
+    The recipe writes to `exp/<model>-<topo>`, and this kernel had the
+    literal `rnnp` in eleven places. Training a different encoder with
+    that literal left behind would have trained the right model and then
+    predicted, decoded and scored the **previous** run's checkpoint --
+    producing a WER that looks like a result and belongs to another
+    model. That is the wrong-rather-than-broken failure this repository
+    keeps recording, and it is why these assert the name reaches the
+    recipe *and* the paths rather than either alone.
+    """
+
+    def test_the_recipe_is_told_which_model_to_train(self, kernel, monkeypatch):
+        monkeypatch.setattr(kernel, "MODEL", "transformer")
+        command = kernel.training_command(1)
+        assert "--model" in command
+        assert command[command.index("--model") + 1] == "transformer"
+
+    def test_the_prediction_reads_that_model_s_checkpoint(self, kernel, monkeypatch):
+        monkeypatch.setattr(kernel, "MODEL", "transformer")
+        monkeypatch.setattr(kernel, "TOPOS", "ctc")
+        command = kernel.predict_command(1)
+        assert any("exp/transformer-ctc/checkpoints/best.pt" in a for a in command)
+        assert not any("rnnp" in a for a in command), (
+            "a path still names rnnp, so this would score another " "model's checkpoint"
+        )
+
+    def test_the_scoring_decode_reads_that_model_s_posteriors(
+        self, kernel, monkeypatch
+    ):
+        monkeypatch.setattr(kernel, "MODEL", "transformer")
+        monkeypatch.setattr(kernel, "TOPOS", "ctc")
+        command = kernel.score_command(4)
+        assert any("exp/transformer-ctc/pred_" in a for a in command)
+        assert not any("rnnp" in a for a in command)
+
+    def test_no_literal_rnnp_path_is_left_in_the_kernel(self):
+        """
+        The eleven places, asserted as an absence so that one
+        reintroduced later fails here rather than in a scored run. The
+        constant's own default is excluded: that is a default, not a
+        path.
+        """
+        text = (REPO_ROOT / "tools" / "kaggle" / "train.py").read_text(encoding="utf-8")
+        offenders = [
+            line.strip()
+            for line in text.splitlines()
+            if "rnnp" in line
+            and not line.strip().startswith("#")
+            and 'MODEL = "rnnp"' not in line
+        ]
+        assert not offenders, offenders
