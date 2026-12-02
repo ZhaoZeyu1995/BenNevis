@@ -179,7 +179,9 @@ class RNNP(torch.nn.Module):
             projection_layer = getattr(self, "bt%d" % layer)
             xs_pad = projection_layer(ys_pad)
             if layer < self.elayers - 1:
-                xs_pad = torch.tanh(F.dropout(xs_pad, p=self.dropout))
+                xs_pad = torch.tanh(
+                    F.dropout(xs_pad, p=self.dropout, training=self.training)
+                )
 
         return xs_pad, ilens, elayer_states
 

@@ -1557,6 +1557,70 @@ had. The lesson is the one this file keeps paying for from the other
 direction -- *a difference between two runs is not evidence about what
 changed between them until the same run has been repeated.*
 
+**And the cause is found: it is not the arc order, it is that dropout
+was on at decode time.** `BenNevis/models/rnnp.py` called
+`F.dropout(xs_pad, p=self.dropout)` between its projection layers, and
+`torch.nn.functional.dropout`'s signature is
+`(input, p=0.5, training=True, inplace=False)` -- the functional form
+**never consults the calling module's mode**, so `training` defaults to
+True and stays True. `Trainer._predict_batch` does the right thing
+twice, `model.eval()` and `torch.inference_mode()`, and neither has any
+bearing on it. So every prediction this project has ever made ran with
+10% of the encoder's inter-layer activations zeroed and the rest scaled
+by 1/0.9, drawn afresh each run. Measured on a three-layer encoder: two
+identical eval-mode forwards of one utterance differ by **0.0185**, and
+are bit-identical once `training=self.training` is passed. It is the
+only `F.dropout` in the package.
+**The arc order was ruled out for free, and `decode-faster` is what did
+it.** Its hypotheses move across runs too and it reads Kaldi's
+`TLG.fst`, never our k2 graph -- so whatever moves cannot be our arc
+order. The capture manifests for the two runs on the same processor
+model then agree on **37,220 of 37,222 leaves**: every feature
+statistic, every raw statistic, every FST and graph digest, every lang
+table. The two that differ are the capture date and `hyp.wrd.trn`.
+Identical features, identical graph, a deterministic C++ decoder,
+different words -- which leaves only the posteriors, and no graph
+hypothesis can survive that.
+**The spread was near-total cancellation, which is why it looked small.**
+Between those two runs `decode-faster` changes its words on **766 of
+1,089** utterances, and of the 323 that keep their words **all 323**
+shift their per-utterance likelihood -- min 3.50e-05, median 6.71e-03,
+max 4.03e-02 nats a frame. Its overall figure reads -0.538362,
+-0.537909 and -0.537174 over an identical 37,597 frames. So 46 word
+errors of 20,138 was the residue of three quarters of the test set
+moving.
+**And "training is bit-reproducible across runners" was really
+"training is seeded".** `run/train.py:234` calls `setup_seed(1368)` and
+`run/predict.py` seeds **nothing** -- so training and validation
+repeated their dropout draws across runs and runners, which is the
+six-decimal validation-loss agreement recorded above, while every
+prediction drew fresh masks. The one lane with no seed is the one whose
+output moved, and the entry that read the agreement as reproducibility
+was reading a seed.
+**What it does to the record, which is the expensive part.** Every WER
+in both ledgers was measured with dropout on, so the fix should
+*improve* every reading: gates are ceilings and nothing fails, but
+`measured_wer`, the 0.96-point mini-librispeech spread and the
+three-reading rule behind yesno's two tightened gates are all anchored
+to a quantity that no longer exists. Every validation loss on record is
+a dropout-on figure too, including the epoch-8 turnover that chose
+eight epochs and `best.pt` -- self-consistent because seeded, so it was
+a usable selection signal, but not the quantity it was read as. The
+re-anchoring is a fresh reading rather than an edit to the old numbers,
+which is this file's own rule.
+**`_valid_batch` and `_test_batch` are affected identically**, and the
+SpecAugment entry above argues that being "a no-op outside `training`
+is what keeps the validation loss comparable across epochs" -- the
+exact property dropout was violating next door, in the same
+`_compute_loss` path, while that reasoning was being written down.
+**The test is the shape the defect demanded.**
+`tests/models/test_rnnp_dropout.py` asserts that two eval-mode forwards
+are bit-identical and that two *training*-mode forwards are not, so a
+fix that deletes the call rather than conditioning it fails; three of
+its five fail against the shipped code. Nothing could have caught this
+by reading the call site, because the call site looks correct -- the
+default is in the callee.
+
 **And the search is 1.70x quicker with every answer bit-identical,
 because 42% of it was resolving the same boolean mask over and over.**
 This is the first decoder win in this file that is not a change of
