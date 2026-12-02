@@ -495,12 +495,34 @@ class TransformerModel(torch.nn.Module):
             The length of each output sequence in the batch with shape (B,).
         """
         x, xlens = self.conv(x, xlens)
-        assert x.size(2) == self.positional_embedding.size(1), (
-            f"RANK {self.rank}: The input length {x.size(2)} should be equal to the "
-            f"positional embedding length {self.whisper_enc.positional_embedding.size(1)}"
-        )
-        T = x.size(1)
-        x = (x + self.positional_embedding[:T]).to(x.dtype)
+        # The check that can actually fail is the **length** against
+        # `n_ctx`, and it was not the one being made. This asserted
+        # `x.size(2) == positional_embedding.size(1)` -- the feature
+        # dimension against itself, which the conv guarantees by
+        # construction since it was built with `odim=n_state`, so the
+        # assert could not fire; and its message referred to `self.rank`
+        # and `self.whisper_enc`, neither of which exists on this class,
+        # so had it ever fired it would have raised `AttributeError`
+        # while formatting and said nothing about the cause.
+        #
+        # Unchecked, a sequence longer than `n_ctx` reaches
+        # `positional_embedding[:T]`, which yields `n_ctx` rows rather
+        # than `T`, and the addition then fails as a broadcast error
+        # naming two shapes and no setting. A recipe meets that on its
+        # longest utterance, hours into a run.
+        #
+        # A raise rather than an assert, because `python -O` strips
+        # asserts and this is a configuration error rather than an
+        # invariant.
+        frames, n_ctx = x.size(1), self.positional_embedding.size(0)
+        if frames > n_ctx:
+            raise ValueError(
+                f"the batch is {frames} frames after subsampling but the "
+                f"positional embedding holds {n_ctx}: raise the model's "
+                f"n_ctx to at least {frames}, or subsample harder with a "
+                f"larger input_layer"
+            )
+        x = (x + self.positional_embedding[:frames]).to(x.dtype)
 
         xmasks = lens2mask(xlens, x.size(1))
         for block in self.blocks:

@@ -4,7 +4,7 @@ Authors:
     Zeyu Zhao (The University of Edinburgh) 2024
 """
 
-from typing import Any, Callable, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, MutableMapping, Optional, Union
 
 
 def read_dict(
@@ -146,3 +146,91 @@ def feature_dim(data_dir: str, scp: str = FEATURES_SCP) -> int:
         f"{path} is empty, so there is no feature dimension to measure. A "
         f"model built from it would have a zero-wide input layer."
     )
+
+
+#: The argument names an encoder may use for the width of one feature
+#: frame. Not every model calls it `idim`: `TransformerModel` and the
+#: whisper models take `n_mels` for the same quantity, and keying the
+#: check on `idim` alone left those configurations carrying an unchecked
+#: literal -- which is the defect `resolve_input_width` exists to
+#: prevent, arriving under a second name.
+INPUT_WIDTH_KEYS = ("idim", "n_mels")
+
+
+def resolve_input_width(
+    model_kwargs: MutableMapping[str, Any],
+    measure: Callable[[], int],
+    load_feats: bool = True,
+) -> Optional[int]:
+    """
+    Fill in, or check, a model's input-width argument.
+
+    `odim` has always been derived from the language directory; this is
+    the same thing for the feature side. It used to be a number in each
+    recipe's `conf/model/*.yaml` and three of them had it wrong --
+    librispeech asr1/2/3 said 83 while running `steps/make_fbank.sh`,
+    which writes 80 -- a shape mismatch at the first forward pass that
+    nothing caught, because those recipes have never run in CI.
+
+    An explicit value is honoured and **checked**, so pinning a
+    dimension stays possible and cannot be silently wrong.
+
+    Lifted out of `run/train.py` so that it can be tested by being run.
+    The tests for it asserted source strings, because reaching that line
+    needs a process group, a language directory and a model -- and they
+    broke the moment the code was generalised while the behaviour they
+    described still held. A text match over an expression pins the
+    spelling and not the answer.
+
+    Arguments
+    ---------
+    model_kwargs: MutableMapping[str, Any]
+        The model's `kwargs` mapping, modified in place when the
+        configured value is None.
+    measure: Callable[[], int]
+        Returns the data's feature width. A callable rather than an
+        integer so that nothing is read when nothing is asked -- a
+        five-hour corpus costs a seek, and a waveform model has no
+        feature archive at all.
+    load_feats: bool
+        Whether the model reads a feature archive. `Wav2Vec2Model` takes
+        the waveform, so there is nothing to measure and asking would
+        fail a perfectly good run.
+
+    Returns
+    -------
+    width: Optional[int]
+        The width now in `model_kwargs`, or None where none was asked
+        for -- which is not the same as zero and must not be read as a
+        width.
+
+    Raises
+    ------
+    ValueError
+        If the model declares more than one of `INPUT_WIDTH_KEYS`, which
+        would make "the input width" ambiguous, or if an explicit value
+        disagrees with the data.
+    """
+    present = [key for key in INPUT_WIDTH_KEYS if key in model_kwargs]
+    if len(present) > 1:
+        raise ValueError(
+            f"the model declares more than one input-width argument "
+            f"({', '.join(present)}); which one the features should "
+            f"fill is ambiguous"
+        )
+    if not present or not load_feats:
+        return None
+    key = present[0]
+    measured = measure()
+    configured = model_kwargs[key]
+    if configured is None:
+        model_kwargs[key] = measured
+        return measured
+    if int(configured) != measured:
+        raise ValueError(
+            f"the model is configured with {key} {configured} but the "
+            f"training data holds {measured}-dimensional features; the "
+            f"first forward pass would fail on a shape mismatch. Set "
+            f"{key} to null to derive it."
+        )
+    return int(configured)

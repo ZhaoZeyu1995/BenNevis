@@ -1,0 +1,38 @@
+# An attention encoder for this corpus, sized for five hours of audio.
+#
+# **Not a tuned configuration, and not yet measured.** It exists to
+# answer one question the BLSTM cannot: whether self-attention is worth
+# anything here at all. Five hours is very little for an attention
+# encoder trained from scratch -- the architecture's usual advantage
+# comes with hundreds or thousands of hours, or with pretraining -- so a
+# worse WER than `rnnp.yaml`'s is a plausible and informative outcome
+# rather than a failure of the configuration.
+#
+# Two choices are made to keep the comparison about the encoder.
+#
+# **`ConvSub2`, so the frame rate is `rnnp.yaml`'s.** That model uses
+# `subsample: [2, 1, 1]`, which is one factor of two, giving 20ms
+# frames. `ConvSub4` would be cheaper and is what a modern recipe would
+# reach for, but it would change the frame rate as well as the encoder
+# and the comparison would then measure two things.
+#
+# **`n_ctx: 1600` follows from that.** The recipe's `max_dur` is 30
+# seconds, which is 3,000 frames at a 10ms shift and 1,500 after
+# `ConvSub2`; 1,600 leaves a margin. The positional embedding is a
+# buffer of `n_ctx * n_state` floats -- 1.6MB here -- so the margin is
+# free, and `TransformerModel.forward` refuses a longer batch with a
+# message naming the limit rather than failing as a broadcast error.
+#
+# The width and depth are chosen against the parameter count of the
+# model being compared with: 8 layers at 256 is about 6.5M parameters
+# against `rnnp.yaml`'s 5.1M, so neither model wins on capacity alone.
+module: BenNevis.models.transformer
+name: TransformerModel
+kwargs:
+  n_mels: null  # determined by the features at training stage
+  n_ctx: 1600
+  n_state: 256
+  n_head: 4
+  n_layer: 8
+  odim: null  # determined by lang at training stage
+  input_layer: ConvSub2
