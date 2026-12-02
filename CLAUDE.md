@@ -2909,6 +2909,25 @@ cannot be asserted in tier 1b and the failure modes can.
   the trainer entry above records: it and `gc.get_objects` see only what
   *Python* allocated, and a BLSTM's stored activations are torch's. The
   same mistake twice would have been the instructive one.
+  **And it broke tier 1 on Windows, by patching a module Windows has
+  not got.** The unit conversion was pinned with
+  `monkeypatch.setattr("resource.getrusage", ...)`, and that form
+  resolves its target by **importing** `resource` -- so on Windows the
+  patch itself raises and the test fails on the one platform whose
+  branch it was checking. A stub in `sys.modules` has no such problem
+  and covers all three branches everywhere, Windows's `None` included.
+  Reproduced locally by making `resource` unimportable, which is the
+  same technique `tests/decode/test_pipeline.py` uses for k2 and the
+  only way to test a platform one is not on. This is the third Windows
+  tier 1 breakage of the same shape as `as_posix()` and the executable
+  bit, and the rule they share now has a second half: **a property one
+  platform cannot represent should be asserted where it is stored -- and
+  a test for a platform's own branch must not need that platform's
+  modules to exist.**
+  The same test also asserted `sys.platform == "win32"` where the figure
+  is None, which names the platform we expect it on rather than the
+  condition it depends on; it requires `import resource` to fail
+  instead, so a Linux build that silently lost `resource` cannot pass.
   **What it cannot see is a peak shorter than the interval**, so the
   sample count is reported per row -- a row with one sample has been
   glanced at rather than measured, and nothing else would distinguish it

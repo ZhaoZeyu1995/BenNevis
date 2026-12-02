@@ -26,6 +26,7 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2026
 """
 
+import importlib
 import sys
 import time
 from types import SimpleNamespace
@@ -357,28 +358,59 @@ class TestMaxRss:
     def test_it_reads_a_plausible_size_or_says_nothing(self):
         value = max_rss_bytes()
         if value is None:
-            assert sys.platform == "win32"
+            # None has exactly one licensed cause: `resource` could not
+            # be imported. Pinned as that rather than as `platform ==
+            # "win32"`, which names the platform we expect it on instead
+            # of the condition it actually depends on -- and which would
+            # let a Linux build that silently lost `resource` pass.
+            with pytest.raises(ImportError):
+                importlib.import_module("resource")
         else:
             # This interpreter has imported pytest; a few MiB is a floor
             # no real process can be under, and it is the conversion
             # being wrong by 1024 that this catches.
             assert value > 4 * 2**20
 
+    @staticmethod
+    def _fake_resource(monkeypatch, maxrss):
+        """
+        Put a stand-in `resource` module in place of the real one.
+
+        A stub in `sys.modules` rather than
+        `monkeypatch.setattr("resource.getrusage", ...)`, because that
+        form resolves its target by **importing** `resource` -- and
+        Windows has no such module, so the patch itself raises there and
+        the test fails on the one platform whose branch it is checking.
+        That cost a red tier 1 on Windows. The unit conversion is
+        arithmetic and has no business being untestable anywhere.
+        """
+        monkeypatch.setitem(
+            sys.modules,
+            "resource",
+            SimpleNamespace(
+                RUSAGE_SELF=0,
+                getrusage=lambda _who: SimpleNamespace(ru_maxrss=maxrss),
+            ),
+        )
+
     def test_linux_kilobytes_become_bytes(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "linux")
-        monkeypatch.setattr(
-            "resource.getrusage",
-            lambda _who: SimpleNamespace(ru_maxrss=2048),
-        )
+        self._fake_resource(monkeypatch, 2048)
         assert max_rss_bytes() == 2048 * 1024
 
     def test_macos_bytes_stay_bytes(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "darwin")
-        monkeypatch.setattr(
-            "resource.getrusage",
-            lambda _who: SimpleNamespace(ru_maxrss=2048),
-        )
+        self._fake_resource(monkeypatch, 2048)
         assert max_rss_bytes() == 2048
+
+    def test_a_platform_without_resource_says_nothing(self, monkeypatch):
+        # Windows, where the answer must be None rather than a zero that
+        # would read as "nothing was resident". Asserted by removing the
+        # module rather than by running on Windows, so the branch is
+        # covered on every platform -- the same reason the executable-bit
+        # test reads git's index rather than the working tree.
+        monkeypatch.setitem(sys.modules, "resource", None)
+        assert max_rss_bytes() is None
 
     def test_it_is_never_below_the_current_size(self):
         # A high-water mark that came out under the current reading would
