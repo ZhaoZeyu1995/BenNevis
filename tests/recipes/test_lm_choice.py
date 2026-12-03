@@ -166,3 +166,46 @@ class TestTheWorkflowPassesItOn:
         text = WORKFLOW.read_text(encoding="utf-8")
         index = text.index('opts+=(--lm "${LM}")')
         assert 'if [ -n "${LM}" ]; then' in text[index - 200 : index]
+
+    def test_every_recipe_invocation_in_the_decode_job_gets_it(self):
+        """
+        **The decode job runs `run.sh` twice and this is what I got
+        wrong.** One invocation rebuilds stages 0 to 4 -- fetching the
+        model and building `data/lang_test_<lm>_<topo>` -- and the other
+        decodes from stage 6. Passing `--lm` to the second alone built
+        the tgsmall graph and then looked for the tgmed one, and run
+        47206266867 died on `data/lang_test_tgmed_ctc/words.txt`.
+
+        That is the "built and never passed" shape this repository keeps
+        recording, one level up: not a flag assembled and dropped, but a
+        flag given to one of two callers. So the assertion is over
+        **every** invocation rather than over the one I happened to
+        edit, which is the only form that would have caught it.
+        """
+        workflow = self.workflow()
+        jobs = workflow["jobs"]
+        decode = next(
+            job
+            for name, job in jobs.items()
+            if "decode" in name or "decode" in str(job.get("name", "")).lower()
+        )
+        invocations = []
+        for step in decode["steps"]:
+            run = step.get("run", "")
+            for line in run.splitlines():
+                if "./run.sh" in line and not line.strip().startswith("#"):
+                    invocations.append((step.get("name", "?"), line.strip()))
+        assert len(invocations) >= 2, (
+            f"expected the decode job to invoke the recipe at least "
+            f"twice; found {invocations}"
+        )
+        missing = [
+            (name, line)
+            for name, line in invocations
+            if "LM" not in line and "opts" not in line
+        ]
+        assert not missing, (
+            "these recipe invocations in the decode job do not receive "
+            f"the language model, so they would build or read the wrong "
+            f"graph directory: {missing}"
+        )
