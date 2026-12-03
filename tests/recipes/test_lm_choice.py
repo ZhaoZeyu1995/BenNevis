@@ -69,6 +69,66 @@ class TestTheDefaultIsWhatItAlwaysWas:
         assert not offenders, offenders
 
 
+class TestTheDerivationHappensAfterTheOptions:
+    """
+    **A shell assignment expands immediately, and that cost a run.**
+    `test_lang=data/lang_nosp_test_${lm}` sat above the
+    `parse_options.sh` call, so `${lm}` was frozen at its default:
+    `--lm tgmed` arrived too late, `run/format_lm.sh` wrote
+    `data/lang_nosp_test_tgmed` from the flag while `prepare_graph.sh`
+    was handed `data/lang_nosp_test_tgsmall` from the stale variable,
+    and run 47208675051 died on a missing `L_disambig.fst`.
+
+    **It failed loudly only by luck.** Had that directory existed, the
+    graph would have composed a tgmed `G` against a tgsmall lexicon
+    directory and decoded quietly worse -- the wrong-rather-than-broken
+    shape the stage-10 settings trap already records.
+
+    So this **runs** the preamble rather than reading it. A text check
+    could assert the line order, which is one way to be right; executing
+    it asserts the value, which is the thing that was wrong.
+    """
+
+    @staticmethod
+    def resolve(lm=None):
+        import subprocess
+
+        recipe = RECIPE.parent
+        preamble = []
+        found = False
+        for line in RECIPE.read_text(encoding="utf-8").splitlines():
+            preamble.append(line)
+            if line.startswith(". ./run/parse_options.sh"):
+                found = True
+            if found and line.startswith("test_lang="):
+                break
+        assert found, "the recipe no longer sources parse_options.sh"
+        preamble.append('echo "RESOLVED=${test_lang}"')
+        script = "\n".join(preamble)
+        out = subprocess.run(
+            ["bash", "-s", "--"] + (["--lm", lm] if lm else []),
+            input=script,
+            capture_output=True,
+            text=True,
+            cwd=recipe,
+        )
+        assert out.returncode == 0, out.stderr[-500:]
+        for line in out.stdout.splitlines():
+            if line.startswith("RESOLVED="):
+                return line.split("=", 1)[1]
+        raise AssertionError(f"nothing resolved: {out.stdout!r} {out.stderr[-300:]!r}")
+
+    @pytest.mark.skipif(__import__("os").name == "nt", reason="needs a POSIX shell")
+    def test_the_default_resolves_to_tgsmall(self):
+        assert self.resolve() == "data/lang_nosp_test_tgsmall"
+
+    @pytest.mark.skipif(__import__("os").name == "nt", reason="needs a POSIX shell")
+    def test_the_flag_reaches_the_derived_directory(self):
+        # The assertion the old ordering failed: this returned
+        # `..._tgsmall` while format_lm.sh wrote `..._tgmed`.
+        assert self.resolve("tgmed") == "data/lang_nosp_test_tgmed"
+
+
 class TestItDrivesBothDecoders:
     def test_kaldis_grammar_follows_it(self, run_sh):
         # run/format_lm.sh builds the G that decode-faster reads.
