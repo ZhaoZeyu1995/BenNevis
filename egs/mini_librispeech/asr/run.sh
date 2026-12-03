@@ -95,7 +95,6 @@ hydra_opts=""
 # the small 3-gram G.fst that decoding composes against. "nosp" is Kaldi's
 # own name for a lexicon without word-position-dependent silence modelling.
 lang=data/lang_nosp
-test_lang=data/lang_nosp_test_${lm}
 
 #   0  download the corpus and the language model
 #   1  data, dict and lang              5  train
@@ -110,6 +109,20 @@ stop_stage=100
 # run/parse_options.sh, not Kaldi's: utils/ is a symlink into the Kaldi
 # checkout, so a recipe could not read its own --stage without one.
 . ./run/parse_options.sh || exit 1
+
+# **Derived after the options are parsed, not before, and run 47208675051
+# is why.** A shell assignment expands immediately, so
+# `test_lang=data/lang_nosp_test_${lm}` written above the
+# `parse_options.sh` call froze `${lm}` at its default: `--lm tgmed`
+# arrived too late, `run/format_lm.sh` wrote
+# `data/lang_nosp_test_tgmed` from the flag while `prepare_graph.sh` was
+# handed `data/lang_nosp_test_tgsmall` from the stale variable, and the
+# run died on a missing `L_disambig.fst`. It failed loudly only by luck:
+# had that directory existed, the graph would have composed a tgmed `G`
+# against a tgsmall lexicon directory and decoded quietly worse.
+#
+# Anything derived from an option belongs below this line.
+test_lang=data/lang_nosp_test_${lm}
 
 if [ ${stage} -gt ${stop_stage} ]; then
     echo "$0: --stage ${stage} is past --stop_stage ${stop_stage}; nothing to do" >&2
