@@ -25,7 +25,7 @@ WORKFLOW = REPO_ROOT / ".github" / "workflows" / "nightly.yml"
 
 #: The recipes carrying stage 11, and where each keeps its decoding graph.
 RECIPES = {
-    "egs/mini_librispeech/asr": "data/lang_test_tgsmall_${topo}",
+    "egs/mini_librispeech/asr": "data/lang_test_${lm}_${topo}",
     "egs/yesno/asr": "data/lang_test_tg_${topo}",
 }
 

@@ -29,6 +29,17 @@ on:
         description: "Last recipe stage to run. Blank means to the end."
         required: false
         default: ""
+      lm:
+        description: >-
+          Which language model to decode with: tgsmall (the default, a
+          3-gram pruned at 3e-7, 13MB), tgmed (pruned 1e-7, 34MB) or
+          tglarge (unpruned, 759MB). It drives BOTH decoders, so stage 7
+          and stage 10 stay on one grammar. Anything but tgsmall makes
+          stage 0 fetch all five language-model files -- 815MB against
+          21MB -- and makes a larger TLG, which ours already has
+          43,263,880 arcs of.
+        required: false
+        default: ""
       acoustic_scales:
         description: >-
           Acoustic scales for stage 10, space separated, e.g.
@@ -123,6 +134,7 @@ env:
   # Blank on a scheduled run, so stage 10 decodes once as it always has.
   CLOSURE_BEAMS: ${{ github.event.inputs.closure_beams || '' }}
   ACOUSTIC_SCALES: ${{ github.event.inputs.acoustic_scales || '' }}
+  LM: ${{ github.event.inputs.lm || '' }}
   # Blank on a scheduled run, so stage 11 is skipped and the scheduled
   # yesno nightly costs exactly what it did.
   KALDI_GRAPH: ${{ github.event.inputs.kaldi_graph || '' }}
@@ -785,6 +797,9 @@ jobs:
           fi
           if [ -n "${ACOUSTIC_SCALES}" ]; then
             opts+=(--acoustic_scales "${ACOUSTIC_SCALES}")
+          fi
+          if [ -n "${LM}" ]; then
+            opts+=(--lm "${LM}")
           fi
           if [ -n "${KALDI_GRAPH}" ]; then
             opts+=(--kaldi_graph "${KALDI_GRAPH}")

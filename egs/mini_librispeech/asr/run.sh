@@ -57,6 +57,23 @@ closure_beams="default"
 # the reference words. The directory gains an `_as<scale>` suffix only
 # when a scale is named, so the gate's own path is untouched.
 acoustic_scales="default"
+# Which language model to decode with. `tgsmall` is what this recipe has
+# always used -- `local/download.py`'s symlink to the 3-gram pruned at
+# 3e-7, 13MB -- and `tgmed` (pruned 1e-7, 34MB) and `tglarge`
+# (unpruned, 759MB) are the alternatives Kaldi's own recipe fetches.
+#
+# **This drives both decoders, deliberately.** It picks the suffix
+# `run/format_lm.sh` builds Kaldi's `G` from *and* the ARPA stage 10
+# hands `decode_k2.py`, so stage 7 and stage 10 stay on one grammar.
+# Pointing only the k2 lane at a different model would turn the decoder
+# comparison into a comparison of two language models while still
+# reporting it as a comparison of two searches.
+#
+# Anything other than `tgsmall` makes stage 0 pass `--all-lms`, because
+# the others are not downloaded otherwise. Note the cost is not only the
+# download: a less pruned 3-gram makes a larger `TLG`, and ours is
+# already 43,263,880 arcs at `tgsmall`.
+lm=tgsmall
 # Whether stage 11 decodes against Kaldi's own TLG as well, which is how
 # the search is measured with the graph held identical. Off by default: it
 # is a second full decode of the same posteriors, and it needs OpenFST.
@@ -78,7 +95,7 @@ hydra_opts=""
 # the small 3-gram G.fst that decoding composes against. "nosp" is Kaldi's
 # own name for a lexicon without word-position-dependent silence modelling.
 lang=data/lang_nosp
-test_lang=data/lang_nosp_test_tgsmall
+test_lang=data/lang_nosp_test_${lm}
 
 #   0  download the corpus and the language model
 #   1  data, dict and lang              5  train
@@ -106,8 +123,19 @@ if [ ${stage} -le 0 ] && [ ${stop_stage} -ge 0 ]; then
     # 759MB 3-gram and the 34MB pruned-1e-7 are symlinked to lm_tglarge
     # and lm_tgmed, which nothing opens -- see that script's header, and
     # pass --all-lms to restore Kaldi's behaviour.
+    # `--all-lms` only when it is needed: the default fetches 21MB of
+    # language model and Kaldi's behaviour fetches 815MB, of which 793
+    # were never opened. A run decoding with anything but `tgsmall` does
+    # need them, and asking for them unconditionally would put three
+    # hours of download at openslr's measured 68 KB/s back into every
+    # run that does not.
+    all_lms=""
+    if [ "${lm}" != "tgsmall" ]; then
+        all_lms="--all-lms"
+    fi
+    # shellcheck disable=SC2086
     local/download.py --corpus ${corpus} --data-url ${data_url} \
-        --lm-url ${lm_url} --lm-dir data/local/lm \
+        --lm-url ${lm_url} --lm-dir data/local/lm ${all_lms} \
         --parts dev-clean-2 train-clean-5 || exit 1;
 fi
 
@@ -169,11 +197,11 @@ if [ ${stage} -le 4 ] && [ ${stop_stage} -ge 4 ]; then
     # and requires nine files BenNevis does not write because nothing but
     # a decision-tree build and an HMM topology reads them. See that
     # script's header.
-    run/format_lm.sh --src-dir ${lang} --suffix tgsmall data/local/lm || exit 1;
+    run/format_lm.sh --src-dir ${lang} --suffix ${lm} data/local/lm || exit 1;
     for topo in ${topos}; do
         run/prepare_graph.sh --topo ${topo} ${test_lang} \
-            data/local/lang_tgsmall_${topo}_tmp \
-            data/lang_test_tgsmall_${topo} || exit 1;
+            data/local/lang_${lm}_${topo}_tmp \
+            data/lang_test_${lm}_${topo} || exit 1;
     done
 fi
 
@@ -210,7 +238,7 @@ if [ ${stage} -le 6 ] && [ ${stop_stage} -ge 6 ]; then
     for topo in ${topos}; do
         for x in ${recog_sets}; do
             ./run/predict.sh --ngpu ${ngpu} \
-                data/${x} data/lang_test_tgsmall_${topo} \
+                data/${x} data/lang_test_${lm}_${topo} \
                 exp/${model}-${topo}/checkpoints/best.pt \
                 exp/${model}-${topo}/pred_${x} || exit 1;
         done
@@ -222,7 +250,7 @@ if [ ${stage} -le 7 ] && [ ${stop_stage} -ge 7 ]; then
     for topo in ${topos}; do
         for x in ${recog_sets}; do
             ./run/decode_faster.sh --nj ${nj} \
-                data/${x} data/lang_test_tgsmall_${topo} \
+                data/${x} data/lang_test_${lm}_${topo} \
                 exp/${model}-${topo}/pred_${x} \
                 exp/${model}-${topo}/dec_${x} || exit 1;
         done
@@ -233,7 +261,7 @@ if [ ${stage} -le 8 ] && [ ${stop_stage} -ge 8 ]; then
     echo "$0: stage 8: align against the reference"
     for topo in ${topos}; do
         for x in ${recog_sets}; do
-            run/align.sh --nj ${nj} data/${x} data/lang_test_tgsmall_${topo} \
+            run/align.sh --nj ${nj} data/${x} data/lang_test_${lm}_${topo} \
                 exp/${model}-${topo}/pred_${x} || exit 1;
         done
     done
@@ -243,7 +271,7 @@ if [ ${stage} -le 9 ] && [ ${stop_stage} -ge 9 ]; then
     echo "$0: stage 9: align against the decoding output"
     for topo in ${topos}; do
         for x in ${recog_sets}; do
-            run/align.sh --nj ${nj} data/${x} data/lang_test_tgsmall_${topo} \
+            run/align.sh --nj ${nj} data/${x} data/lang_test_${lm}_${topo} \
                 exp/${model}-${topo}/pred_${x} \
                 exp/${model}-${topo}/dec_${x}/aw_1.0-ma_5000-bm_32 || exit 1;
         done
@@ -263,8 +291,9 @@ fi
 # so these must say the same. Getting either wrong builds a lexicon FST
 # that is wrong rather than one that fails.
 #
-# lm_tgsmall.arpa.gz is local/download.py's symlink to 3-gram.pruned.3e-7,
-# which is the model run/format_lm.sh builds data/lang_test_tgsmall from.
+# The ARPA is the same model `run/format_lm.sh` built Kaldi's `G` from,
+# because both follow `${lm}` -- so stage 7 and stage 10 decode against
+# one grammar and the comparison stays a comparison of searches.
 if [ ${stage} -le 10 ] && [ ${stop_stage} -ge 10 ]; then
     echo "$0: stage 10: decode again with k2, for comparison"
     for topo in ${topos}; do
@@ -308,10 +337,10 @@ if [ ${stage} -le 10 ] && [ ${stop_stage} -ge 10 ]; then
                     out="exp/${model}-${topo}/dec_k2_${x}${cb_tag}${as_tag}"
                     echo "$0: stage 10: k2 decode, closure beam ${cb}, acoustic scale ${as}"
                     python3 run/decode_k2.py \
-                        data/${x} data/lang_test_tgsmall_${topo} \
+                        data/${x} data/lang_test_${lm}_${topo} \
                         exp/${model}-${topo}/pred_${x} "${out}" \
                         --lexicon data/local/dict_nosp/lexicon.txt \
-                        --arpa data/local/lm/lm_tgsmall.arpa.gz \
+                        --arpa data/local/lm/lm_${lm}.arpa.gz \
                         --topo ${topo} \
                         --nj ${nj} \
                         --sil_prob 0.5 \
@@ -373,7 +402,7 @@ if [ ${stage} -le 11 ] && [ ${stop_stage} -ge 11 ]; then
     else
         for topo in ${topos}; do
             for x in ${recog_sets}; do
-                graph_lang=data/lang_test_tgsmall_${topo}
+                graph_lang=data/lang_test_${lm}_${topo}
                 printed=$(mktemp -t TLG.XXXXXX) || exit 1
                 echo "$0: stage 11: printing ${graph_lang}/TLG.fst"
                 fstprint "${graph_lang}/TLG.fst" > "${printed}" || {
