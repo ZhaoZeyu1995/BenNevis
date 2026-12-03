@@ -123,37 +123,10 @@ class TestTheArchiveItMeasuresIsTheOneTrainingReads:
         assert FEATURES_SCP in source
 
 
-class TestTrainHonoursAndChecksAnExplicitValue:
-    """
-    An explicit `idim` is still allowed, and is **checked** against the data.
-
-    Pinning a dimension stays possible -- it just cannot be silently
-    wrong, which is the whole point. Read out of `run/train.py` rather than
-    executed, because reaching that line needs a process group, a language
-    directory and a model.
-    """
-
-    @staticmethod
-    def source():
-        from pathlib import Path
-
-        root = Path(__file__).resolve().parent.parent.parent
-        return (root / "BenNevis" / "run" / "train.py").read_text(encoding="utf-8")
-
-    def test_it_derives_when_the_configuration_says_null(self):
-        text = self.source()
-        assert 'feature_dim(cfg.data["train_ds"])' in text
-        assert 'cfg.model["kwargs"]["idim"] = measured' in text
-
-    def test_it_raises_on_a_disagreement_rather_than_trusting_either(self):
-        text = self.source()
-        assert "shape" in text and "mismatch" in text
-        assert "int(configured) != measured" in text
-
-    def test_it_only_measures_when_features_are_loaded(self):
-        """
-        `Wav2Vec2Model` takes the waveform, so there is no feature archive
-        to measure and asking for one would fail a perfectly good run.
-        """
-        text = self.source()
-        assert 'if cfg.data["load_feats"] and "idim" in cfg.model["kwargs"]:' in text
+# The input-width resolution used to be tested here by reading
+# `run/train.py` as text, because reaching that line needs a process
+# group, a language directory and a model. It is
+# `BenNevis.utils.data.resolve_input_width` now and is tested by being
+# run, in `tests/utils/test_input_width.py` -- which needs neither numpy
+# nor kaldiio and so belongs in tier 1 rather than behind this module's
+# `importorskip`.

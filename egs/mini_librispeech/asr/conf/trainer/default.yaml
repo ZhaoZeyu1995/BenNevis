@@ -1,29 +1,79 @@
 exp_dir: ${hydra:run.dir}
 save_every_n_epochs: 1.0
 save_top_k: 2
-# Five hours of audio at the throughput a CPU runner manages is about ten
-# minutes an epoch, so twenty epochs is a little over three hours for one
-# topology. Eighty, as yesno uses, would exceed the six-hour job ceiling.
-max_epochs: 20
+# **The "about ten minutes an epoch" this comment used to claim was
+# wrong, and CLAUDE.md records why: the measured range on a CI runner is
+# 20 to 76 minutes**, a 3.8x spread on nominally identical hardware, so
+# twenty epochs is between seven and twenty-five hours and does not fit
+# a six-hour job at all. What fits is the GPU lane, where this recipe
+# costs 220 seconds an epoch.
+#
+# The value is tied to the `spec_augment` block below rather than to the
+# budget: without it the validation minimum was epoch 7, with it epoch
+# 25 and still flat at 30. Measured at both: 30 epochs scored 37.76% and
+# 60 scored **35.22%**, with the validation minimum at epoch 47 and the
+# curve flat from 30 onwards -- 2.325, 2.317, 2.323 at epochs 30, 47 and
+# 60 -- so this is where the gain stops rather than where the budget
+# does.
+#
+# **A CI runner cannot train this, and that is deliberate rather than
+# overlooked.** The `train` job's ceiling is 330 minutes and a CPU epoch
+# costs 20 to 76 of them, so sixty epochs is twenty to seventy-six
+# hours; eight have taken 160 to 288 minutes. This recipe's training is
+# a GPU-lane job now -- 220 seconds an epoch on one T4, so sixty epochs
+# is under four hours -- and what CI contributes is the decoder
+# comparison, the equivalence gates and a **decode-only** reading of a
+# published checkpoint, which is what `checkpoint_url` exists for.
+# Lowering this to fit CI would be choosing a worse model to suit a
+# budget that no longer trains the model at all.
+max_epochs: 60
 log_every_n_steps: 100
 
-# SpecAugment, off by default so a run that does not ask for it behaves
-# as every run before it did. Turn it on with
-#   --hydra_opts "trainer.spec_augment.num_freq_masks=2 ..."
-# or by uncommenting this block.
+# **The two settings that make `opts/default.yaml`'s 3e-4 usable, and
+# they are not separable from it.** Unclipped, this recipe collapsed to
+# near-all-blank at 1e-3 -- 94.83% WER, validation diverging from epoch
+# 4 -- because batches here hold about 2.5 utterances and the gradient
+# noise is more than the model survives. With a norm cap of 5 and four
+# accumulation steps, which puts the effective batch near ten, 3e-4
+# scored 43.43% against 44.10% at 1e-4. Lower either and lower the rate
+# with it.
+grad_max_norm: 5.0
+accum_grad_steps: 4
+
+# **SpecAugment, and it is on now because it is the largest single win
+# this recipe has had: 43.43% to 37.76%, one change.**
 #
-# The widths below are the paper's LibriSpeech-100 setting scaled to 80
-# mel bins, with the adaptive time cap espnet uses: 27 of 80 channels is
-# the paper's F=27 at 80 bins, and 0.2 of the utterance bounds a time
-# mask so that one setting works on yesno's 600-frame utterances and
-# mini-librispeech's 1,100-frame ones alike.
+# The widths are the paper's LibriSpeech-100 setting scaled to 80 mel
+# bins, with the adaptive time cap espnet uses: 27 of 80 channels is the
+# paper's F=27 at 80 bins, and 0.2 of the utterance bounds a time mask
+# so that one setting works on yesno's 600-frame utterances and
+# mini-librispeech's 1,100-frame ones alike. They were not tuned -- the
+# first setting tried is the one that gave 37.76%.
 #
-# This has NOT been measured on this project yet. It is the regulariser
-# most likely to move a 66% WER on five hours of audio, and the WER
-# ledger is how that gets judged.
-# spec_augment:
-#   num_freq_masks: 2
-#   freq_mask_width: 27
-#   num_time_masks: 2
-#   time_mask_width: 100
-#   max_time_mask_ratio: 0.2
+# Two things about it are worth knowing before changing anything here.
+#
+# **It changed the training regime, not just the score.** Without it the
+# validation minimum was epoch 7 and the next 23 epochs made the model
+# worse; with it the minimum is epoch 25 and the curve is still flat at
+# 30. So `max_epochs` above is tied to this block: turning SpecAugment
+# off without lowering it would train well past the point of harm.
+#
+# **Its validation loss is worse and its WER is far better** -- 2.414
+# against 1.767 for 5.67 points less error. SpecAugment is a no-op
+# outside `training`, so that is not a masked measurement: the model is
+# genuinely less peaked and less blank-dominant, which is what the WFST
+# decode rewards, and deletions fall from 3,600 to 2,574. **Selecting on
+# validation loss would have discarded this model.** The ledger gates
+# the quantity that matters and this is the sharpest instance of the two
+# not moving together.
+#
+# Dropout is **not** a substitute and was measured: 0.1 to 0.3, with
+# everything else as the 43.43% run had it, scored 44.08% -- slightly
+# worse, and the validation minimum moved by one epoch where
+# SpecAugment moved it by eighteen. `conf/model/rnnp.yaml` keeps 0.1.
+spec_augment:
+  num_freq_masks: 2
+  freq_mask_width: 27
+  num_time_masks: 2
+  time_mask_width: 100
+  max_time_mask_ratio: 0.2

@@ -61,7 +61,7 @@ import sys
 import time
 import urllib.request
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 #: Where the k2 CUDA wheels are listed. Scraped rather than guessed, for
 #: the reason `smoke.py` gives: the CUDA minor version k2 builds against
@@ -88,6 +88,41 @@ MAX_EPOCHS = 20
 #: than read out of `run.sh`, because `recog_sets` is a shell variable in
 #: a file this kernel never sources.
 RECOG_SET = "test_yesno"
+
+#: Which model the recipe trains, matching its `conf/model/<name>.yaml`
+#: and the `model=` variable in its `run.sh`. Substituted at push time
+#: like the constants around it.
+#:
+#: **It decides a path as well as a model**, which is why it is a
+#: constant rather than an override: the recipe writes to
+#: `exp/<model>-<topo>`, and this was the literal `rnnp` in eleven places
+#: here. Training a different encoder with that literal left behind would
+#: have trained the right model and then predicted, decoded and scored
+#: the *previous* run's checkpoint from `exp/rnnp-ctc` -- a WER that
+#: looks like a result and belongs to another model, which is the
+#: wrong-rather-than-broken shape this project keeps recording.
+MODEL = "rnnp"
+
+#: Extra Hydra overrides for stage 5, one `key=value` to an entry.
+#: Substituted at push time like the constants around it.
+#:
+#: **This exists so that tuning the recipe does not need a commit per
+#: experiment.** The kernel clones a branch, so a change to
+#: `conf/model/*.yaml` or `conf/opts/default.yaml` has to be pushed to
+#: GitHub before a run can see it -- which makes a learning-rate sweep
+#: four commits of configuration nobody wants in the history. An
+#: override travels in this file instead, which *is* pushed directly to
+#: Kaggle, so the repository records the settings that were adopted
+#: rather than every one that was tried.
+#:
+#: Two things to know before writing one. `run.sh` interpolates
+#: `${hydra_opts}` **unquoted**, so each space-separated token becomes
+#: its own argument and a value may not contain a space -- write a dict
+#: as `{a:1,b:2}` with none. And a key the configuration does not
+#: already have needs Hydra's `+` prefix, which is how SpecAugment is
+#: turned on: it ships commented out, so it is an addition rather than
+#: an override.
+HYDRA_OPTS: Tuple[str, ...] = ()
 
 #: How many ranks to train and predict with. **0 means every GPU the
 #: session was given**, which on Kaggle is two T4s -- the recipes default
@@ -281,8 +316,10 @@ def training_command(world: int) -> List[str]:
         str(world),
         "--topos",
         TOPOS,
+        "--model",
+        MODEL,
         "--hydra_opts",
-        f"trainer.max_epochs={MAX_EPOCHS}",
+        " ".join((f"trainer.max_epochs={MAX_EPOCHS}",) + tuple(HYDRA_OPTS)),
     ]
 
 
@@ -310,8 +347,8 @@ def predict_command(world: int) -> List[str]:
         str(world),
         f"data/{RECOG_SET}",
         f"data/lang_{TOPOS}",
-        f"exp/rnnp-{TOPOS}/checkpoints/best.pt",
-        f"exp/rnnp-{TOPOS}/pred_{RECOG_SET}",
+        f"exp/{MODEL}-{TOPOS}/checkpoints/best.pt",
+        f"exp/{MODEL}-{TOPOS}/pred_{RECOG_SET}",
     ]
 
 
@@ -691,7 +728,7 @@ def keep_checkpoint(recipe: str) -> Optional[str]:
         Where it was put, or None when there was nothing to copy or
         nowhere to put it -- a local run has no `/kaggle/working`.
     """
-    source = os.path.join(recipe, "exp", f"rnnp-{TOPOS}", "checkpoints", "best.pt")
+    source = os.path.join(recipe, "exp", f"{MODEL}-{TOPOS}", "checkpoints", "best.pt")
     if not os.path.isdir(PUBLISHED):
         report("NOTE", f"{PUBLISHED} is absent, so the checkpoint stays put")
         return None
@@ -724,8 +761,8 @@ def sweep(recipe: str, environment: dict) -> int:
     int
         0 when every shard count decoded, 1 otherwise.
     """
-    pred = os.path.join(recipe, "exp", f"rnnp-{TOPOS}", f"pred_{RECOG_SET}")
-    subset = os.path.join(recipe, "exp", f"rnnp-{TOPOS}", "sweep_input")
+    pred = os.path.join(recipe, "exp", f"{MODEL}-{TOPOS}", f"pred_{RECOG_SET}")
+    subset = os.path.join(recipe, "exp", f"{MODEL}-{TOPOS}", "sweep_input")
     utt2spk = os.path.join(recipe, "data", RECOG_SET, "utt2spk")
     kept = subset_predictions(pred, subset, SWEEP_UTTERANCES, utt2spk)
     if not kept:
@@ -738,7 +775,7 @@ def sweep(recipe: str, environment: dict) -> int:
     rows = []
     hypotheses = {}
     for shards in SWEEP_NJ:
-        out = os.path.join(recipe, "exp", f"rnnp-{TOPOS}", f"sweep_nj{shards}")
+        out = os.path.join(recipe, "exp", f"{MODEL}-{TOPOS}", f"sweep_nj{shards}")
         command = [
             sys.executable,
             "-u",
@@ -876,8 +913,8 @@ def score_command(shards: int) -> List[str]:
         "run/decode_k2.py",
         f"data/{RECOG_SET}",
         f"data/lang_{TOPOS}",
-        f"exp/rnnp-{TOPOS}/pred_{RECOG_SET}",
-        f"exp/rnnp-{TOPOS}/dec_k2_{RECOG_SET}",
+        f"exp/{MODEL}-{TOPOS}/pred_{RECOG_SET}",
+        f"exp/{MODEL}-{TOPOS}/dec_k2_{RECOG_SET}",
         "--lexicon",
         "data/local/dict_nosp/lexicon.txt",
         "--arpa",
@@ -1001,14 +1038,14 @@ def publish_scores(recipe: str) -> None:
     that has already produced the number.
     """
     produced = os.path.join(
-        recipe, "exp", f"rnnp-{TOPOS}", f"dec_k2_{RECOG_SET}", "aw_1.0"
+        recipe, "exp", f"{MODEL}-{TOPOS}", f"dec_k2_{RECOG_SET}", "aw_1.0"
     )
     wanted = [
         (os.path.join(produced, "hyp.wrd.trn"), "hyp.wrd.trn"),
         (os.path.join(produced, "results.wrd.txt"), "results.wrd.txt"),
         (
             os.path.join(
-                recipe, "exp", f"rnnp-{TOPOS}", f"pred_{RECOG_SET}", "ref.wrd.trn"
+                recipe, "exp", f"{MODEL}-{TOPOS}", f"pred_{RECOG_SET}", "ref.wrd.trn"
             ),
             "ref.wrd.trn",
         ),
@@ -1065,7 +1102,7 @@ def score_full(recipe: str, environment: dict, world: int) -> int:
 
     timings = intervals(completed.stdout.splitlines())
     produced = os.path.join(
-        recipe, "exp", f"rnnp-{TOPOS}", f"dec_k2_{RECOG_SET}", "aw_1.0"
+        recipe, "exp", f"{MODEL}-{TOPOS}", f"dec_k2_{RECOG_SET}", "aw_1.0"
     )
     measured = read_results(os.path.join(produced, "results.wrd.txt"))
     publish_scores(recipe)
@@ -1223,7 +1260,7 @@ def main() -> int:
 
     # The loss curve, which is the thing worth reading: it says the model
     # learned rather than merely that the process exited zero.
-    log = os.path.join(recipe, "exp", f"rnnp-{TOPOS}", "train.log")
+    log = os.path.join(recipe, "exp", f"{MODEL}-{TOPOS}", "train.log")
     if os.path.isfile(log):
         with open(log, "r", encoding="utf-8", errors="replace") as handle:
             epochs = [line.strip() for line in handle if "valid loss" in line]

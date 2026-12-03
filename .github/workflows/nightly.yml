@@ -29,6 +29,18 @@ on:
         description: "Last recipe stage to run. Blank means to the end."
         required: false
         default: ""
+      acoustic_scales:
+        description: >-
+          Acoustic scales for stage 10, space separated, e.g.
+          "default 1.4 2.0". `default` is the 1.0 the decoder ships with
+          and is the only entry by default, so a scheduled run is
+          unaffected. Adding a number decodes the SAME posteriors again
+          at that scale, which is the only way to compare two weightings
+          -- two runs would be two models. Worth sweeping because 1.0 was
+          inherited from decode_faster.sh and never examined, while every
+          reading taken at it deletes 19.4% of the reference words.
+        required: false
+        default: ""
       closure_beams:
         description: >-
           Closure beams for stage 10, space separated, e.g. "none 24".
@@ -110,6 +122,7 @@ env:
   RECIPE: ${{ github.event.inputs.recipe || 'egs/yesno/asr' }}
   # Blank on a scheduled run, so stage 10 decodes once as it always has.
   CLOSURE_BEAMS: ${{ github.event.inputs.closure_beams || '' }}
+  ACOUSTIC_SCALES: ${{ github.event.inputs.acoustic_scales || '' }}
   # Blank on a scheduled run, so stage 11 is skipped and the scheduled
   # yesno nightly costs exactly what it did.
   KALDI_GRAPH: ${{ github.event.inputs.kaldi_graph || '' }}
@@ -769,6 +782,9 @@ jobs:
           fi
           if [ -n "${CLOSURE_BEAMS}" ]; then
             opts+=(--closure_beams "${CLOSURE_BEAMS}")
+          fi
+          if [ -n "${ACOUSTIC_SCALES}" ]; then
+            opts+=(--acoustic_scales "${ACOUSTIC_SCALES}")
           fi
           if [ -n "${KALDI_GRAPH}" ]; then
             opts+=(--kaldi_graph "${KALDI_GRAPH}")

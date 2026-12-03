@@ -33,6 +33,11 @@ nj=1
 # one checkpoint, both decodes from the same posteriors. `inf` is the
 # unbounded closure, which is what the comparison was against.
 closure_beams="default"
+# Which acoustic scales stage 10 decodes at, the same shape as
+# `closure_beams`. `default` is the only entry by default and passes no
+# flag, so this recipe decodes at `decode_k2.py`'s 1.0 as it always has.
+# Kept identical to mini-librispeech's so the two do not diverge.
+acoustic_scales="default"
 # Whether stage 11 decodes against Kaldi's own TLG as well, which is how
 # the search is measured with the graph held identical. Off by default: it
 # is a second full decode of the same posteriors, and it needs OpenFST.
@@ -232,21 +237,40 @@ if [ ${stage} -le 10 ] && [ ${stop_stage} -ge 10 ]; then
             # than an accuracy one.
             for cb in ${closure_beams}; do
                 cb_opt=""
-                out="exp/${model}-${topo}/dec_k2_${x}"
+                cb_tag=""
                 if [ "${cb}" != "default" ]; then
                     cb_opt="--closure-beam ${cb}"
-                    out="${out}_cb${cb}"
+                    cb_tag="_cb${cb}"
                 fi
-                echo "$0: stage 10: k2 decode, closure beam ${cb}"
-                python3 run/decode_k2.py \
-                    data/${x} data/lang_test_tg_${topo} \
-                    exp/${model}-${topo}/pred_${x} "${out}" \
-                    --lexicon data/local/dict/lexicon.txt \
-                    --arpa input/task.arpabo \
-                    --topo ${topo} \
-                    --nj ${nj} \
-                    ${cb_opt} \
-                    || { echo "$0: decode_k2.py failed for ${topo}/${x} at closure beam ${cb}" >&2; exit 1; }
+                # One decode per acoustic scale, for the same reason and
+                # from the same posteriors. `default` passes no flag and
+                # so decodes at `decode_k2.py`'s 1.0, which is the only
+                # scale this project has ever decoded at -- inherited
+                # from `decode_faster.sh` and never swept. This corpus
+                # cannot resolve it: one word error is 0.43% and it sits
+                # at nought to two. The sweep is here so the two recipes
+                # do not diverge, and mini-librispeech is where a scale
+                # gets chosen.
+                for as in ${acoustic_scales}; do
+                    as_opt=""
+                    as_tag=""
+                    if [ "${as}" != "default" ]; then
+                        as_opt="--acoustic_scale ${as}"
+                        as_tag="_as${as}"
+                    fi
+                    out="exp/${model}-${topo}/dec_k2_${x}${cb_tag}${as_tag}"
+                    echo "$0: stage 10: k2 decode, closure beam ${cb}, acoustic scale ${as}"
+                    python3 run/decode_k2.py \
+                        data/${x} data/lang_test_tg_${topo} \
+                        exp/${model}-${topo}/pred_${x} "${out}" \
+                        --lexicon data/local/dict/lexicon.txt \
+                        --arpa input/task.arpabo \
+                        --topo ${topo} \
+                        --nj ${nj} \
+                        ${cb_opt} \
+                        ${as_opt} \
+                        || { echo "$0: decode_k2.py failed for ${topo}/${x} at closure beam ${cb}, acoustic scale ${as}" >&2; exit 1; }
+                done
             done
         done
     done

@@ -40,6 +40,8 @@ Authors:
 """
 
 import ast
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -99,15 +101,62 @@ class TestTheDefaultChangesNothing:
         ]
         assert lines == ['closure_beams="default"'], lines
 
+    @pytest.mark.skipif(os.name == "nt", reason="needs a POSIX shell")
     def test_the_unbounded_decode_keeps_the_ledger_s_directory(self, recipe):
         """
-        `dec_k2_${x}` with no suffix, because the WER gate reads it. A
-        suffix here would make that gate skip, and a skip is how a
+        `dec_k2_dev_clean_2` with no suffix, because the WER gate reads
+        it. A suffix here would make that gate skip, and a skip is how a
         ledger stops being read at all.
+
+        **Run rather than matched.** This asserted the literal
+        `out="exp/${model}-${topo}/dec_k2_${x}"` and failed the moment
+        the path was assembled from parts instead -- while the property
+        it protects still held. A text match over a shell expression
+        pins the spelling and not the answer, which is the mistake this
+        repository keeps paying for from the other direction; the
+        default's *value* is the thing the gate depends on, so the tag
+        logic is extracted and executed.
         """
         body = stage_ten(recipe)
-        assert 'out="exp/${model}-${topo}/dec_k2_${x}"' in body
-        assert "_cb${cb}" in body, "a bounded decode must not overwrite it"
+        tags = "\n".join(
+            line
+            for line in body.splitlines()
+            if "_tag=" in line
+            or '!= "default"' in line
+            or line.strip() in ("fi", "else")
+        )
+        script = (
+            "model=rnnp; topo=ctc; x=dev_clean_2; cb=default; as=default\n"
+            + tags
+            + '\necho "exp/${model}-${topo}/dec_k2_${x}${cb_tag}${as_tag}"\n'
+        )
+        out = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+        assert out.returncode == 0, out.stderr
+        assert out.stdout.strip() == "exp/rnnp-ctc/dec_k2_dev_clean_2", (
+            "the default decode no longer writes where the WER gate "
+            f"reads: {out.stdout.strip()!r}"
+        )
+
+    @pytest.mark.skipif(os.name == "nt", reason="needs a POSIX shell")
+    def test_a_named_beam_does_not_overwrite_it(self, recipe):
+        # The other half: a swept decode must land somewhere else, or it
+        # replaces the reading the gate is about to take.
+        body = stage_ten(recipe)
+        tags = "\n".join(
+            line
+            for line in body.splitlines()
+            if "_tag=" in line
+            or '!= "default"' in line
+            or line.strip() in ("fi", "else")
+        )
+        script = (
+            "model=rnnp; topo=ctc; x=dev_clean_2; cb=24; as=1.4\n"
+            + tags
+            + '\necho "exp/${model}-${topo}/dec_k2_${x}${cb_tag}${as_tag}"\n'
+        )
+        out = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+        assert out.returncode == 0, out.stderr
+        assert out.stdout.strip() == "exp/rnnp-ctc/dec_k2_dev_clean_2_cb24_as1.4"
 
     def test_only_a_named_beam_adds_the_flag(self, recipe):
         """
@@ -235,3 +284,97 @@ class TestTheWorkflowPassesItOn:
         text = WORKFLOW.read_text(encoding="utf-8")
         index = text.index("opts+=(--closure_beams")
         assert 'if [ -n "${CLOSURE_BEAMS}" ]; then' in text[index - 200 : index]
+
+
+@pytest.mark.parametrize("recipe", RECIPES)
+class TestTheAcousticScaleSweep:
+    """
+    The same shape as the closure-beam sweep and for the same reason: an
+    extra decode of the **same posteriors**, so a comparison is of two
+    weightings rather than of two training runs.
+
+    It exists because 1.0 was inherited from `decode_faster.sh` and has
+    never been examined, while every reading taken at it deletes 19.4% of
+    the reference words -- a deletion rate thirty times the insertion
+    rate is what a mis-weighted grammar looks like, and the knob costs a
+    decode rather than a training run.
+    """
+
+    def test_the_sweep_is_the_sentinel_alone(self, recipe):
+        # The default has to leave the shipped behaviour exactly as it
+        # was, or every reading in the ledger changes meaning.
+        lines = [
+            line
+            for line in run_sh(recipe).splitlines()
+            if line.startswith("acoustic_scales=")
+        ]
+        assert lines == ['acoustic_scales="default"'], lines
+
+    def test_only_a_named_scale_adds_the_flag(self, recipe):
+        """
+        `default` must pass no flag, so the shipped behaviour is the
+        decoder's own default rather than a number that happens to match
+        it today -- which is what lets that default be changed in one
+        place and reach both recipes.
+        """
+        body = stage_ten(recipe)
+        assert 'if [ "${as}" != "default" ]; then' in body
+        assert 'as_opt="--acoustic_scale ${as}"' in body
+        assert "${as_opt}" in body, "the flag is built and never passed"
+
+    def test_the_two_sweeps_are_independent(self, recipe):
+        """
+        Nested rather than zipped, so a sweep of three scales at two
+        beams is six decodes and not an error. Asserted on the loop
+        order because a flattened pair would silently decode fewer
+        combinations than it was asked for.
+        """
+        body = stage_ten(recipe)
+        beam = body.index("for cb in ${closure_beams}")
+        scale = body.index("for as in ${acoustic_scales}")
+        assert beam < scale, "the scale loop must sit inside the beam loop"
+        assert "${cb_tag}${as_tag}" in body, (
+            "both tags must reach the output directory, or two decodes "
+            "of one posterior set overwrite each other"
+        )
+
+
+class TestTheWorkflowPassesTheScaleOn:
+    """
+    Mirrors `TestTheWorkflowPassesItOn`. Kept as its own class rather
+    than parametrised over the two variable names, because what each
+    guards is a different sentence and a shared test would have to say
+    neither.
+    """
+
+    @staticmethod
+    def workflow():
+        return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+    def test_it_is_a_dispatch_input(self):
+        workflow = self.workflow()
+        triggers = workflow[True if True in workflow else "on"]
+        inputs = triggers["workflow_dispatch"]["inputs"]
+        assert "acoustic_scales" in inputs
+        assert inputs["acoustic_scales"]["default"] == ""
+
+    def test_a_scheduled_run_is_unaffected(self):
+        env = self.workflow()["env"]
+        assert "ACOUSTIC_SCALES" in env
+        assert "|| ''" in env["ACOUSTIC_SCALES"]
+
+    def test_the_decode_job_forwards_it(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        assert 'opts+=(--acoustic_scales "${ACOUSTIC_SCALES}")' in text
+        assert text.count("opts+=(--acoustic_scales") == 1
+
+    def test_it_is_guarded_on_being_set(self):
+        """
+        An empty `--acoustic_scales ""` would make stage 10 loop over
+        nothing and decode **not at all** -- a green run that measured
+        nothing, which is the failure this repository keeps writing
+        gates against.
+        """
+        text = WORKFLOW.read_text(encoding="utf-8")
+        index = text.index("opts+=(--acoustic_scales")
+        assert 'if [ -n "${ACOUSTIC_SCALES}" ]; then' in text[index - 200 : index]

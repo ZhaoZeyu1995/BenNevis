@@ -258,14 +258,33 @@ class TestAMultiRankReadingIsNotComparable:
     three.
     """
 
-    MEASURED = {
-        "wer": 47.52,
-        "errors": 9570,
-        "reference_words": 20138,
-        "substitutions": 5322,
-        "deletions": 4085,
-        "insertions": 163,
-    }
+    #: A reading **derived from the committed gate** rather than stated.
+    #:
+    #: This was a literal 47.52%, which sat inside the 48.6% gate of the
+    #: day and stopped doing so the moment the recipe was tuned and the
+    #: ledger re-anchored to 35.22% with a gate of 38.2 -- so two tests
+    #: here failed for a change that was entirely correct. A test of
+    #: "inside the gate" should express *inside the gate*, not a number
+    #: that happened to be inside one, which is the same lesson as the
+    #: eleven `rnnp` paths and the shell literal in the closure-beam
+    #: test.
+    @pytest.fixture
+    def measured(self, pointed_at_the_repository):
+        entry = pointed_at_the_repository.ledger_entry()
+        assert entry is not None, "the committed ledger was not found"
+        inside = round(entry["max_wer"] - 0.5, 2)
+        words = 20138
+        errors = round(words * inside / 100)
+        return {
+            "wer": inside,
+            "errors": errors,
+            "reference_words": words,
+            # The split does not matter to `ledger_verdict`, which reads
+            # the WER; it is here so the record is well formed.
+            "substitutions": errors,
+            "deletions": 0,
+            "insertions": 0,
+        }
 
     @pytest.fixture
     def pointed_at_the_repository(self, kernel, monkeypatch):
@@ -289,33 +308,41 @@ class TestAMultiRankReadingIsNotComparable:
         """
         entry = pointed_at_the_repository.ledger_entry()
         assert entry is not None, "the committed mini_librispeech ledger was not found"
-        assert entry["max_wer"] == 48.6
+        # That a gate exists and is a plausible percentage, not what it
+        # equals today: pinning the value here made this test a second
+        # copy of the ledger, to be updated by hand on every re-anchor.
+        assert isinstance(entry["max_wer"], (int, float))
+        assert 0 < entry["max_wer"] < 100
 
-    def test_one_rank_inside_the_gate_passes(self, pointed_at_the_repository):
-        assert pointed_at_the_repository.ledger_verdict(self.MEASURED, 1) is True
+    def test_one_rank_inside_the_gate_passes(self, pointed_at_the_repository, measured):
+        assert pointed_at_the_repository.ledger_verdict(measured, 1) is True
 
-    def test_one_rank_outside_the_gate_fails(self, pointed_at_the_repository):
+    def test_one_rank_outside_the_gate_fails(self, pointed_at_the_repository, measured):
         """
         59.05% is the real two-rank reading, used here as a value that
         must be refused when it is claimed to be single-rank.
         """
-        outside = dict(self.MEASURED, wer=59.05)
+        outside = dict(measured, wer=59.05)
         assert pointed_at_the_repository.ledger_verdict(outside, 1) is False
 
-    def test_two_ranks_is_not_compared_at_all(self, pointed_at_the_repository):
+    def test_two_ranks_is_not_compared_at_all(
+        self, pointed_at_the_repository, measured
+    ):
         """
         None, not False: the reading is a real measurement of a different
         training run, and calling it a failure would be wrong.
         """
-        assert pointed_at_the_repository.ledger_verdict(self.MEASURED, 2) is None
+        assert pointed_at_the_repository.ledger_verdict(measured, 2) is None
 
-    def test_an_unmeasured_topology_is_not_a_pass(self, pointed_at_the_repository):
+    def test_an_unmeasured_topology_is_not_a_pass(
+        self, pointed_at_the_repository, measured
+    ):
         """
         **A topology absent from a ledger is unmeasured, not passing.**
         Only `ctc` has ever been trained on this corpus.
         """
         pointed_at_the_repository.TOPOS = "mmictc"
-        assert pointed_at_the_repository.ledger_verdict(self.MEASURED, 1) is None
+        assert pointed_at_the_repository.ledger_verdict(measured, 1) is None
 
     def test_the_corpus_is_derived_from_the_recipe(self, pointed_at_the_repository):
         """
@@ -326,3 +353,118 @@ class TestAMultiRankReadingIsNotComparable:
         assert pointed_at_the_repository.corpus() == "mini_librispeech"
         pointed_at_the_repository.RECIPE = "egs/yesno/asr"
         assert pointed_at_the_repository.corpus() == "yesno"
+
+
+class TestTheOverridesReachTheRecipe:
+    """
+    `HYDRA_OPTS` exists so that tuning needs no commit per experiment,
+    and it is only worth having if the overrides actually arrive.
+
+    Asserted on the argument list `training_command` builds rather than
+    on the constant, which is the lesson `--compress` and
+    `--position-dependent-phones` both taught: reading a value out of a
+    harness is not evidence that the harness passes it. A kernel that
+    held the overrides and dropped them would train the shipped
+    configuration and report a WER against settings it never used --
+    worse than failing, because the number would look like a result.
+    """
+
+    def test_an_override_is_passed_to_stage_five(self, kernel, monkeypatch):
+        monkeypatch.setattr(kernel, "HYDRA_OPTS", ("opts.0.kwargs.lr=1e-3",))
+        command = kernel.training_command(1)
+        assert "--hydra_opts" in command
+        value = command[command.index("--hydra_opts") + 1]
+        assert "opts.0.kwargs.lr=1e-3" in value
+
+    def test_the_epoch_count_survives_an_override(self, kernel, monkeypatch):
+        # The two share one `--hydra_opts` string, so an override that
+        # replaced it rather than joining it would silently restore the
+        # recipe's own `max_epochs` -- a long run quietly becoming a
+        # short one.
+        monkeypatch.setattr(kernel, "HYDRA_OPTS", ("data.max_sum_dur=200.0",))
+        monkeypatch.setattr(kernel, "MAX_EPOCHS", 40)
+        value = kernel.training_command(1)[
+            kernel.training_command(1).index("--hydra_opts") + 1
+        ]
+        assert "trainer.max_epochs=40" in value
+        assert "data.max_sum_dur=200.0" in value
+
+    def test_no_override_leaves_one_argument(self, kernel, monkeypatch):
+        # The default has to be exactly what every run before this
+        # produced, or the lever changes the shipped behaviour as well as
+        # enabling a sweep.
+        monkeypatch.setattr(kernel, "HYDRA_OPTS", ())
+        monkeypatch.setattr(kernel, "MAX_EPOCHS", 8)
+        value = kernel.training_command(1)[
+            kernel.training_command(1).index("--hydra_opts") + 1
+        ]
+        assert value == "trainer.max_epochs=8"
+
+    def test_an_override_may_not_contain_a_space(self, kernel, monkeypatch):
+        # `run.sh` interpolates ${hydra_opts} unquoted, so a space splits
+        # one override into two arguments and Hydra rejects the second.
+        # Pinned because the failure is at the far end of a push, an
+        # install and a corpus download.
+        monkeypatch.setattr(kernel, "HYDRA_OPTS", ("+trainer.spec_augment={a:1,b:2}",))
+        value = kernel.training_command(1)[
+            kernel.training_command(1).index("--hydra_opts") + 1
+        ]
+        for token in value.split():
+            assert "=" in token, f"{token!r} is not a key=value override"
+
+
+class TestTheModelNameReachesBothTheRecipeAndThePaths:
+    """
+    `MODEL` decides a path as well as a model, and that is the whole
+    reason it is a constant.
+
+    The recipe writes to `exp/<model>-<topo>`, and this kernel had the
+    literal `rnnp` in eleven places. Training a different encoder with
+    that literal left behind would have trained the right model and then
+    predicted, decoded and scored the **previous** run's checkpoint --
+    producing a WER that looks like a result and belongs to another
+    model. That is the wrong-rather-than-broken failure this repository
+    keeps recording, and it is why these assert the name reaches the
+    recipe *and* the paths rather than either alone.
+    """
+
+    def test_the_recipe_is_told_which_model_to_train(self, kernel, monkeypatch):
+        monkeypatch.setattr(kernel, "MODEL", "transformer")
+        command = kernel.training_command(1)
+        assert "--model" in command
+        assert command[command.index("--model") + 1] == "transformer"
+
+    def test_the_prediction_reads_that_model_s_checkpoint(self, kernel, monkeypatch):
+        monkeypatch.setattr(kernel, "MODEL", "transformer")
+        monkeypatch.setattr(kernel, "TOPOS", "ctc")
+        command = kernel.predict_command(1)
+        assert any("exp/transformer-ctc/checkpoints/best.pt" in a for a in command)
+        assert not any("rnnp" in a for a in command), (
+            "a path still names rnnp, so this would score another " "model's checkpoint"
+        )
+
+    def test_the_scoring_decode_reads_that_model_s_posteriors(
+        self, kernel, monkeypatch
+    ):
+        monkeypatch.setattr(kernel, "MODEL", "transformer")
+        monkeypatch.setattr(kernel, "TOPOS", "ctc")
+        command = kernel.score_command(4)
+        assert any("exp/transformer-ctc/pred_" in a for a in command)
+        assert not any("rnnp" in a for a in command)
+
+    def test_no_literal_rnnp_path_is_left_in_the_kernel(self):
+        """
+        The eleven places, asserted as an absence so that one
+        reintroduced later fails here rather than in a scored run. The
+        constant's own default is excluded: that is a default, not a
+        path.
+        """
+        text = (REPO_ROOT / "tools" / "kaggle" / "train.py").read_text(encoding="utf-8")
+        offenders = [
+            line.strip()
+            for line in text.splitlines()
+            if "rnnp" in line
+            and not line.strip().startswith("#")
+            and 'MODEL = "rnnp"' not in line
+        ]
+        assert not offenders, offenders

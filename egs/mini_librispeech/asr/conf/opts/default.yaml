@@ -3,7 +3,21 @@
   nickname: model.AdamW  # nickname to show on WandB logger
   param: null  # for the whole model
   kwargs:
-    lr: 1e-4
+    # **3e-4, and it took three runs to establish that this is not
+    # simply "the old value was too low".** At 1e-4 with no gradient
+    # clipping this recipe scored 46.56%; at 1e-3, also unclipped, it
+    # **collapsed to near-all-blank at 94.83%**, its validation loss
+    # bottoming at 4.18 in epoch 4 and diverging -- against 1.85 at the
+    # lower rate. Batches here hold about 2.5 utterances, so the
+    # gradient noise at 1e-3 is more than the model survives.
+    #
+    # What makes this rate usable is `grad_max_norm` and
+    # `accum_grad_steps` in conf/trainer/default.yaml, measured
+    # together: 3e-4 with a norm cap of 5 and four accumulation steps
+    # scored 43.43% against 44.10% for 1e-4 at the same epoch count, so
+    # the rate is worth 0.67 points *given* the stabilisers and worth
+    # minus 48 points without them. Do not raise one without the other.
+    lr: 3e-4
   lr_schedulers:
     - module: torch.optim.lr_scheduler
       name: ReduceLROnPlateau
