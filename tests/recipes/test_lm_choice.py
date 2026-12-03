@@ -269,3 +269,44 @@ class TestTheWorkflowPassesItOn:
             f"the language model, so they would build or read the wrong "
             f"graph directory: {missing}"
         )
+
+    def test_nothing_in_the_workflow_hardcodes_a_language_model(self):
+        """
+        **The third place one knob reached, and the second to be found
+        by a run rather than a test.**
+
+        Run 47206266867 died because `--lm` reached one of the job's two
+        recipe invocations. Run 47210361340 then *decoded successfully*
+        at 33.95% and still reported failure, because the graph gate and
+        the capture read `data/lang_test_tgsmall_ctc` while the recipe
+        had built `data/lang_test_tgmed_ctc`.
+
+        So this asserts over the whole workflow rather than over the
+        consumers I happened to think of: no `tgsmall` may appear
+        outside a comment and outside the `${LM:-tgsmall}` fallback that
+        supplies the default. A producer and a consumer disagreeing
+        about a path is the shape, and listing the consumers would
+        reproduce the mistake.
+        """
+        text = WORKFLOW.read_text(encoding="utf-8")
+        offenders = []
+        for number, line in enumerate(text.splitlines(), 1):
+            stripped = line.strip()
+            # A *path*, not a mention: the dispatch input's own
+            # description names the models in prose, and a detector that
+            # flagged that would have to be weakened until it stopped
+            # catching anything. These two spellings are how a path to a
+            # graph directory or an ARPA is written.
+            paths = ("lang_test_tgsmall", "lm_tgsmall")
+            if not any(form in stripped for form in paths):
+                continue
+            if stripped.startswith("#"):
+                continue
+            # The fallback is how the default is supplied at all.
+            if "${LM:-tgsmall}" in stripped:
+                continue
+            offenders.append(f"{number}: {stripped[:70]}")
+        assert not offenders, (
+            "these lines name a language model directly, so they would "
+            "read or write the wrong path when --lm is given: " + "; ".join(offenders)
+        )

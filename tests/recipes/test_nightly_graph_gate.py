@@ -182,6 +182,12 @@ def _templatise(path, topo, run_sh):
 
     match = _re.search(r"^lm=(\S+)", run_sh, _re.MULTILINE)
     assert match, "the recipe declares no lm"
+    # The workflow names the model either as a literal or, since the
+    # gate had to follow the dispatch input, as `${LM:-<default>}`. Both
+    # mean the recipe's `${lm}`, so both normalise to it -- requiring
+    # the literal would force the workflow to hardcode the default,
+    # which is the coupling this test exists to prevent.
+    path = path.strip('"').replace("${LM:-" + match.group(1) + "}", "${lm}")
     return path.replace(f"_{topo}", "_${topo}").replace(match.group(1), "${lm}")
 
 
