@@ -8,6 +8,28 @@ Notable changes to BenNevis. This project follows
 
 ### Fixed
 
+- **Dropout was active at prediction time.** `BenNevis/models/rnnp.py` called
+  `F.dropout(xs_pad, p=self.dropout)`, and the functional form's `training`
+  argument defaults to True and never consults the calling module's mode --
+  so `model.eval()` and `torch.inference_mode()` had no bearing on it and
+  every prediction ran with 10% of the encoder's inter-layer activations
+  zeroed, redrawn each run. Worth 0.96 points on our search and 1.2 on
+  `decode-faster`, and it is what made a fixed checkpoint's decode
+  irreproducible across runs.
+- **`TransformerModel.forward` asserted a tautology.** It compared
+  `x.size(2)` with `positional_embedding.size(1)` -- the feature dimension
+  against itself, which `Conv1dSubsampling*` guarantees by construction --
+  and its failure message referred to `self.rank` and `self.whisper_enc`,
+  neither of which exists on the class. The limit that can fail, sequence
+  length against `n_ctx`, was unchecked and gave a broadcast error naming two
+  shapes and no setting.
+- `Trainer.epoch` and `Trainer.step` existed only once `fit` had run, so
+  anything touching them beforehand raised `AttributeError` -- the shape the
+  dynamic samplers already cost this project.
+- `tools/kaggle/train.py` had `rnnp` as a literal in eleven paths while the
+  recipe takes `--model`, so training another encoder would have scored the
+  previous run's checkpoint under the new model's name.
+
 - **`BenNevis/run/predict.py` was broken by the checkpoint change.** Storing
   the configuration as YAML meant `ckpt["CONFIG"]` became a string, but
   predict.py used it directly as a config object. It now parses it with
@@ -65,6 +87,39 @@ Notable changes to BenNevis. This project follows
 
 ### Added
 
+- **A learning-rate warmup**, as `Trainer.warmup_steps`, raising the rate
+  linearly over the first optimiser *updates*. It is a mechanism rather than
+  an entry in `conf/opts/*.yaml` because `fit` steps every scheduler once an
+  epoch and hands it the validation loss, which is `ReduceLROnPlateau`'s
+  signature: a warmup acts per update and torch's schedulers take
+  `step(epoch=None)`, so neither the cadence nor the argument fits. It counts
+  updates rather than batches, because `accum_grad_steps` makes those differ
+  by its own factor; it stops writing once warm, so `ReduceLROnPlateau` can
+  own the rate afterwards; and it scales the rates captured at construction
+  rather than the live ones. No recipe turns it on. It exists because the
+  transformer encoder scored 95.71% on mini-librispeech under settings tuned
+  for a BLSTM, and until there is a warmup that is a statement about the
+  optimiser rather than about the architecture.
+- **`--acoustic_scales` on the recipes' stage 10**, and as a dispatch input
+  to the nightly, decoding the *same posteriors* again at each scale so a
+  comparison is of two weightings rather than of two training runs. It is
+  worth having because 1.0 was inherited from `decode_faster.sh` and had
+  never been examined -- and what it established is that the scale is a
+  diagnostic rather than a knob: 1.4 beat 1.0 by 0.88 points on the untuned
+  model, which deleted 19.4% of the reference words, and loses on the tuned
+  one, which deletes 11.6%.
+- **`BenNevis.utils.memory.PeakRss` and `max_rss_bytes`**, and peak resident
+  size per configuration in `tools/profile/encoder_probe.py`. The claim that
+  the training lane's blow-up beyond batch 2 is the backward pass's stored
+  activations was an inference from the two lanes' timing; it is a reading
+  now.
+- **`BenNevis.utils.data.resolve_input_width`**, which fills or checks a
+  model's input width under whichever name it declares. The guard recognised
+  only `idim`, so the `n_mels` configurations carried an unchecked literal 80
+  -- the defect that guard exists to prevent, under a second name.
+- `MODEL` and `HYDRA_OPTS` in `tools/kaggle/train.py`, so the lane can train
+  an encoder other than `rnnp` and a sweep needs no commit per experiment.
+
 - Tier 2 tests (39), covering `GraphLoss` and `Lang` with k2. The central one
   is equivalence with `torch.nn.functional.ctc_loss`: under a CTC topology and
   a one-to-one lexicon the graph loss computes exactly the CTC loss, so
@@ -104,6 +159,36 @@ Notable changes to BenNevis. This project follows
   change.
 
 ### Changed
+
+- **`egs/mini_librispeech/asr` is tuned: 46.56% to 35.22%**, measured in CI
+  on a published checkpoint against `decode-faster`'s 37.9%. lr 3e-4 with
+  `grad_max_norm` 5.0 and `accum_grad_steps` 4, SpecAugment on, dropout left
+  at 0.1, 60 epochs. Two negative results are recorded beside the values they
+  rule out: lr 1e-3 *without* the stabilisers collapsed the model to
+  near-all-blank at 94.83%, and dropout 0.3 scored slightly worse than the
+  0.1 it was meant to improve. SpecAugment is the largest single win at 5.67
+  points and it changed the regime -- the validation minimum moved from epoch
+  7 to 47, so more epochs went from harmful to useful. Its validation loss is
+  *worse* than the model it beats, 2.414 against 1.767, so selecting on loss
+  would have discarded it.
+- **A CI runner can no longer train that recipe**, which is a consequence
+  stated rather than left to be found: 60 epochs is 20 to 76 hours at CPU
+  epoch costs against the nightly `train` job's 330-minute ceiling. Training
+  is a GPU-lane job; CI keeps the decoder comparison, the equivalence gates
+  and decode-only readings of a published checkpoint.
+- **`tests/golden/wer/mini_librispeech.json` is re-anchored** to 35.22% with
+  `max_wer` 38.2 -- the anchor plus the three points `test_ledger.py` caps any
+  gate at. It was 48.6, which against the new anchor would have been a
+  13-point allowance: the opposite failure from widening a gate to admit a
+  run, and just as empty. Every earlier reading moves to `superseded_runs`
+  with its reason.
+- `assert_the_curve_falls_to_its_minimum` no longer requires a *strict* fall
+  to the minimum, which held only while no recorded run was regularised: the
+  60-epoch curve wanders up to 0.0769 nats above its running minimum. What
+  survives is the check the original was really making -- that the numbers
+  were copied rather than typed -- and the replacement is stronger on that,
+  rejecting a repeated value anywhere and requiring the first epoch to be the
+  worst.
 
 - `Trainer` can now be constructed and run on CPU, which was previously
   impossible: it passed `device_ids` to DDP unconditionally and a CPU module
