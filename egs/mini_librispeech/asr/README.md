@@ -50,37 +50,112 @@ difference nobody asked for to a reference corpus.
 Everything from the topologies onward is BenNevis's, exactly as in
 `egs/yesno/asr`.
 
-## The model is untuned
+## The recipe is tuned; the model is not
 
-`conf/model/rnnp.yaml` is a starting point, not a result. The librispeech
-recipe uses 3 × 1024, which is far too slow for the CPU runners this is
-exercised on, so this is scaled to 3 × 320 to fit a few hours. Tune it
-deliberately and record what the change does to the WER ledger.
+`conf/model/rnnp.yaml` is still 3 × 320 where the librispeech recipe
+uses 3 × 1024, and **widening it is the obvious untried lever** -- more
+so now than before, because the overfitting that would have punished
+extra capacity is under control. What *has* been tuned is everything
+around it, and the configuration files carry the arithmetic for each
+value rather than just the value.
+
+| | WER |
+| --- | --- |
+| the recipe as it first ran, 8 epochs | 46.56% |
+| lr 1e-3 with no gradient clipping | **94.83%** |
+| 30 epochs at lr 1e-4 | 44.10% |
+| lr 3e-4 + `grad_max_norm` 5.0 + `accum_grad_steps` 4 | 43.43% |
+| the same with dropout 0.3 | 44.08% |
+| the same with **SpecAugment** | 37.76% |
+| the same at **60 epochs** | **35.22%** |
+
+Four things in that table are worth more than the ordering.
+
+**The learning rate needed stabilising, not just raising.** 1e-4 looked
+an order of magnitude too low, and 1e-3 collapsed the model to
+near-all-blank -- its validation loss bottoming at 4.18 in epoch 4 and
+diverging. Batches here hold about 2.5 utterances, so the gradient noise
+at that rate is more than the model survives. With a norm cap and four
+accumulation steps the higher rate pays. **Do not raise one without the
+other.**
+
+**SpecAugment is the single largest win and it was already written.**
+Switching it on is worth 5.67 points, and it changes the *regime*:
+without it the validation minimum is epoch 7 and the next 23 epochs make
+the model worse, so more epochs was harmful; with it the minimum is
+epoch 47 of 60. The epoch count and that block are therefore tied --
+turning SpecAugment off without lowering `max_epochs` would train well
+past the point of harm.
+
+**Its validation loss is worse and its WER is far better**: 2.414
+against 1.767, for 5.67 points less error. SpecAugment is a no-op
+outside `training`, so this is not a masked measurement -- the model is
+genuinely less peaked and less blank-dominant, which is what the WFST
+decode rewards, and deletions fall from 3,600 to 2,574. **Selecting on
+validation loss would have discarded the best model this recipe has
+produced.**
+
+**Dropout is not a substitute.** 0.1 to 0.3 scored slightly worse and
+moved the validation minimum by one epoch where SpecAugment moved it by
+eighteen. `conf/model/rnnp.yaml` keeps 0.1.
+
+## A CI runner can no longer train this
+
+Sixty epochs is **20 to 76 hours** at the CPU epoch costs this recipe
+has shown -- a 3.8x spread on nominally identical runners -- against the
+nightly `train` job's 330-minute ceiling; eight epochs have taken 160 to
+288 minutes. Training is a **GPU-lane** job now, about 220 seconds an
+epoch on one Kaggle T4, so sixty epochs is under four hours. See
+`tools/kaggle/README.md`.
+
+What CI keeps is the decoder comparison, the equivalence gates, and
+**decode-only** readings of a published checkpoint through the nightly's
+`checkpoint_url` input. That is also how a figure from the GPU lane
+enters the ledger: train there, publish the checkpoint, measure it on a
+CI runner. Lowering the epoch count to fit CI would be choosing a worse
+model to suit a budget that no longer trains the model at all.
 
 ## The WER ledger
 
-`tests/golden/wer/mini_librispeech.json` records the first training run
-this recipe has ever had scored: run 46100161743, eight epochs of `ctc`,
-**46.56%** on all 1,089 utterances of `dev_clean_2`.
+`tests/golden/wer/mini_librispeech.json` is anchored to run
+47186493386, a decode-only CI run of
+`models/mini-librispeech-ctc-tuned-ep47`:
 
 | | WER | sub | del | ins |
 | --- | --- | --- | --- | --- |
-| BenNevis's search | **46.56%** | 26.6 | 19.1 | 0.8 |
-| Kaldi `decode-faster` | 48.8% | 25.7 | 22.2 | 0.9 |
+| BenNevis's search | **35.22%** | 4,502 | 2,335 | 255 |
+| Kaldi `decode-faster` | 37.9% | 22.2% | 14.5% | 1.2% |
 
 Both read the same checkpoint, so that is a comparison of searches and
-not of models: ours is 2.24 points better and the difference is mostly
-**deletions**, 19.1 against 22.2. It took 20m38s at `--nj 8` against
-`decode-faster`'s 7m07s.
+not of models: ours is **2.68 points better** and the difference is
+again mostly **deletions**, 11.6% against 14.5%. That is the seventh
+checkpoint on which the Python search wins by deleting less.
 
 Three things to know before judging a change against it.
 
-The gate is `measured_wer` plus two points, which is **wider than the
-evidence justifies**, because one run gives no estimate of run-to-run
-spread; the second recorded run is what should tighten it. The
-validation loss was still falling at epoch 8 — 1.8279, improving by
-0.028 — so the model is undertrained and a deeper one is the thing to
-change rather than the epoch count. And only `ctc` is recorded: at 36
-minutes an epoch the other seven topologies have never been trained
-here, so a topology absent from the ledger is unmeasured rather than
-passing.
+**`max_wer` is 38.2**, the anchor plus the three points
+`tests/recipes/test_ledger.py` caps any gate at. It was 48.6 against a
+46.56% anchor, and leaving it there would have been a 13-point allowance
+-- the opposite failure from widening a gate to admit a run, and just as
+empty.
+
+**`spread` is 0.0 over one reading, and says so** rather than implying
+stability. A second decode-only run of the same checkpoint would make it
+mean something; the two decodes beside the anchor in that run were
+acoustic-scale variants of the same posteriors, which measure a
+weighting rather than run-to-run variation.
+
+**Only `ctc` is recorded.** The other seven topologies have never been
+trained on this corpus, so a topology absent from the ledger is
+unmeasured rather than passing.
+
+## The acoustic scale was a symptom, not a knob
+
+Stage 10 takes `--acoustic_scales` and the sweep is worth knowing about
+for what it refutes. On the **untuned** checkpoint a scale of 1.4 beat
+the shipped 1.0 by 0.88 points, with deletions falling from 19.4% to
+13.3%. On the tuned one the order reverses -- 35.22% at 1.0, 35.30% at
+1.2, 35.67% at 1.4 -- because this model deletes 11.6% and needs no
+compensation. **The default stays at 1.0.** A knob that helps only a
+broken model is a diagnostic, and the points it bought were never
+available to a good one.

@@ -239,19 +239,37 @@ The graph build cost 73 to 74 seconds every time, which is why the sweep
 times the search out of the decoder's own log rather than the job's wall
 clock.
 
-**Neither run produced a WER**, because stage 4 builds the decoding
-graphs with OpenFST and the image has not got it. So what is established
-is training, not the end-to-end recipe -- and the WERs in
-`tests/golden/wer/` remain CI's to measure, for the reason below.
+**Neither of those two runs produced a WER**, because stage 4 builds the
+decoding graphs with OpenFST and the image has not got it. **That is no
+longer the limit of this lane**: with `SCORE = True` the kernel calls
+`run/predict.sh` and `run/decode_k2.py` directly against the stage-3
+language directory, so the whole BenNevis path -- train, predict,
+decode, score -- runs here without Kaldi and without stage 4. Six
+scored runs tuned the mini-librispeech recipe from 46.56% to **35.22%**;
+see that recipe's README for the table.
 
 ## What it is not
 
-**Not a gate, and not a source of ledger numbers.** A pull request cannot
-block on a Kaggle run, so this is a measurement lane beside CI rather than
-part of it; tiers 1 to 4 stay where they are. More importantly, Kaggle runs
-its own image rather than one pinned by digest, and the WER ledger's whole
-premise is that the environment does not move underneath it — so figures
-from here are exploratory until that is thought through properly.
+**Not a gate.** A pull request cannot block on a Kaggle run, so this is a
+measurement lane beside CI rather than part of it; tiers 1 to 4 stay where
+they are.
+
+**And "not a source of ledger numbers" has been narrowed by a
+measurement.** The objection was that Kaggle runs its own image rather
+than one pinned by digest, while the WER ledger's premise is that the
+environment does not move underneath it. What settled it is that a
+Kaggle session and a CI runner, decoding the **same published
+checkpoint**, reported the *same four error counts* -- 35.22% with 4,502
+substitutions, 2,335 deletions and 255 insertions, from a T4's
+posteriors there and a CPU's here. The two move no word.
+
+So the route into the ledger is: **train here, publish the checkpoint,
+measure it in CI** through the nightly's `checkpoint_url` input. The
+anchor is still a CI reading taken under a pinned digest, which is what
+the premise requires; what has gone is the assumption that a figure from
+this lane must therefore be incomparable. It also has to be this way
+round now, because a CI runner can no longer train the tuned recipe at
+all -- sixty epochs is 20 to 76 hours against a 330-minute ceiling.
 
 **Kaldi cannot run here**: there is no Docker on Kaggle. That is less of an
 obstacle than it looks, because it falls along the seam goal 2 has already
@@ -337,15 +355,62 @@ kaggle kernels push -p tools/kaggle
 with, in `train.py`:
 
 ```python
+BRANCH = "master"   # whatever holds the code the run needs -- see below
 RECIPE = "egs/mini_librispeech/asr"
 TOPOS = "ctc"
-MAX_EPOCHS = 8
+MODEL = "rnnp"      # must match conf/model/<name>.yaml and run.sh's model=
+MAX_EPOCHS = 60
 RECOG_SET = "dev_clean_2"
-NGPU = 1       # one rank, or the WER is not comparable with the ledger
+NGPU = 1            # one rank, or the WER is not comparable with the ledger
 PREDICT = True
 SCORE = True
-SWEEP_NJ = ()  # the sweep is a different measurement; leave it off
+SWEEP_NJ = ()       # the sweep is a different measurement; leave it off
+HYDRA_OPTS = ()     # extra `key=value` overrides for stage 5
 ```
+
+Three of those need a word.
+
+**`BRANCH` is the one that costs a run if it is wrong.** The kernel does
+`git clone --depth 1 --branch BRANCH`, so anything living in the
+*repository* -- a new `conf/model/*.yaml`, a change to a model -- reaches
+Kaggle only on the branch that holds it. An override passed through
+`HYDRA_OPTS` travels in the pushed kernel file instead and so works on
+`master`, which is why the first three tuning runs did not notice. The
+transformer run died in **7 seconds** with
+`Could not find 'model/transformer'`.
+
+**`MODEL` decides a path as well as a model.** The recipe writes to
+`exp/<model>-<topo>`, and this was the literal `rnnp` in eleven places
+here. Training a different encoder with that literal left behind would
+have trained the right model and then predicted, decoded and scored the
+*previous* run's checkpoint -- a WER that looks like a result and belongs
+to another model.
+
+**`HYDRA_OPTS` exists so that tuning needs no commit per experiment.**
+Each entry is one `key=value`, and the settings that took this recipe to
+35.22% were found this way:
+
+```python
+MAX_EPOCHS = 60
+HYDRA_OPTS = (
+    "opts.0.kwargs.lr=3e-4",
+    "+trainer.grad_max_norm=5.0",
+    "+trainer.accum_grad_steps=4",
+    "+trainer.spec_augment={num_freq_masks:2,freq_mask_width:27,"
+    "num_time_masks:2,time_mask_width:100,max_time_mask_ratio:0.2}",
+)
+```
+
+Two rules for writing one. `run.sh` interpolates `${hydra_opts}`
+**unquoted**, so each space-separated token becomes its own argument and
+a value may not contain a space -- write a dict as `{a:1,b:2}` with
+none. And a key the configuration does not already have needs Hydra's
+`+` prefix, which is how SpecAugment was turned on before it became a
+default.
+
+Those four overrides are now the recipe's committed defaults, so a run
+of `master` needs none of them; they are kept here as the worked
+example.
 
 The kernel exits non-zero when the decode fails, when it produces no
 parseable `results.wrd.txt` -- which is what an unscored decode is, and
