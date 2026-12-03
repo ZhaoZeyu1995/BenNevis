@@ -75,6 +75,10 @@ class Trainer:
     grad_max_norm: Optional[float]
         The maximum norm of the gradients, default is None.
         torch.nn.utils.clip_grad_norm_ will be used if this is set.
+    warmup_steps: Optional[int]
+        Raise the learning rate linearly from zero to the configured one
+        over this many **optimiser updates**, default None for no
+        warmup. See `_warm_up` for why this is not a scheduler.
     config: Optional[Dict[str, Any]]
         A dictionary containing the arguments for the whole training setting.
         This is useful for several aspects, such as logging, saving, and resuming the training.
@@ -89,6 +93,7 @@ class Trainer:
         model: torch.nn.Module,
         optimizers: Optional[List[torch.optim.Optimizer]] = None,
         schedulers: Optional[List[torch.optim.lr_scheduler._LRScheduler]] = None,
+        warmup_steps: Optional[int] = None,
         loss_func: Optional["GraphLoss"] = None,
         spec_augment: Optional[Dict[str, Any]] = None,
         exp_dir: Optional[str] = None,
@@ -131,6 +136,26 @@ class Trainer:
         self.model = model.to(self.device)
         self.optimizers = optimizers
         self.schedulers = schedulers
+        self.warmup_steps = warmup_steps or 0
+        # **Initialised here as well as in `fit`.** They were created
+        # only once `fit` ran, so every other method -- and every test --
+        # touching `self.step` before training began raised
+        # `AttributeError`. That is the shape the dynamic samplers
+        # already cost this project: `num_batches` existed only inside
+        # `__iter__`, so a caller reading it got nothing and the
+        # mid-epoch save schedule silently stopped firing. `fit` still
+        # resets both, and a resume reloads them from the checkpoint
+        # afterwards, so this changes no run's behaviour.
+        self.epoch = 0
+        self.step = 0
+        # Captured before training touches anything, because the warmup
+        # scales *these* rather than whatever the rate happens to be when
+        # it runs -- reading the live rate would compound the scale every
+        # update and warm up to a fraction of the configured rate.
+        self._base_lrs = {
+            id(opt): [group["lr"] for group in opt.param_groups]
+            for opt in (optimizers or [])
+        }
         self.loss_func = loss_func
         # SpecAugment, built from the configuration rather than passed in
         # already constructed, so that `conf/trainer/*.yaml` is the only
@@ -520,6 +545,51 @@ class Trainer:
         )
         return loss
 
+    def _warm_up(self) -> None:
+        """
+        Raise the learning rate linearly over the first updates.
+
+        **Why this is a mechanism rather than a scheduler in the config.**
+        `fit` steps every entry of `self.schedulers` once an epoch and
+        passes it the validation loss, which is `ReduceLROnPlateau`'s
+        signature. A warmup has to act per *update* -- there are 894
+        batches in a mini-librispeech epoch and a warmup is over within
+        one or two -- and torch's own schedulers take `step(epoch=None)`,
+        so handing one a loss would set `last_epoch` to a float. Neither
+        the cadence nor the argument fits, so warmup is applied here
+        instead of pretending to be one of them.
+
+        **It counts optimiser updates, not batches**, because
+        `accum_grad_steps` makes those different: at four accumulation
+        steps a warmup of 500 updates spans 2,000 batches. Counting
+        batches would silently shorten the warmup by that factor, which
+        is the kind of off-by-a-constant that looks like a tuning
+        failure.
+
+        **It stops writing once warm, which is what lets
+        `ReduceLROnPlateau` own the rate afterwards.** The last warmup
+        update sets exactly the configured rate, and nothing here touches
+        a parameter group again -- so a later reduction is not overwritten
+        on the next batch. Those two cannot both hold if warmup keeps
+        writing a scale of 1.0 forever, and this is the interaction to
+        check first if a learning rate ever stops falling.
+
+        Note the plateau scheduler can in principle step *during* a
+        warmup that spans more than one epoch. With the recipes' patience
+        of 4 it cannot act that early, and a warmup long enough to
+        overlap would be a configuration to question rather than a case
+        to handle here.
+        """
+        if not self.warmup_steps:
+            return
+        updates = (self.step + 1) // self.accum_grad_steps
+        if updates > self.warmup_steps:
+            return
+        scale = updates / self.warmup_steps
+        for opt in self.optimizers:
+            for group, base in zip(opt.param_groups, self._base_lrs[id(opt)]):
+                group["lr"] = base * scale
+
     def _train_batch(self, batch: Dict[str, Any], pin_memory: bool = False) -> float:
         """
         Train the model on the given batch.
@@ -548,6 +618,9 @@ class Trainer:
                 torch.nn.utils.clip_grad_norm_(
                     self.model.parameters(), self.grad_max_norm
                 )
+            # Before the update, not after: the first update must already
+            # be at the warmed rate or there is nothing being warmed up.
+            self._warm_up()
             for opt in self.optimizers:
                 opt.step()
                 opt.zero_grad(set_to_none=True)
