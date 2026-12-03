@@ -19,7 +19,7 @@ token-level state machine. Changes must not quietly alter topology semantics.
 | Path | Contents |
 | --- | --- |
 | `BenNevis/core/` | `Lang`, `GraphLoss`, `Dataset`/`CollateFunc`, `Trainer` |
-| `BenNevis/models/` | Encoders: rnnp, transformer, conformer, wav2vec2, whisper |
+| `BenNevis/models/` | Encoders: rnnp, transformer, wav2vec2, whisper. `conformer.py` is an **empty file** -- the name is not an implementation |
 | `BenNevis/samplers/` | Duration-based dynamic batch samplers (DDP-synchronised) |
 | `BenNevis/topos/` | Declarative topology specs (`specs/*.yaml`) and the expander |
 | `BenNevis/run/` | Training, prediction, decoding and alignment entry points |
@@ -1693,6 +1693,160 @@ explicitly the **checkpoint's** curve, and every loss in it is a
 dropout-on figure, `_valid_batch` having been affected identically -- a
 usable signal for choosing `best.pt`, training being seeded, but not the
 quantity it was read as. A dropout-off curve needs a fresh training run.
+
+**And the recipe is tuned now: 46.56% to 35.22%, measured in CI on a
+published checkpoint.** Six GPU experiments on Kaggle, one change each
+where it could be isolated:
+
+| | change | WER |
+| --- | --- | --- |
+| baseline | the shipped recipe, 8 epochs | 46.56% |
+| 1 | lr 1e-3, unstabilised | **94.83%** |
+| 2a | 30 epochs, lr 1e-4 | 44.10% |
+| 2b | lr 3e-4 + `grad_max_norm` 5.0 + `accum_grad_steps` 4 | 43.43% |
+| 5 | 2b with dropout 0.3 | 44.08% |
+| 3 | 2b with **SpecAugment** | 37.76% |
+| 6 | 3 with 60 epochs | **35.22%** |
+| 4b | the transformer encoder | 95.71% |
+
+**The first hypothesis was wrong and wrong in the opposite direction,
+which is the useful part.** `lr: 1e-4` with 894 steps an epoch looked an
+order of magnitude too low; raising it to 1e-3 **collapsed the model to
+near-all-blank**, its validation loss bottoming at 4.18 in epoch 4 and
+diverging where the lower rate reached 1.85. The reasoning had ignored
+the setup: batches hold about 2.5 utterances and the recipe set no
+`grad_max_norm` at all. With a norm cap of 5 and four accumulation steps
+the rate *is* worth something -- 43.43% against 44.10% -- so **the rate
+and the stabilisers are inseparable and the configuration says so.**
+
+**SpecAugment is the lever, it was already written, and nothing had ever
+measured it.** Its own config comment predicted this -- "the regulariser
+most likely to move a 66% WER on five hours of audio" -- and switching
+it on is worth **5.67 points** in one change. Two things about it matter
+more than the number.
+**It changed the regime rather than the score.** Without it the
+validation minimum is epoch 7 and the next 23 epochs make the model
+worse; with it the minimum is epoch 47 of 60. So "more epochs" went from
+harmful to useful, and the two readings that look like they disagree --
+30 epochs at 37.76% and 60 at 35.22% -- are the same finding.
+**Its validation loss is worse and its WER is far better**: 2.4141
+against 1.767, for 5.67 points less error. SpecAugment is a no-op
+outside `training`, so this is not a masked measurement -- the model is
+genuinely less peaked and less blank-dominant, which is what the WFST
+decode rewards, and deletions fall from 3,600 to 2,574. **Selecting on
+validation loss would have discarded the best model this recipe has
+produced**, which is the sharpest instance yet of this file's own
+warning that the two do not move together.
+**Dropout is not a substitute, and it was measured rather than
+assumed**: 0.1 to 0.3 scored 44.08% against the 43.43% it was meant to
+improve, moving the validation minimum by one epoch where SpecAugment
+moved it by eighteen. There is no case for stacking them.
+
+**The attention encoder lost badly, and the honest reading is narrower
+than the number.** 95.71%, with its best model at 2.807 nats against
+rnnp's 1.767. But it ran under the BLSTM's optimiser settings and
+**`Trainer` has no warmup scheduler**, which a transformer effectively
+requires -- so this measures "attention under settings tuned for an
+LSTM", not attention. Writing a conformer would meet the same wall for
+the same reason, which is the argument for doing the cheap
+configuration-only test first: an hour of GPU answered what a few
+hundred lines of new encoder would have answered no better.
+Worth knowing: **`BenNevis/models/conformer.py` is an empty file**, and
+the layout table at the top of this document claimed a conformer existed
+for however long it has been there. Nothing imports it and no recipe
+configures it.
+
+**A CI runner can no longer train this recipe, and that is a deliberate
+consequence.** 60 epochs is **20 to 76 hours** at the CPU epoch costs
+recorded above, against the `train` job's 330-minute ceiling; eight
+epochs have taken 160 to 288 minutes. Training is a GPU-lane job now --
+220 seconds an epoch on one T4 -- and what CI keeps is the decoder
+comparison, the equivalence gates and **decode-only** readings of
+published checkpoints. Lowering the epoch count to fit CI would be
+choosing a worse model to suit a budget that no longer trains the model.
+
+**So the ledger is re-anchored from a decode-only CI run, and the
+confound that forced that turns out to be nil.** Run 47186493386 decoded
+`models/mini-librispeech-ctc-tuned-ep47` on an Intel Xeon Platinum
+8573C and reported **35.22%, with 4,502 substitutions, 2,335 deletions
+and 255 insertions** -- the same four numbers the Kaggle session
+reported for the same checkpoint. The posteriors came from a T4 there
+and from a CPU here, and the two move no word, so **a Kaggle figure for
+a published checkpoint is comparable with a CI one**, which this file
+had treated as an open question. `decode-faster` scored 37.9% on the
+same checkpoint, so our search wins by 2.68 points and by deleting less
+again -- 11.6% against 14.5%, the seventh checkpoint on which that
+holds.
+`max_wer` is **38.2**, which is the anchor plus three points, the cap
+`test_ledger.py` already enforces. It had been 48.6 and leaving it there
+would have been a 13-point allowance -- the opposite failure from
+widening a gate to admit a run, and just as empty.
+
+**The acoustic-scale sweep is a symptom rather than a knob, and the
+sweep is what showed it.** On the untuned checkpoint 1.4 beat 1.0 by
+0.88 points, deletions falling 19.4% to 13.3%; on the tuned one the
+order reverses -- 35.22% at 1.0, 35.30% at 1.2, 35.67% at 1.4 -- because
+this model deletes 11.6% and needs no compensation. **The default stays
+at 1.0.** A knob that helps only a broken model is a diagnostic, and the
+0.88 points it bought were never available to a good one.
+
+**`assert_the_curve_falls_to_its_minimum` has now been wrong twice in
+the same way.** It began as a plain monotone fall, which held only
+while no recorded run had reached its minimum; it then required a
+*strict* fall up to the minimum, which held only while no recorded run
+was regularised. The 60-epoch curve wanders up to **0.0769 nats** above
+its running minimum on the way down, and truncating the record at the
+first wobble would hide the plateau -- which is the thing that says 60
+epochs is where the gain stops. What survives both corrections is the
+check the original was really making, that **the numbers were copied
+rather than typed**; that is a claim about transcription and it had
+twice been written as a claim about optimisation. The replacement is
+stronger on transcription than either predecessor -- it rejects a
+repeated value anywhere rather than only before the minimum, and
+requires the first epoch to be the worst, which neither earlier version
+checked -- and weaker only about monotonicity, which was never true.
+The band is 0.15 nats, measured at roughly twice the worst observed
+wobble rather than chosen.
+
+**Three defects were found on the way, all in code the tuning had to
+depend on.**
+**`TransformerModel.forward` asserted a tautology.** It compared
+`x.size(2)` with `positional_embedding.size(1)` -- the feature dimension
+against itself, which `Conv1dSubsampling*` guarantees by construction
+since it is built with `odim=n_state` -- so the condition could not
+fire, and its message referred to `self.rank` and `self.whisper_enc`,
+**neither of which exists on the class**, so had it fired it would have
+raised `AttributeError` while formatting. The limit that can fail,
+length against `n_ctx`, was unchecked and gave a broadcast error naming
+two shapes and no setting.
+**The input-width guard only recognised `idim`.** `TransformerModel` and
+the whisper models take `n_mels` for the same quantity, so those
+configurations carried an unchecked literal 80 -- the defect that guard
+exists to prevent, under a second name. It is
+`BenNevis.utils.data.resolve_input_width` now, keyed on whichever alias
+the model declares. `WhisperModel` names neither and its width comes
+from the pretrained checkpoint, which leaves a real gap recorded in the
+test's exemption: it reads a feature archive like anything else, so an
+83-dimensional corpus would fail inside its convolution rather than at a
+check.
+**The Kaggle kernel had `rnnp` as a literal in eleven paths** while the
+recipe takes `--model`, so training another encoder would have trained
+the right model and then predicted, decoded and scored
+`exp/rnnp-ctc` -- the *previous* run's checkpoint. A WER that looks like
+a result and belongs to another model.
+
+**And four tests had to change rather than be satisfied, every one of
+them because it pinned a spelling instead of an answer.** The
+closure-beam test matched the literal
+`out="exp/${model}-${topo}/dec_k2_${x}"` and broke when the path was
+assembled from parts while the property held; it runs the shell now.
+Two feature-dimension tests read `run/train.py` as text and broke when
+the code was generalised. And a Kaggle test hardcoded a 47.52% reading
+that sat inside the 48.6% gate of the day, so re-anchoring the ledger
+failed two assertions about a change that was entirely correct -- it
+derives its reading from the committed gate now. **A test that restates
+a value living elsewhere is a second copy of it**, and this project has
+now paid for that four times in one piece of work.
 
 **And the search is 1.70x quicker with every answer bit-identical,
 because 42% of it was resolving the same boolean mask over and over.**

@@ -258,14 +258,33 @@ class TestAMultiRankReadingIsNotComparable:
     three.
     """
 
-    MEASURED = {
-        "wer": 47.52,
-        "errors": 9570,
-        "reference_words": 20138,
-        "substitutions": 5322,
-        "deletions": 4085,
-        "insertions": 163,
-    }
+    #: A reading **derived from the committed gate** rather than stated.
+    #:
+    #: This was a literal 47.52%, which sat inside the 48.6% gate of the
+    #: day and stopped doing so the moment the recipe was tuned and the
+    #: ledger re-anchored to 35.22% with a gate of 38.2 -- so two tests
+    #: here failed for a change that was entirely correct. A test of
+    #: "inside the gate" should express *inside the gate*, not a number
+    #: that happened to be inside one, which is the same lesson as the
+    #: eleven `rnnp` paths and the shell literal in the closure-beam
+    #: test.
+    @pytest.fixture
+    def measured(self, pointed_at_the_repository):
+        entry = pointed_at_the_repository.ledger_entry()
+        assert entry is not None, "the committed ledger was not found"
+        inside = round(entry["max_wer"] - 0.5, 2)
+        words = 20138
+        errors = round(words * inside / 100)
+        return {
+            "wer": inside,
+            "errors": errors,
+            "reference_words": words,
+            # The split does not matter to `ledger_verdict`, which reads
+            # the WER; it is here so the record is well formed.
+            "substitutions": errors,
+            "deletions": 0,
+            "insertions": 0,
+        }
 
     @pytest.fixture
     def pointed_at_the_repository(self, kernel, monkeypatch):
@@ -289,33 +308,41 @@ class TestAMultiRankReadingIsNotComparable:
         """
         entry = pointed_at_the_repository.ledger_entry()
         assert entry is not None, "the committed mini_librispeech ledger was not found"
-        assert entry["max_wer"] == 48.6
+        # That a gate exists and is a plausible percentage, not what it
+        # equals today: pinning the value here made this test a second
+        # copy of the ledger, to be updated by hand on every re-anchor.
+        assert isinstance(entry["max_wer"], (int, float))
+        assert 0 < entry["max_wer"] < 100
 
-    def test_one_rank_inside_the_gate_passes(self, pointed_at_the_repository):
-        assert pointed_at_the_repository.ledger_verdict(self.MEASURED, 1) is True
+    def test_one_rank_inside_the_gate_passes(self, pointed_at_the_repository, measured):
+        assert pointed_at_the_repository.ledger_verdict(measured, 1) is True
 
-    def test_one_rank_outside_the_gate_fails(self, pointed_at_the_repository):
+    def test_one_rank_outside_the_gate_fails(self, pointed_at_the_repository, measured):
         """
         59.05% is the real two-rank reading, used here as a value that
         must be refused when it is claimed to be single-rank.
         """
-        outside = dict(self.MEASURED, wer=59.05)
+        outside = dict(measured, wer=59.05)
         assert pointed_at_the_repository.ledger_verdict(outside, 1) is False
 
-    def test_two_ranks_is_not_compared_at_all(self, pointed_at_the_repository):
+    def test_two_ranks_is_not_compared_at_all(
+        self, pointed_at_the_repository, measured
+    ):
         """
         None, not False: the reading is a real measurement of a different
         training run, and calling it a failure would be wrong.
         """
-        assert pointed_at_the_repository.ledger_verdict(self.MEASURED, 2) is None
+        assert pointed_at_the_repository.ledger_verdict(measured, 2) is None
 
-    def test_an_unmeasured_topology_is_not_a_pass(self, pointed_at_the_repository):
+    def test_an_unmeasured_topology_is_not_a_pass(
+        self, pointed_at_the_repository, measured
+    ):
         """
         **A topology absent from a ledger is unmeasured, not passing.**
         Only `ctc` has ever been trained on this corpus.
         """
         pointed_at_the_repository.TOPOS = "mmictc"
-        assert pointed_at_the_repository.ledger_verdict(self.MEASURED, 1) is None
+        assert pointed_at_the_repository.ledger_verdict(measured, 1) is None
 
     def test_the_corpus_is_derived_from_the_recipe(self, pointed_at_the_repository):
         """
