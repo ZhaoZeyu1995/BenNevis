@@ -1,0 +1,168 @@
+"""
+Choosing the decoding language model.
+
+**Why this is worth a knob.** The recipe has always decoded with
+`tgsmall` -- `local/download.py`'s symlink to the 3-gram pruned at 3e-7,
+13MB -- while Kaldi's own recipe fetches two larger models that this one
+downloads only on request. A less aggressively pruned grammar is a
+classic multi-point win on LibriSpeech and it costs **no training at
+all**, which makes it the cheapest untried lever on a recipe that has
+just been tuned from 46.56% to 35.22%.
+
+**The property that matters is that it drives both decoders.** Stage 7
+runs Kaldi's `decode-faster` against the `G` that `run/format_lm.sh`
+built, and stage 10 hands the ARPA to `decode_k2.py`. Pointing only one
+of them at a different model would turn the decoder comparison into a
+comparison of two language models while still reporting it as a
+comparison of two searches -- the confound this project has spent a
+dozen entries learning to avoid, arriving in a new place.
+
+The download guard is the other half: `--all-lms` fetches 815MB against
+21MB, so a run that does not need the larger models must not pay three
+hours of openslr at its measured 68 KB/s.
+
+Authors:
+    * Zeyu Zhao (The University of Edinburgh) 2026
+"""
+
+import re
+from pathlib import Path
+
+import pytest
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parent.parent.parent
+RECIPE = REPO_ROOT / "egs" / "mini_librispeech" / "asr" / "run.sh"
+WORKFLOW = REPO_ROOT / ".github" / "workflows" / "nightly.yml"
+
+
+@pytest.fixture(scope="module")
+def run_sh():
+    return RECIPE.read_text(encoding="utf-8")
+
+
+class TestTheDefaultIsWhatItAlwaysWas:
+    def test_the_default_is_tgsmall(self, run_sh):
+        # Every number in the ledger was measured on this model, so the
+        # default changing would silently re-measure all of them.
+        assert re.search(r"^lm=tgsmall$", run_sh, re.MULTILINE)
+
+    def test_no_literal_tgsmall_path_remains(self, run_sh):
+        """
+        A path left as a literal would decode with one model while the
+        rest of the recipe used another -- and the graph would compose
+        and the decode would run, which is the wrong-rather-than-broken
+        shape this repository keeps recording.
+        """
+        # A *path*, not any mention: `lm=tgsmall` is the default and
+        # `[ "${lm}" != "tgsmall" ]` is a comparison against it, both of
+        # which must name it. The first version of this flagged the
+        # guard, which is the over-broad match this file warns about one
+        # paragraph down.
+        offenders = [
+            line.strip()
+            for line in run_sh.splitlines()
+            if "tgsmall" in line
+            and not line.strip().startswith("#")
+            and ("data/" in line or "lm_tgsmall" in line)
+        ]
+        assert not offenders, offenders
+
+
+class TestItDrivesBothDecoders:
+    def test_kaldis_grammar_follows_it(self, run_sh):
+        # run/format_lm.sh builds the G that decode-faster reads.
+        assert "--suffix ${lm}" in run_sh, (
+            "Kaldi's G is built from a fixed suffix, so stage 7 would "
+            "decode against a different grammar from stage 10"
+        )
+
+    def test_our_arpa_follows_it(self, run_sh):
+        assert "--arpa data/local/lm/lm_${lm}.arpa.gz" in run_sh
+
+    def test_the_graph_directory_follows_it(self, run_sh):
+        # Both decoders read this directory for words.txt and the token
+        # table, and stage 4 writes it.
+        assert "data/lang_test_${lm}_${topo}" in run_sh
+        assert "data/lang_nosp_test_${lm}" in run_sh
+
+    def test_the_two_decoders_name_the_same_model(self, run_sh):
+        """
+        The property stated as one assertion rather than inferred from
+        the three above: whatever `lm` is, the suffix Kaldi's graph is
+        built from and the ARPA ours reads are the same variable.
+        """
+        kaldi = re.search(r"--suffix\s+(\S+)", run_sh)
+        ours = re.search(r"--arpa\s+data/local/lm/lm_(\S+?)\.arpa\.gz", run_sh)
+        assert kaldi and ours, (kaldi, ours)
+        assert kaldi.group(1) == ours.group(1) == "${lm}"
+
+
+class TestTheDownloadIsGuarded:
+    def test_the_larger_models_are_fetched_only_when_asked(self, run_sh):
+        assert 'if [ "${lm}" != "tgsmall" ]; then' in run_sh
+        assert 'all_lms="--all-lms"' in run_sh
+
+    def test_the_flag_reaches_the_download(self, run_sh):
+        """
+        Built and never passed is this project's recurring shape.
+
+        **The first version of this looked from the first occurrence of
+        `local/download.py`, which is in a comment** -- the same mistake
+        as `"G.fst" in name` matching `LG.fst.txt` and `--compile-fsts`
+        reading as a binary called `fsts`. It finds the invocation by
+        the flag only the real call carries.
+        """
+        start = run_sh.index("local/download.py --corpus")
+        invocation = run_sh[start : run_sh.index("|| exit 1;", start)]
+        assert (
+            "${all_lms}" in invocation
+        ), f"the flag is built and never passed: {invocation!r}"
+
+    def test_the_default_fetches_nothing_extra(self, run_sh):
+        """
+        `--all-lms` unconditionally would add 793MB nothing opens to
+        every run, which is the download `local/download.py` was written
+        to avoid in the first place.
+        """
+        # Every mention of the flag outside a comment must be inside the
+        # guarded assignment, so it can only ever be passed when asked
+        # for.
+        live = [
+            line.strip()
+            for line in run_sh.splitlines()
+            if "--all-lms" in line and not line.strip().startswith("#")
+        ]
+        assert live == ['all_lms="--all-lms"'], live
+
+
+class TestTheWorkflowPassesItOn:
+    @staticmethod
+    def workflow():
+        return yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+
+    def test_it_is_a_dispatch_input(self):
+        workflow = self.workflow()
+        triggers = workflow[True if True in workflow else "on"]
+        inputs = triggers["workflow_dispatch"]["inputs"]
+        assert "lm" in inputs
+        assert inputs["lm"]["default"] == ""
+
+    def test_a_scheduled_run_is_unaffected(self):
+        env = self.workflow()["env"]
+        assert "LM" in env
+        assert "|| ''" in env["LM"]
+
+    def test_the_decode_job_forwards_it(self):
+        text = WORKFLOW.read_text(encoding="utf-8")
+        assert 'opts+=(--lm "${LM}")' in text
+
+    def test_it_is_guarded_on_being_set(self):
+        """
+        An empty `--lm ""` would make every interpolated path read
+        `data/lang_test__ctc` and the recipe would fail four stages from
+        the cause.
+        """
+        text = WORKFLOW.read_text(encoding="utf-8")
+        index = text.index('opts+=(--lm "${LM}")')
+        assert 'if [ -n "${LM}" ]; then' in text[index - 200 : index]
