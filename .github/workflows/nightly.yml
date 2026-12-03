@@ -767,6 +767,14 @@ jobs:
           .github/sample-memory.sh > artefacts/memory-prepare.log 2>&1 &
           sampler=$!
           trap 'kill "${sampler}" 2>/dev/null || true' EXIT
+          # `--lm` has to reach **this** invocation as well as the decode
+          # below, because this is the one that fetches the model and
+          # builds `data/lang_test_<lm>_<topo>`. Passing it to the decode
+          # alone built the tgsmall graph and then looked for the tgmed
+          # one, and run 47206266867 died on
+          # `data/lang_test_tgmed_ctc/words.txt` -- which is this
+          # repository's "built and never passed" shape, one level up,
+          # in a job that invokes the recipe twice.
           docker run --rm \
             -v "$PWD:/workspace" \
             -w "/workspace/${RECIPE}" \
@@ -775,7 +783,8 @@ jobs:
             -e OMP_NUM_THREADS=1 \
             -e WGETRC=/workspace/.github/wgetrc \
             "$IMAGE" \
-            ./run.sh --stop_stage 4 2>&1 | tee artefacts/prepare.log
+            ./run.sh --stop_stage 4 ${LM:+--lm "${LM}"} 2>&1 \
+              | tee artefacts/prepare.log
 
       # Only when a checkpoint arrived. Without one this job still runs the
       # comparison gates below, which is the whole reason it is `always()`.
