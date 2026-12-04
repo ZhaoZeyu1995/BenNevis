@@ -117,6 +117,56 @@ def report(failures: List[str], half: str) -> None:
     )
 
 
+def quantisation_bound(words, phone_sequence, delta) -> float:
+    """
+    How far two graphs' weights for one sequence may differ.
+
+    **Kaldi's error accumulates per arc, and this used to scale with
+    words.** `fstminimizeencoded` rounds every weight to a multiple of
+    OpenFST's `kDelta`, so each arc of a Kaldi-built graph carries at
+    most `delta / 2` of rounding error and a path through *n* arcs can
+    differ by `n * delta / 2`. An `LG` path traverses an arc per
+    **phone**, plus an optional-silence or back-off arc here and there
+    -- nothing about it scales with the word count.
+
+    The `tgmed` diagnostic is what showed the old basis to be wrong, and
+    it showed it twice over. The 24 gaps scattered either side of zero
+    -- 15 positive, 9 negative, mean +0.0004, under half a grid step --
+    which is round-to-nearest quantisation and not a systematic
+    difference in our arc weights. And the **largest** gap of all,
+    +0.003624 on `KOTIK SEVERNE TROPICS MINUTEST SEATERS`, *passed*
+    because five words bought it a wide bound, while +0.003249 on
+    `SPILLINI RECESSION` failed on two words. Gaps of that size appeared
+    at 2, 4, 5 and 6 words alike. A bound that admits the larger gap and
+    rejects the smaller one is measuring the wrong thing.
+
+    So the arc count is estimated from the pronunciation: one arc per
+    phone, plus at most one silence or back-off arc per word, plus one.
+    **The per-arc allowance is the full `delta` rather than `delta / 2`**
+    -- twice the theoretical bound -- because the arc count is estimated
+    rather than counted, and a gate that fails a correct graph costs a
+    run. It keeps its teeth either way: a perturbation of 0.05 per arc,
+    which is what the mutation tests use, exceeds this by more than an
+    order of magnitude.
+
+    Arguments
+    ---------
+    words: Sequence[str]
+        The word sequence drawn.
+    phone_sequence: Sequence[str]
+        Its pronunciation, which is what the path's arcs correspond to.
+    delta: float
+        OpenFST's `kDelta`, the grid Kaldi's weights are rounded to.
+
+    Returns
+    -------
+    bound: float
+        The largest difference that quantisation alone can explain.
+    """
+    arcs = len(phone_sequence) + len(words) + 1
+    return arcs * delta
+
+
 def compare_lg(ours, theirs, phones, drawn, delta) -> Tuple[int, List[str]]:
     """
     Compare LG on phone sequences the lexicon permits.
@@ -163,7 +213,7 @@ def compare_lg(ours, theirs, phones, drawn, delta) -> Tuple[int, List[str]]:
                 f"{'rejects' if mine is None else f'{mine:.6f}'}"
             )
             continue
-        bound = (len(words) + 1) * delta
+        bound = quantisation_bound(words, phone_sequence, delta)
         compared += 1
         # **Signed, and reported for every sequence**, because the sign
         # is what distinguishes the two explanations for a gap. Kaldi
@@ -178,7 +228,8 @@ def compare_lg(ours, theirs, phones, drawn, delta) -> Tuple[int, List[str]]:
         # is not enough to tell those apart.
         print(
             f"  gap LG {key}: {mine - kaldi:+.6f} "
-            f"(bound +/-{bound:.6f}, {len(words)} words)"
+            f"(bound +/-{bound:.6f}, {len(words)} words, "
+            f"{len(phone_sequence)} phones)"
         )
         if abs(kaldi - mine) > bound:
             failures.append(
@@ -237,7 +288,7 @@ def compare_tlg(ours, theirs, words_table, drawn, delta) -> Tuple[int, List[str]
 
     failures: List[str] = []
     compared = 0
-    for sentence, _phones in drawn:
+    for sentence, phone_sequence in drawn:
         if any(word not in words_table for word in sentence):
             continue
         ids = [words_table[word] for word in sentence]
@@ -253,7 +304,11 @@ def compare_tlg(ours, theirs, words_table, drawn, delta) -> Tuple[int, List[str]
                 f"{'rejects' if mine is None else f'{mine:.6f}'}"
             )
             continue
-        bound = (len(sentence) + 1) * delta
+        # The same bound as `LG`'s, on the same pronunciation: a `TLG`
+        # path is a token realisation of these phones, so its arc count
+        # is at least as large and the word count describes it no better
+        # here than there.
+        bound = quantisation_bound(sentence, phone_sequence, delta)
         compared += 1
         if abs(kaldi - mine) > bound:
             failures.append(

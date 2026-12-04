@@ -287,3 +287,122 @@ class TestCompareTlg:
         )
         assert compared > 0
         assert failures, "a 0.05 weight shift went unreported"
+
+
+class TestTheQuantisationBound:
+    """
+    The bound on how far two graphs' weights may differ, and **it was
+    measuring the wrong thing until a bigger language model showed it.**
+
+    `fstminimizeencoded` rounds every weight to a multiple of OpenFST's
+    `kDelta`, so each arc of a Kaldi-built graph carries at most
+    `delta / 2` of rounding error and a path through *n* arcs can differ
+    by `n * delta / 2`. The bound scaled with the **word** count, which
+    describes nothing about an `LG` path: it traverses an arc per phone.
+
+    The `tgmed` diagnostic showed it twice over. The 24 gaps scattered
+    either side of zero -- 15 positive, 9 negative, mean +0.0004, under
+    half a grid step -- which is round-to-nearest quantisation rather
+    than a systematic difference in our arc weights. And the **largest**
+    gap of all, +0.003624 over five words, *passed* while +0.003249 over
+    two words failed. A bound that admits the larger gap and rejects the
+    smaller is not bounding the error.
+
+    These are pure arithmetic and need no graph, which is why they do
+    not share the module's fixtures.
+    """
+
+    DELTA = 1.0 / 1024
+
+    @staticmethod
+    def bound(words, phones):
+        from compare_graphs import quantisation_bound
+
+        return quantisation_bound(
+            ["w"] * words, ["p"] * phones, TestTheQuantisationBound.DELTA
+        )
+
+    def test_it_grows_with_the_pronunciation(self):
+        # The property the old bound lacked: two sequences of the same
+        # word count and different pronunciation lengths get different
+        # allowances, because the arcs are the phones.
+        assert self.bound(2, 30) > self.bound(2, 6)
+
+    def test_two_words_with_a_long_pronunciation_beat_the_old_bound(self):
+        """
+        The case that failed. `SPILLINI RECESSION` is two words of some
+        seventeen phones and its gap was 0.003249, against an old bound
+        of `(2 + 1) * delta` = 0.002930.
+        """
+        old = (2 + 1) * self.DELTA
+        assert 0.003249 > old, "the old bound did not reject it"
+        assert self.bound(2, 17) > 0.003249
+
+    def test_the_largest_observed_gap_is_covered(self):
+        # +0.003624 over five words, which the old bound happened to
+        # admit for the wrong reason.
+        assert self.bound(5, 34) > 0.003624
+
+    def test_a_short_pronunciation_still_covers_the_observed_scale(self):
+        """
+        The pessimistic case: were a two-word draw to have only four
+        phones, it must still tolerate the ±0.003 these graphs show,
+        or the gate fails a correct graph on an unlucky draw.
+        """
+        assert self.bound(2, 4) > 0.0037
+
+    def test_it_still_rejects_a_real_error(self):
+        """
+        The half of a widening that is easy to forget. The mutation
+        tests perturb arc weights by 0.05, and one such arc on the
+        shortest path this gate draws must still exceed the bound by a
+        wide margin -- otherwise the bound has been widened into
+        uselessness rather than corrected.
+        """
+        assert (
+            0.05 > self.bound(1, 1) * 2
+        ), "a single 0.05 perturbation no longer clears the bound"
+
+    def test_it_is_symmetric_in_the_sense_the_caller_uses(self):
+        # The caller compares `abs(kaldi - mine)`, so the bound must be
+        # positive whatever the order; asserted because a signed bound
+        # would pass one direction and fail the other.
+        assert self.bound(3, 20) > 0
+
+    def test_neither_comparison_computes_its_own_bound(self):
+        """
+        **A mutation survived without this.** Reverting the `TLG` side
+        to the word-based bound passed every other test here, because
+        they all exercise the helper directly and nothing said the call
+        sites use it.
+
+        Checked over the module's syntax rather than its text: every
+        assignment to `bound` must be a call to `quantisation_bound`. A
+        string search would pin the spelling, and an assignment that
+        computed its own allowance is the thing to forbid -- the bound
+        was wrong in one place for as long as it was written in two.
+        """
+        import ast
+
+        source = (REPO_ROOT / "tests" / "reference" / "compare_graphs.py").read_text(
+            encoding="utf-8"
+        )
+        tree = ast.parse(source)
+        assignments = [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Assign)
+            and any(isinstance(t, ast.Name) and t.id == "bound" for t in node.targets)
+        ]
+        assert len(assignments) == 2, (
+            f"expected the LG and TLG comparisons to bind `bound` once "
+            f"each; found {len(assignments)}"
+        )
+        for node in assignments:
+            assert isinstance(node.value, ast.Call), (
+                f"line {node.lineno}: `bound` is computed inline rather "
+                f"than by quantisation_bound"
+            )
+            assert getattr(node.value.func, "id", None) == "quantisation_bound", (
+                f"line {node.lineno}: `bound` does not come from " f"quantisation_bound"
+            )
