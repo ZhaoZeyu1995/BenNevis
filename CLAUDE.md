@@ -1991,6 +1991,106 @@ this model deletes 11.6% and needs no compensation. **The default stays
 at 1.0.** A knob that helps only a broken model is a diagnostic, and the
 0.88 points it bought were never available to a good one.
 
+**And here is how 35.22% compares with other toolkits on this corpus,
+which this file had never recorded.** Kaldi's own `egs/mini_librispeech/s5`
+trains on the same `train_clean_5` and scores the same `dev_clean_2`,
+20,138 reference words, so the comparison is like for like on the data
+even where it is not on the method:
+
+| system | WER, tgsmall | errors |
+| --- | --- | --- |
+| Kaldi `mono` | 49.18% | 9,903 |
+| **BenNevis `ctc` + rnnp, tuned** | **35.22%** | **7,092** |
+| the same, `tgmed` | **33.95%** | -- |
+| Kaldi `tri3b`, LDA+MLLT+SAT with fMLLR | 18.10% | 3,645 |
+| Kaldi `chain` TDNN 1j/1k | 10.6 to 10.8% | ~2,160 |
+| Kaldi `chain` TDNN 1k, `tglarge` | 7.17% | -- |
+
+Kaldi's figures are from its recipes' own comment blocks and may lag its
+master, but they are the right order. **So we beat the monophone GMM by
+14 points and lose to the triphone SAT GMM by 17 and to the chain TDNN
+by 24.5.** That is worth writing down plainly, because every other
+comparison in this file is against `decode-faster` *on our own
+checkpoint*, where we win by 2.68 points -- which says the decoder and
+the graph are in good shape and says nothing about the model.
+**What the gap is made of**, in the order I would attack it: Kaldi's
+chain recipes train on **three-fold speed perturbation**, 15 hours
+against our 5; they bootstrap from `tri3b` alignments and train with
+LF-MMI where we train CTC from scratch with no alignment; they adapt to
+the speaker, fMLLR for `tri3b` and i-vectors for the chain, where we
+have per-chapter CMVN and nothing else; our `rnnp` is 3x320 where
+librispeech's own is 3x1024; and `tglarge`, which their best numbers
+quote, exceeds a 16GiB runner for Kaldi's `fstdeterminizestar` and for
+our graph build alike. The second of those is a *deliberate* gap -- the
+GMM is what goal 2 exists to delete -- and the first is not.
+
+**So three-fold speed perturbation is implemented, and it is off by
+default.** Ko et al. (2015): resample each utterance at 0.9, 1.0 and
+1.1, which trebles five hours into fifteen and is the standard first
+move on a corpus this small. Off by default for the reason `--lm` is:
+the ledger anchors at 35.22% on the unperturbed recipe, so a default
+that changes the model is a re-anchoring and not a knob -- measure,
+re-anchor, then change the default, in that order.
+**It is not done Kaldi's way, and the reason is goal 2.**
+`utils/data/perturb_data_dir_speed.sh` rewrites `wav.scp` to pipe each
+utterance through **sox**, and this file records that `flac` is the only
+non-Python dependency left on the training path. So
+`run/perturb_speed.py` records the factor *in the data directory* as
+`utt2speed` and `run/make_fbank.py` resamples in Python where the
+waveform is already being read. Nothing is written to disc, so
+three-fold perturbation costs **no corpus storage** -- which matters on
+a runner with a 10GB cache budget and on a Kaggle session with none.
+**What it is equivalent to, stated rather than implied.** `sox speed X`
+reinterprets the sample rate as `X * rate` and resamples back, so
+duration and pitch change **together** -- that is the augmentation
+rather than a side effect, and a tempo-style change preserving pitch
+would be a different experiment. The sample counts agree with that
+definition to the sample. It is **not** bit-equivalent to Kaldi's output
+and cannot be: sox's resampler and torchaudio's are different filter
+designs, the same situation as the filterbank, where this file's rule is
+to state the tolerance rather than chase bits. What *is* exact is the
+identity -- factor 1.0 returns the waveform unchanged, bit for bit, so
+the unperturbed third is the original audio and the baseline cannot move
+for free.
+**Two defects in it were found by running the chain and by nothing
+else**, which is this file's own lesson about stage-level tests arriving
+for the third time. `run/compute_cmvn_stats.py` requires `spk2utt` and
+runs **before** `fix_data_dir.py`, which is what would otherwise have
+derived it -- so a perturbed copy without one failed stage 2 outright,
+and the copy now derives it from its own prefixed `utt2spk`, as Kaldi's
+`copy_data_dir.sh` does. And `utt2speed` was left **unfiltered** by
+`fix_data_dir`: it is in `UTTERANCE_FILES` now and deliberately not in
+`INTERSECT_FILES`, which is the `vad.scp` case from the other direction
+-- it is written *before* the features exist, so it is ahead of the
+other files rather than behind them and must not decide which
+utterances survive them.
+Three properties of the rewriting are load-bearing. **The speakers are
+prefixed as well as the utterances**, because CMVN is per speaker: the
+statistics are per `(speaker, factor)` and pooling the three speeds
+would normalise away part of the variation the perturbation exists to
+add. **`utt2dur` is scaled by `1 / factor`** rather than copied, because
+the samplers batch on it and `Dataset` filters on it, and `make_fbank`
+then overwrites it with the measured duration, which is exact. And
+**nothing describing features is copied** -- `feats.scp`,
+`feats.cmvn.scp`, `cmvn.scp`, `utt2num_frames` -- since they would
+describe audio this directory does not have.
+**One consequence to read off a run rather than reason about.** The 0.9
+copy lengthens every utterance, so one near the recipe's `max_dur: 30.0`
+falls outside the window and is filtered. That is **not silent** --
+`Dataset` logs how many each filter removes, and the training log is
+where to read it -- but it does mean the perturbed set is a little under
+three times the unperturbed one.
+**And `tools/kaggle/train.py` gained `RECIPE_OPTS`, forwarded to every
+`run.sh` invocation rather than one.** The kernel calls the recipe twice
+because stage 4 needs OpenFST, and a recipe flag reaching one call is
+precisely run 47208675051's defect. Here it would be *silent* rather
+than loud: the perturbation happens in stage 2 and the training that
+reads it in stage 5, so one call alone would train on five hours while
+its durations said fifteen, or on fifteen while normalising against
+five. Both halves are mutation-verified, and the test asks the module
+for its invocations rather than listing them, because a list goes stale
+the moment a third call is added.
+
 **`assert_the_curve_falls_to_its_minimum` has now been wrong twice in
 the same way.** It began as a plain monotone fall, which held only
 while no recorded run had reached its minimum; it then required a
