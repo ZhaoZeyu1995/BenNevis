@@ -91,10 +91,10 @@ class TestResolveInputWidth:
 
     def test_n_mels_is_the_same_quantity_under_another_name(self):
         """
-        `TransformerModel` and the whisper models take `n_mels`. Keying
-        the check on `idim` alone left those configurations carrying an
-        unchecked literal 80 -- the very defect this function exists to
-        prevent, under a second name.
+        `TransformerModel` takes `n_mels`. Keying the check on `idim`
+        alone left those configurations carrying an unchecked literal
+        80 -- the very defect this function exists to prevent, under a
+        second name.
         """
         kwargs = {"n_mels": None, "n_state": 256}
         assert resolve_input_width(kwargs, lambda: 80) == 80
@@ -121,8 +121,8 @@ class TestEveryModelConfigDeclaresItsWidth:
     configuration pins a width".
 
     The first version of this asserted that, and it failed on the
-    whisper and librispeech transformer configurations -- which pin
-    `n_mels: 80` on purpose. CLAUDE.md's own decision is that "an
+    librispeech transformer configuration -- which pins `n_mels: 80`
+    on purpose. CLAUDE.md's own decision is that "an
     explicit number is still honoured and still **checked**, so pinning
     a dimension stays possible and cannot be silently wrong", and a test
     forbidding it would have contradicted the documented design while
@@ -151,17 +151,19 @@ class TestEveryModelConfigDeclaresItsWidth:
     #: recipe's features, and so legitimately name none.
     #:
     #: `Wav2Vec2Model` takes the **waveform**, so there is no feature
-    #: archive at all. `WhisperModel` takes `from_pretrained` and its
-    #: width comes from that checkpoint, which is always 80 mels.
+    #: archive at all, and it is the only such model left.
     #:
-    #: **Whisper's exemption leaves a real gap**, recorded here rather
-    #: than hidden: it reads a feature archive like any other model, so
-    #: a corpus with 83-dimensional features would reach its convolution
-    #: with the wrong width and fail there rather than at a check naming
-    #: the cause. Closing it means giving `WhisperModel` an argument for
-    #: the quantity it already assumes, which is a change to a model
-    #: nothing in this project has trained.
-    FIXED_WIDTH_MODELS = {"Wav2Vec2Model", "WhisperModel"}
+    #: `WhisperModel` was the other, and its exemption was recorded here
+    #: as **a real gap** rather than hidden: it read a feature archive
+    #: like any other model while naming no width, so a corpus with
+    #: 83-dimensional features would have reached its convolution with
+    #: the wrong width and failed there rather than at a check naming the
+    #: cause. Deleting Whisper closed that gap without closing it --
+    #: there is no longer a model it applies to -- which is worth knowing
+    #: because the exemption list is now one entry from being vacuous,
+    #: and `test_an_exempt_model_really_does_not_name_one` asserts it
+    #: checked something for exactly that reason.
+    FIXED_WIDTH_MODELS = {"Wav2Vec2Model"}
 
     def test_every_feature_model_names_a_width_we_recognise(self):
         offenders = []
@@ -175,6 +177,23 @@ class TestEveryModelConfigDeclaresItsWidth:
             "these configurations name no input width that "
             f"resolve_input_width recognises {INPUT_WIDTH_KEYS}, so it "
             "is neither derived nor checked for them: " + "; ".join(offenders)
+        )
+
+    def test_every_exemption_names_a_model_some_recipe_uses(self):
+        """
+        The exemption list has to be kept honest from the other side too,
+        and this is the test the Whisper removal wanted: `WhisperModel`
+        sat here for as long as the model existed, and once it was
+        deleted the entry would have gone on passing every other test in
+        this class while naming nothing. A list of names nobody checks
+        against reality is how an exemption outlives the reason for it.
+        """
+        configured = {conf.get("name") for _, conf in self.configs()}
+        stale = sorted(self.FIXED_WIDTH_MODELS - configured)
+        assert not stale, (
+            "these models are exempt from naming an input width but no "
+            "recipe configures them, so the exemption cannot be checked "
+            "against anything: " + "; ".join(stale)
         )
 
     def test_an_exempt_model_really_does_not_name_one(self):

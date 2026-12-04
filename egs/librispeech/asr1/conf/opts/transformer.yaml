@@ -1,6 +1,6 @@
 - module: torch.optim
   name: AdamW
-  nickname: whisper.AdamW  # nickname to show on WandB logger
+  nickname: encoder.AdamW  # nickname to show on WandB logger
   param: ["conv", "blocks", "ln_post"]
   kwargs:
     lr: 1e-4

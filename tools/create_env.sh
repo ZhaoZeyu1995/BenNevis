@@ -18,5 +18,3 @@ pip install wandb
 pip install torchinfo 
 # for kaldi-format data IO
 pip install kaldiio 
-# for whisper finetuning
-pip install openai-whisper

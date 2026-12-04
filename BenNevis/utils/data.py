@@ -149,11 +149,11 @@ def feature_dim(data_dir: str, scp: str = FEATURES_SCP) -> int:
 
 
 #: The argument names an encoder may use for the width of one feature
-#: frame. Not every model calls it `idim`: `TransformerModel` and the
-#: whisper models take `n_mels` for the same quantity, and keying the
-#: check on `idim` alone left those configurations carrying an unchecked
-#: literal -- which is the defect `resolve_input_width` exists to
-#: prevent, arriving under a second name.
+#: frame. Not every model calls it `idim`: `TransformerModel` takes
+#: `n_mels` for the same quantity, and keying the check on `idim` alone
+#: left those configurations carrying an unchecked literal -- which is
+#: the defect `resolve_input_width` exists to prevent, arriving under a
+#: second name.
 INPUT_WIDTH_KEYS = ("idim", "n_mels")
 
 

@@ -18,10 +18,12 @@ def sinusoids(
     """
     Build a sinusoidal positional embedding table.
 
-    This follows the Whisper formulation, which spaces the timescales
-    logarithmically rather than using the original Transformer's fixed
-    geometric progression. It lives here rather than beside a model so that
-    any encoder can use it without pulling in that model's dependencies.
+    The timescales are spaced logarithmically rather than by the original
+    Transformer's fixed geometric progression. That is the form Whisper's
+    encoder used, and where this function came from -- it was lifted out of
+    `BenNevis/models/whisper.py` before that module was deleted. It lives
+    in `utils` because a positional embedding belongs to no one encoder:
+    `TransformerModel` reads it, and so will the conformer.
 
     Arguments
     ---------
