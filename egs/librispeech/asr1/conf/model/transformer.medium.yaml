@@ -8,3 +8,10 @@ kwargs:
   n_layer: 24
   odim: null  # determined by lang at training stage
   input_layer: ConvSub2  # ConvSub2 for a subsampling factor of 2, ConvSub3 for a subsampling factor of 3, etc.
+  # Stated rather than left to the model's defaults: the encoder carried no
+  # dropout at all before it was reimplemented, and a regularisation setting
+  # that lives in a library default is one this recipe does not record. 0.1 is
+  # the original paper's and is unmeasured here -- this recipe has never run.
+  dropout: 0.1
+  attention_dropout: 0.1
+  ffn_expansion: 4

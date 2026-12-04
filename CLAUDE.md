@@ -19,7 +19,7 @@ token-level state machine. Changes must not quietly alter topology semantics.
 | Path | Contents |
 | --- | --- |
 | `BenNevis/core/` | `Lang`, `GraphLoss`, `Dataset`/`CollateFunc`, `Trainer` |
-| `BenNevis/models/` | Encoders: rnnp, transformer, wav2vec2. `conformer.py` is an **empty file** -- the name is not an implementation |
+| `BenNevis/models/` | Encoders: rnnp, transformer, wav2vec2, plus the shared `subsampling.py` front ends. `conformer.py` is an **empty file** -- the name is not an implementation |
 | `BenNevis/samplers/` | Duration-based dynamic batch samplers (DDP-synchronised) |
 | `BenNevis/topos/` | Declarative topology specs (`specs/*.yaml`) and the expander |
 | `BenNevis/run/` | Training, prediction, decoding and alignment entry points |
@@ -1795,6 +1795,95 @@ implementation" and its `Linear`, `LayerNorm` and `Conv1d` subclasses
 exist for Whisper's fp16 handling. Nothing imports `whisper` to get
 them, so they are a reimplementation question rather than a dependency
 one, and they belong with the conformer work.
+
+**And that debt is paid: the transformer is implemented on its own terms
+now.** Five things the copying had left behind, each a property of a
+pretrained fp16 checkpoint rather than of a Transformer:
+the `Linear`, `LayerNorm` and `Conv1d` subclasses that cast weights to
+the input's dtype -- the `LayerNorm` computing in float32 and casting
+back **unconditionally**, which silently overrides `torch.autocast` on
+the one forward pass this file says autocast is for; the attention scale
+applied as `d_head ** -0.25` to *both* the query and the key, which is
+Whisper's way of staying inside fp16's range where the standard form is
+one `1/sqrt(d_head)`; the attention matrix materialised in full with its
+logits returned and discarded by every caller, so the fused kernels
+could not be used; and **no dropout anywhere**, in a configuration of 24
+layers at 1024 wide.
+**The missing piece was not a Whisper property at all, and it is the one
+most likely to explain the 95.71%.** "Attention Is All You Need" scales
+the input by **`sqrt(d_model)`** before adding the positional embedding.
+Whisper omits it because its convolutional front end is trained
+alongside its own learned embedding; here the front end's output is of
+order one and the sinusoids are *exactly* of order one, so without the
+scale the position swamps the content in the early layers. The reading
+on record was written up as "attention under settings tuned for an
+LSTM", which was true and was not the whole of it: it was also an
+encoder with no regularisation, no input scale and -- at the time -- no
+warmup. **So 95.71% is not a baseline for the encoder that exists now**,
+and the ledger's `other_runs` does not hold it; it is a reading of a
+different model and the table above says which.
+Four things about the replacement are decisions.
+**The positional encoding is absolute, and the conformer's will be
+relative.** That is faithful to both papers and costs two attention
+paths; making both relative would share one path at the price of this
+encoder no longer being the standard architecture, which is exactly what
+makes it the baseline worth judging a conformer against. Taken as the
+default on the author's agreement.
+**Pre-norm is kept.** It was already pre-norm, which is the stable
+choice at depth, and it is why the thing trained at all without a
+warmup. The warmup exists now, so the two are not alternatives.
+**The mask is boolean and per key, not additive and quadratic.**
+`lens2mask` built a `(B, 1, T, T)` float mask filled with
+`torch.finfo.min` -- 2.25M floats an utterance at 1,500 frames, and
+*arithmetic on the logits* rather than exclusion from them, so under
+autocast adding -3.4e38 to a finite score overflows to NaN rather than
+to a zero weight. A `(B, 1, 1, T)` boolean mask states the same thing
+and lets the fused kernel skip the block. The padded **query** rows are
+deliberately *not* masked: masking a query's whole row leaves the
+softmax nothing to normalise and yields NaN, and those rows' outputs go
+nowhere because the loss and the decoder both read `xlens`.
+`lens2mask` is kept, with its docstring now recording that nothing calls
+it and why.
+**`scaled_dot_product_attention`'s `dropout_p` is the `F.dropout` trap
+again**, and this is the entry to remember. It is not mode-aware: it
+drops whatever it is given, exactly as `F.dropout`'s `training` defaults
+to True and never consults the module. That defect cost this project
+0.96 points of WER and made a fixed checkpoint's decode irreproducible
+across runs. Every other dropout in the encoder is an `nn.Dropout`
+module, which cannot have the problem; this one is an argument and is
+conditioned by hand, with the test asserting two eval forwards are
+**bit-identical** and two training forwards are **not** -- the second
+half being what stops a "fix" that deletes the dropout instead of
+conditioning it. Reinstating the defect fails 17 of 29 tests.
+**And the five subsampling front ends are one class in
+`BenNevis/models/subsampling.py` now, because the conformer needs the
+same front end.** Each used to be its own class with its output length
+written out beside the convolution that produced it -- `(xlens + 1) // 2`
+next to a kernel of 3, a stride of 2 and a padding of 1 -- two
+statements of one fact kept in step by hand. A disagreement there does
+not fail: the attention mask is built at one width while the frames
+arrive at another, so either a query attends to padding or real frames
+are dropped, and both are a slightly worse model and no error.
+`out_lens` applies `Conv1d`'s own formula, and the test that matters
+compares it against the frames the convolutions really produce.
+**It subsamples exactly as it did**, checked against the five old
+expressions as an oracle over lengths 1 to 4,000 -- all five agree on
+every length, which is what makes this change unable to move a WER.
+Two things that came out of writing it. The convolution **raises** on an
+utterance shorter than its kernel, and the floor differs per front end
+-- the two with a kernel of 5 need five frames where the others take
+one. That is unreachable from a recipe, since `Dataset` filters on
+`min_duration` and the worst floor is 50ms, and it is pinned rather than
+fixed because a loud refusal beats padding an utterance up to the kernel
+and training on invented frames. And a `(B, 1, 1, T)` mask makes the
+decode **bit-identical** under changes to the padding at realistic
+magnitudes on all five front ends; at a *hundred* times the features'
+spread the two kernel-of-5 front ends move a valid row by one float32
+ULP, 1.2e-07, which is the fused kernel's block-wise rescaling and not
+the mask -- removing the mask moves it by 2.2e-02 to 1.1e-01, five
+orders larger. The honest statement of the property is "exact at
+realistic magnitudes, one ULP at absurd ones", and both halves are
+tested.
 
 **A CI runner can no longer train this recipe, and that is a deliberate
 consequence.** 60 epochs is **20 to 76 hours** at the CPU epoch costs

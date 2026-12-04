@@ -116,6 +116,25 @@ def lens2mask(
         and maxlen is the maximum length of the sequences in the batch.
         For the i-th sequence, the value mask[i, 0, j, k] is 0. if j < lengths[i],
         and -inf otherwise.
+
+    Notes
+    -----
+    **Nothing calls this any more**, and the reason is worth knowing before
+    anything calls it again. `TransformerModel` used to, and now builds a
+    *boolean* key-padding mask from `make_pad_mask` instead, which
+    `torch.nn.functional.scaled_dot_product_attention` takes directly. Two
+    properties of the additive form decided that: it is quadratic in the
+    sequence length where the boolean form is linear and broadcast -- 1,500
+    frames is 2.25M floats an utterance -- and it fills the masked entries
+    with `torch.finfo(dtype).min`, which is arithmetic on the logits rather
+    than exclusion from them, so under `torch.autocast` adding -3.4e38 to a
+    finite score overflows and the softmax returns NaN rather than a zero
+    weight.
+
+    It is kept because it is a correct and documented utility and because an
+    additive mask is the right shape for a mask that is not a simple padding
+    one -- a future decoder's causal mask, for instance. A caller wanting
+    padding alone should prefer `make_pad_mask`.
     """
     if maxlen is None:
         maxlen = lengths.max().item()

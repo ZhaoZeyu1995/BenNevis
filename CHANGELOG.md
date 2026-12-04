@@ -158,6 +158,25 @@ Notable changes to BenNevis. This project follows
   pre-commit revisions, so a new release cannot turn CI red without a code
   change.
 
+- `BenNevis/models/subsampling.py`, one `Conv1dSubsampling` class behind the
+  five named front ends, because the conformer needs the same front end. Each
+  used to be its own class with its output length written out beside the
+  convolution that produced it -- two statements of one fact kept in step by
+  hand, and a disagreement does not fail: the attention mask is built at one
+  width while the frames arrive at another, so either a query attends to
+  padding or real frames are dropped. `out_lens` applies `Conv1d`'s own
+  formula, and the tests compare it against the frames the convolutions really
+  produce. **It subsamples exactly as it did**, checked against the five old
+  expressions as an oracle over lengths 1 to 4,000.
+- `tests/models/test_transformer.py` and `tests/models/test_subsampling.py`.
+  The first pins the four things that can be wrong without failing: dropout
+  off outside `training` -- `scaled_dot_product_attention`'s `dropout_p` is
+  the `F.dropout` trap again, not mode-aware, and reinstating it fails 17 of
+  29 tests -- padding unable to reach a real frame, the `sqrt(n_state)` scale,
+  and every parameter belonging to an optimiser group the recipe names, read
+  out of `conf/opts/transformer.yaml` rather than restated. Six mutations
+  verified.
+
 ### Changed
 
 - **`egs/mini_librispeech/asr` is tuned: 46.56% to 35.22%**, measured in CI
@@ -213,6 +232,44 @@ Notable changes to BenNevis. This project follows
 - Minimum supported Python is now 3.10. 3.8 and 3.9 are both end-of-life and
   no longer available on current GitHub runners; the floor tracks what torch
   and k2 publish wheels for.
+
+- **The Transformer encoder is implemented on its own terms rather than copied
+  from Whisper's.** Five things the copying had left behind, each a property of
+  a pretrained fp16 checkpoint rather than of a Transformer: the `Linear`,
+  `LayerNorm` and `Conv1d` subclasses that cast weights to the input's dtype,
+  the `LayerNorm` doing so **unconditionally** and so overriding
+  `torch.autocast`; the attention scale applied as `d_head ** -0.25` to *both*
+  the query and the key, where the standard form is one `1/sqrt(d_head)`; the
+  attention matrix materialised in full with its logits returned and discarded
+  by every caller, so the fused kernels could not be used; and **no dropout
+  anywhere**, in a configuration of 24 layers at 1024 wide. It is stock
+  `nn.Linear`, `nn.LayerNorm` and `nn.Conv1d` now, with
+  `F.scaled_dot_product_attention` and a boolean key-padding mask.
+- **The input is scaled by `sqrt(n_state)` before the positional embedding is
+  added**, which the original paper is explicit about and the copy omitted.
+  The sinusoids are of order one and so is the front end's output, so without
+  it position swamps content in the early layers. Together with the absent
+  dropout this means the **95.71%** reading on record is not a baseline for
+  this encoder -- it is a reading of a different model, and it stays in
+  CLAUDE.md's table as the reading it was rather than moving into the ledger.
+- **The positional encoding is absolute and the conformer's will be relative**,
+  which is faithful to both papers at the cost of two attention paths. Making
+  both relative would share one path and stop this encoder being the standard
+  architecture, which is what makes it the baseline worth judging a conformer
+  against.
+- **The attention mask is boolean and per key rather than additive and
+  quadratic.** `lens2mask` built a `(B, 1, T, T)` float mask filled with
+  `torch.finfo.min` -- 2.25M floats an utterance at 1,500 frames, and
+  arithmetic on the logits rather than exclusion from them, so under autocast
+  adding -3.4e38 to a finite score overflows to NaN rather than to a zero
+  weight. `lens2mask` is kept, with its docstring now recording that nothing
+  calls it and why a caller wanting padding should prefer `make_pad_mask`.
+- The transformer's dropout rates are **named in both recipes** rather than
+  left to the model's defaults, because a regularisation setting living in a
+  library default is one the recipe does not record -- the same trap as
+  mini-librispeech's silence probability having lived in Kaldi's
+  `prepare_lang.sh` defaults. 0.1 throughout, the paper's, and unmeasured on
+  either corpus.
 
 ### Removed
 
