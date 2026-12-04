@@ -165,6 +165,21 @@ def compare_lg(ours, theirs, phones, drawn, delta) -> Tuple[int, List[str]]:
             continue
         bound = (len(words) + 1) * delta
         compared += 1
+        # **Signed, and reported for every sequence**, because the sign
+        # is what distinguishes the two explanations for a gap. Kaldi
+        # quantises with `floor(w / delta + 0.5) * delta`, which rounds
+        # to nearest, so its per-arc error is symmetric about zero: a
+        # scatter either side of zero is quantisation accumulating along
+        # a path, and a one-sided set is a systematic difference in our
+        # arc weights that no bound should be widened to admit.
+        #
+        # Printing only the mismatches left exactly one number to reason
+        # from when `tgmed` failed on one sequence of twenty-four, which
+        # is not enough to tell those apart.
+        print(
+            f"  gap LG {key}: {mine - kaldi:+.6f} "
+            f"(bound +/-{bound:.6f}, {len(words)} words)"
+        )
         if abs(kaldi - mine) > bound:
             failures.append(
                 f"LG {key}: Kaldi {kaldi:.6f}, ours {mine:.6f}, gap "
