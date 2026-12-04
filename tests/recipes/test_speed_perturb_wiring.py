@@ -30,13 +30,33 @@ Authors:
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 RECIPE = REPO_ROOT / "egs/mini_librispeech/asr"
+
+#: **Every test here that runs a shell carries this, and leaving it off
+#: one of them is what broke tier 1 on Windows.** CLAUDE.md's rule is
+#: exact: "`bash` exists on a Windows runner and does not work --
+#: `shutil.which("bash")` finds `C:\Windows\System32\bash.exe`, the WSL
+#: launcher, which is present whether or not a distribution is installed
+#: and exits 1 when one is not. Probing for the executable is therefore
+#: not enough: a test that runs shell must be skipped on
+#: `os.name == "nt"`, not on `which`."
+#:
+#: It was applied to `TestTheDerivedDirectory` and not to
+#: `test_the_parser_will_accept_it`, so one of the two shell tests ran on
+#: Windows and failed -- the fourth tier 1 Windows breakage of this
+#: family, and the first where the rule was already written down *and*
+#: already used in the same file. A named marker rather than a decorator
+#: written out twice, so that the next shell test is harder to add
+#: without it.
+needs_shell = pytest.mark.skipif(
+    os.name == "nt",
+    reason="the recipes are POSIX, and Windows's bash is the WSL launcher",
+)
 
 
 def script():
@@ -82,6 +102,7 @@ class TestTheOptionExists:
         match = re.search(r"^speed_perturb=(\S+)", script(), re.M)
         assert match and match.group(1) == "false"
 
+    @needs_shell
     def test_the_parser_will_accept_it(self):
         """
         `run/parse_options.sh` only sets a variable that already exists,
@@ -113,7 +134,7 @@ class TestTheOptionExists:
         )
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="the recipes are POSIX")
+@needs_shell
 class TestTheDerivedDirectory:
     def test_it_is_derived_below_the_option_parsing(self):
         """
