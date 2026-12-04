@@ -19,7 +19,7 @@ token-level state machine. Changes must not quietly alter topology semantics.
 | Path | Contents |
 | --- | --- |
 | `BenNevis/core/` | `Lang`, `GraphLoss`, `Dataset`/`CollateFunc`, `Trainer` |
-| `BenNevis/models/` | Encoders: rnnp, transformer, wav2vec2, plus the shared `subsampling.py` front ends. `conformer.py` is an **empty file** -- the name is not an implementation |
+| `BenNevis/models/` | Encoders: rnnp, transformer, conformer, wav2vec2, plus the shared `subsampling.py` front ends |
 | `BenNevis/samplers/` | Duration-based dynamic batch samplers (DDP-synchronised) |
 | `BenNevis/topos/` | Declarative topology specs (`specs/*.yaml`) and the expander |
 | `BenNevis/run/` | Training, prediction, decoding and alignment entry points |
@@ -1751,10 +1751,11 @@ LSTM", not attention. Writing a conformer would meet the same wall for
 the same reason, which is the argument for doing the cheap
 configuration-only test first: an hour of GPU answered what a few
 hundred lines of new encoder would have answered no better.
-Worth knowing: **`BenNevis/models/conformer.py` is an empty file**, and
-the layout table at the top of this document claimed a conformer existed
-for however long it has been there. Nothing imports it and no recipe
-configures it.
+Worth knowing: **`BenNevis/models/conformer.py` was an empty file** when
+that experiment was run, and the layout table at the top of this document
+claimed a conformer existed for however long it had been there. Nothing
+imported it and no recipe configured it. **It is an implementation now --
+see the conformer entry below.**
 
 **Whisper is gone, and it is a decision by the author rather than a
 consequence of the tuning above.** `BenNevis/models/whisper.py`, the
@@ -1884,6 +1885,77 @@ the mask -- removing the mask moves it by 2.2e-02 to 1.1e-01, five
 orders larger. The honest statement of the property is "exact at
 realistic magnitudes, one ULP at absurd ones", and both halves are
 tested.
+
+**And the conformer exists.** `BenNevis/models/conformer.py` was an empty
+file; it is the architecture now -- macaron blocks, relative positional
+encoding, and the convolution module -- with
+`egs/mini_librispeech/asr/conf/model/conformer.yaml` configuring it at
+**6.74M parameters against the transformer's 6.72M**. A conformer block is
+roughly twice a transformer layer in both parameters and compute, holding
+two half-step feed-forwards, attention and a convolution, so **4 blocks
+against 8 layers is the capacity-matched pairing rather than a shallower
+model**. Same width, same heads, same `ConvSub2` frame rate: the three
+encoders differ in architecture and in very little else. **Nothing is
+measured yet.**
+Four things in it are decisions, and two of them were found by writing the
+code rather than by reading the paper.
+**The relative-position shift is gated against a naive `O(T^2)` gather.**
+The trick that turns a `(T, 2T-1)` matrix of per-distance scores into the
+`(T, T)` matrix attention wants is a pad and a reshape, and an off-by-one
+in it buys a model that trains to a slightly worse score with nothing to
+read. The oracle is the explicit gather, and the mutation that slices one
+column over fails **13 tests**. The table's own convention -- row `k` is
+the distance `length - 1 - k`, which is what the shift assumes -- is
+pinned in exactly one place, `relative_sinusoids`, because that is where
+it lives; reversing it fails one test and should.
+**The convolution module masks its input, and the attention mask next door
+does nothing about that.** The depthwise convolution spans `conv_kernel`
+frames, 15 by default, so unmasked it carries padding into the last seven
+real frames of every utterance -- silently, since nothing downstream reads
+those positions and nothing raises. Removing the masking fails 12 tests.
+Note the padding has to be re-zeroed **after** the gated pointwise
+expansion as well, because the pointwise convolutions have a bias and a
+zeroed frame does not stay zero through them.
+**BatchNorm over a padded batch is wrong in a way masking does not fix,
+and this is the entry worth keeping.** The paper's norm inside the
+convolution module is BatchNorm, and a padded batch's zeros are still
+*samples* -- so its statistics depend on how ragged the batch happened to
+be. Measured on a three-block encoder with dropout off: one utterance of
+40 frames padded to 120 instead of 40 moved **its own valid outputs by
+1.1e-01** in training mode, against 2.4e-07 -- float32 -- with
+`LayerNorm`. A training signal that depends on an utterance's neighbours
+is a property of the sampler and not of the audio, and the duration
+samplers group *similar* lengths rather than identical ones, so every
+batch is somewhat ragged. `MaskedBatchNorm1d` takes the statistics over
+the real frames and is gated against stock `nn.BatchNorm1d` applied to the
+valid frames alone -- the running statistics and the normalised values
+both, since a decode reads the former. With it the same comparison is
+1.2e-07. **This is a defect in the obvious implementation of a widely used
+architecture**, not in anything of ours, and the reason it is worth
+writing down is that zeroing the padding before the convolution looks like
+the fix and is not.
+**The default is still `LayerNorm`, and that is about this corpus rather
+than the architecture.** What survives the masking fix is the sample
+count: a batch holds about 2.5 utterances, and under DDP each rank
+normalises with its **own** statistics with nothing syncing them, so on
+Kaggle's two GPUs that is a little over one utterance per estimate.
+`conv_norm: batch` is there, is correct, and is what a corpus with large
+batches should use.
+Two smaller things. `conv_kernel` is **15** rather than the paper's 31,
+because the paper's frame rate is 40ms and ours is 20 -- 15 at 20ms is
+300ms of audio, the same order as the paper's 1.24 seconds is at its own
+rate, and a wider kernel on five hours is parameters spent on context the
+data cannot support. And the kernel must be **odd**, so that
+`padding=(kernel - 1) // 2` keeps the frame count and each frame's context
+is symmetric about it; an even one is refused, and the receptive-field test
+-- which pins that the context is exactly `kernel` wide and centred --
+fails 18 tests against a wrong padding.
+One trap for whoever writes the next test here. A perturbation that adds
+the same constant to **every channel** of a frame measures nothing, because
+the convolution module begins with a `LayerNorm` and the mean subtraction
+removes it exactly; the first version of the receptive-field test did that
+and reported a field of one frame at every kernel width. Perturb across
+channels.
 
 **A CI runner can no longer train this recipe, and that is a deliberate
 consequence.** 60 epochs is **20 to 76 hours** at the CPU epoch costs

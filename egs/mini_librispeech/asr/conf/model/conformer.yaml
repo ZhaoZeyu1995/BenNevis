@@ -1,0 +1,66 @@
+# A conformer for this corpus, sized against the two encoders it is meant
+# to be compared with.
+#
+# **Not measured yet.** `rnnp.yaml` scores 35.22% and the transformer has
+# only ever been run as the implementation it was before #170 -- 95.71%,
+# with no dropout, no `sqrt(n_state)` input scale and no warmup, so that
+# reading is not a baseline for anything here. This configuration exists
+# to ask whether convolution-augmented attention is worth something on
+# five hours of audio, which is the question the architecture was designed
+# for and the one the BLSTM cannot answer.
+#
+# Four choices keep the comparison about the architecture.
+#
+# **4 blocks at 256, which is 6.74M parameters against the transformer's
+# 6.72M and `rnnp.yaml`'s 5.1M.** A conformer block holds two half-step
+# feed-forward networks, attention and a convolution module, so it is
+# roughly twice a transformer layer in both parameters and compute --
+# 4 blocks against 8 layers is the capacity-matched pairing, not a
+# shallower model. Matching capacity rather than depth is the same
+# principle `transformer.yaml` states.
+#
+# **`ConvSub2`, so the frame rate is the other two models'.** `rnnp.yaml`
+# uses `subsample: [2, 1, 1]`, giving 20ms frames, and `ConvSub4` would be
+# cheaper while changing the frame rate as well as the encoder.
+#
+# **`n_ctx: 1600` follows from `max_dur: 30`** -- 3,000 frames at a 10ms
+# shift, 1,500 after `ConvSub2`, and 1,600 leaves a margin. The relative
+# table holds `2 * n_ctx - 1` rows, so 3,199 by 256 floats, 3.3MB, and the
+# margin is free. A longer batch is refused with a message naming the
+# limit.
+#
+# **`conv_kernel: 15`, which is 150ms of context at this frame rate.** The
+# paper uses 31 at a 40ms frame rate, which is 1.24 seconds; 15 at 20ms is
+# 300ms of audio, the right order for the local structure the module is
+# there to capture, and a wider kernel on five hours is more parameters
+# spent on a longer context than the data can support. Must be odd, so
+# that each frame's context is symmetric about it.
+#
+# **`conv_norm: layer`, where the paper uses BatchNorm**, and the reason is
+# this corpus rather than the architecture. A batch here holds about 2.5
+# utterances, and under DDP each rank normalises with its own statistics
+# with nothing syncing them -- on Kaggle's two GPUs that is a little over
+# one utterance per estimate. `conv_norm: batch` is available and is
+# correct: `MaskedBatchNorm1d` takes its statistics over the real frames,
+# because the padding would otherwise make them depend on how ragged the
+# batch happened to be, which was measured at 1.1e-01 on one utterance's
+# own outputs.
+#
+# The dropout rates are the paper's 0.1 and are unmeasured here. They are
+# stated rather than taken from the model's defaults, for the reason
+# `transformer.yaml` gives.
+module: BenNevis.models.conformer
+name: ConformerModel
+kwargs:
+  n_mels: null  # determined by the features at training stage
+  n_ctx: 1600
+  n_state: 256
+  n_head: 4
+  n_layer: 4
+  odim: null  # determined by lang at training stage
+  input_layer: ConvSub2
+  conv_kernel: 15
+  conv_norm: layer
+  dropout: 0.1
+  attention_dropout: 0.1
+  ffn_expansion: 4
