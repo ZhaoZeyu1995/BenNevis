@@ -168,6 +168,39 @@ Notable changes to BenNevis. This project follows
   formula, and the tests compare it against the frames the convolutions really
   produce. **It subsamples exactly as it did**, checked against the five old
   expressions as an oracle over lengths 1 to 4,000.
+- **A Conformer encoder.** `BenNevis/models/conformer.py` was an **empty
+  file** and CLAUDE.md's layout table claimed a conformer among the encoders
+  for as long as it existed; it is the architecture now -- macaron blocks with
+  two half-step feed-forward networks, Transformer-XL relative positional
+  encoding, and the convolution module. `conf/model/conformer.yaml` for
+  mini-librispeech configures it at **6.74M parameters against the
+  transformer's 6.72M**: a conformer block is roughly twice a transformer
+  layer, so 4 blocks against 8 layers is the capacity-matched pairing rather
+  than a shallower model, at the same width, heads and `ConvSub2` frame rate.
+  **Nothing is measured yet.**
+- `MaskedBatchNorm1d`, because the paper's norm is wrong over a padded batch
+  in a way that zeroing the padding does not fix: the zeros are still
+  *samples*, so the statistics depend on how ragged the batch happened to be.
+  Measured on a three-block encoder with dropout off, one utterance of 40
+  frames padded to 120 instead of 40 moved **its own valid outputs by
+  1.1e-01** in training mode, against float32 noise with `LayerNorm`. It takes
+  the statistics over the real frames and is gated against stock
+  `nn.BatchNorm1d` applied to the valid frames alone -- the running statistics
+  and the normalised values both, since a decode reads the former. The default
+  stays `conv_norm: layer` on this corpus, because what survives the fix is
+  the sample count: batches hold about 2.5 utterances and DDP does not sync
+  per-rank statistics.
+- `BenNevis.utils.nets.relative_sinusoids`, the signed-distance table the
+  conformer's attention reads. Row `k` is the distance `length - 1 - k`, which
+  is the convention the shift assumes rather than a free choice, and it is
+  pinned in one place because that is where it lives.
+- `tests/models/test_conformer.py`, 44 tests. The relative-position shift is
+  gated against a naive `O(T^2)` gather, because an off-by-one in a pad and a
+  reshape buys a model that trains to a slightly worse score with nothing to
+  read; the convolution module's masking is pinned the way the transformer's
+  attention mask is; the receptive field is required to be exactly
+  `conv_kernel` wide and centred. Seven mutations verified, the widest failing
+  18 tests.
 - `tests/models/test_transformer.py` and `tests/models/test_subsampling.py`.
   The first pins the four things that can be wrong without failing: dropout
   off outside `training` -- `scaled_dot_product_attention`'s `dropout_p` is

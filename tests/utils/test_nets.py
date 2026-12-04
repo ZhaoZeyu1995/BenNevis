@@ -21,7 +21,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from BenNevis.utils.nets import sinusoids  # noqa: E402
+from BenNevis.utils.nets import relative_sinusoids, sinusoids  # noqa: E402
 
 pytestmark = pytest.mark.torch
 
@@ -76,6 +76,93 @@ class TestSinusoids:
         """
         short, long = sinusoids(100, 64), sinusoids(10000, 64)
         assert torch.equal(short, long[:100])
+
+
+class TestRelativeSinusoids:
+    """
+    The table the conformer's attention reads, over **signed** distances.
+
+    The ordering is the part that matters and it is not a free choice:
+    `ConformerRelativeAttention.shift` reads row `k` as the distance
+    `length - 1 - k`, so a table built the other way round gives an encoder
+    that has learned to look forwards where it means backwards -- a model
+    that trains, scores a little worse, and raises nothing. These tests pin
+    the convention at the table so that the shift's tests can be about the
+    shift.
+    """
+
+    @pytest.mark.parametrize("length,channels", [(1, 4), (2, 8), (5, 16), (1600, 256)])
+    def test_shape_is_two_sided(self, length, channels):
+        # `2 * length - 1` distances: `length - 1` forwards, `length - 1`
+        # backwards, and zero.
+        assert relative_sinusoids(length, channels).shape == (
+            2 * length - 1,
+            channels,
+        )
+
+    def test_the_middle_row_is_distance_zero(self):
+        """
+        And distance zero must be `sinusoids`' own first row, because the
+        two tables are the same basis -- a conformer and a transformer
+        disagreeing about what "no displacement" encodes would be a
+        difference nobody chose.
+        """
+        table = relative_sinusoids(5, 8)
+        assert torch.equal(table[4], sinusoids(1, 8)[0])
+
+    def test_row_k_is_the_distance_length_minus_one_minus_k(self):
+        """
+        The convention, stated as the shift reads it. Checked through the
+        sine half, which is odd in the distance and so identifies its sign;
+        the cosine half cannot, being even.
+        """
+        length, channels = 6, 8
+        table = relative_sinusoids(length, channels)
+        half = channels // 2
+        for k in range(2 * length - 1):
+            distance = length - 1 - k
+            # The same row, built from a one-sided table at |distance| and
+            # negated in the sine half when the distance is negative.
+            one_sided = sinusoids(abs(distance) + 1, channels)[abs(distance)]
+            expected_sin = one_sided[:half] * (1.0 if distance >= 0 else -1.0)
+            assert torch.allclose(table[k, :half], expected_sin, atol=1e-6)
+            assert torch.allclose(table[k, half:], one_sided[half:], atol=1e-6)
+
+    def test_forwards_and_backwards_are_distinguishable(self):
+        # Without this the encoder could not tell a neighbour before from a
+        # neighbour after, which is most of what relative positions are for.
+        table = relative_sinusoids(5, 8)
+        assert not torch.allclose(table[3], table[5])
+
+    def test_the_sine_half_is_odd_and_the_cosine_half_even(self):
+        table = relative_sinusoids(5, 8)
+        half = 4
+        assert torch.allclose(table[3, :half], -table[5, :half], atol=1e-6)
+        assert torch.allclose(table[3, half:], table[5, half:], atol=1e-6)
+
+    def test_a_longer_table_extends_rather_than_rescales(self):
+        """
+        What makes `n_ctx` safe to raise, and what
+        `RelativePositionalEncoding` relies on when it slices a batch's
+        window out of the middle of the table.
+        """
+        narrow = relative_sinusoids(10, 16)
+        wide = relative_sinusoids(100, 16)
+        middle = 99
+        assert torch.equal(narrow, wide[middle - 9 : middle + 10])
+
+    def test_odd_channels_rejected(self):
+        with pytest.raises(AssertionError):
+            relative_sinusoids(4, 7)
+
+    def test_a_zero_length_table_is_refused(self):
+        # It would otherwise return an empty table and the attention would
+        # fail far from here.
+        with pytest.raises(AssertionError):
+            relative_sinusoids(0, 8)
+
+    def test_deterministic(self):
+        assert torch.equal(relative_sinusoids(8, 8), relative_sinusoids(8, 8))
 
 
 def test_transformer_does_not_require_the_whisper_package(import_without):

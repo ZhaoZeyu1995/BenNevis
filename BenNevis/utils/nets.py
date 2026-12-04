@@ -47,6 +47,52 @@ def sinusoids(
     return torch.cat([torch.sin(scaled_time), torch.cos(scaled_time)], dim=1)
 
 
+def relative_sinusoids(
+    length: int,
+    channels: int,
+    max_timescale: int = 10000,
+) -> torch.Tensor:
+    """
+    Build a sinusoidal table over **signed** relative distances, for the
+    Transformer-XL style attention the conformer uses.
+
+    Where `sinusoids` indexes absolute positions `0 .. length - 1`, this
+    indexes the distances a sequence of `length` frames can hold, which run
+    from `length - 1` down to `-(length - 1)` -- so the table has `2 * length
+    - 1` rows and **row `k` is the distance `length - 1 - k`**. That ordering
+    is not a convention anyone is free to choose: it is what the shift trick
+    in `ConformerRelativeAttention` reads, and getting it backwards gives a
+    model that trains to a slightly worse score with no error anywhere.
+
+    The basis is `sinusoids`', so the two agree on timescales: half the
+    channels carry sines and half cosines, spaced logarithmically. The sine
+    half is what makes a negative distance distinguishable from a positive
+    one -- it is odd where the cosine half is even -- so a layout dropping
+    either half would make the encoder unable to tell past from future.
+
+    Arguments
+    ---------
+    length: int
+        The longest sequence the table must serve, in frames.
+    channels: int
+        The embedding dimension. Must be even.
+    max_timescale: int
+        The longest wavelength represented, by default 10000.
+
+    Returns
+    -------
+    embedding: torch.Tensor
+        The table, of shape `(2 * length - 1, channels)`.
+    """
+    assert channels % 2 == 0, f"channels must be even, but got {channels}"
+    assert length >= 1, f"length must be positive, but got {length}"
+    log_timescale_increment = math.log(max_timescale) / (channels // 2 - 1)
+    inv_timescales = torch.exp(-log_timescale_increment * torch.arange(channels // 2))
+    distances = torch.arange(length - 1, -length, -1, dtype=torch.float32)
+    scaled_time = distances[:, None] * inv_timescales[None, :]
+    return torch.cat([torch.sin(scaled_time), torch.cos(scaled_time)], dim=1)
+
+
 def make_pad_mask(
     lengths: torch.Tensor,
     maxlen: Optional[int] = None,
