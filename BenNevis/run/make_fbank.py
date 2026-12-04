@@ -127,6 +127,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     import kaldiio
 
     from BenNevis.utils.features import FBANK_DEFAULTS, fbank, read_fbank_conf
+    from BenNevis.utils.perturb import PerturbError, read_speeds, speed_perturb
 
     data = args.data_dir
     scp = data / "wav.scp"
@@ -147,6 +148,38 @@ def main(argv: Optional[List[str]] = None) -> int:
     loader = kaldiio.load_scp(
         str(scp), segments=str(segments) if segments.is_file() else None
     )
+
+    # Speed perturbation, applied here because this is where the waveform
+    # is read. `run/perturb_speed.py` records the factor rather than
+    # rewriting `wav.scp` to pipe through sox, which would put a second
+    # non-Python binary on the training path; see
+    # `BenNevis.utils.perturb`. An absent file means no perturbation,
+    # which is every dev set and every unperturbed run.
+    try:
+        speeds = read_speeds(data)
+    except PerturbError as failure:
+        logging.error("%s", failure)
+        return 1
+    if speeds:
+        # Every utterance must have an entry, the unperturbed ones
+        # included. A missing one would otherwise extract features at the
+        # wrong speed and say nothing -- the utterance would simply be
+        # trained on as though it had not been perturbed, with a duration
+        # that says it had.
+        missing = [uttid for uttid in loader if uttid not in speeds]
+        if missing:
+            logging.error(
+                "%d of the utterances in %s have no %s entry, starting "
+                "with %s: a perturbed directory must name every "
+                "utterance's factor",
+                len(missing),
+                scp,
+                "utt2speed",
+                ", ".join(missing[:3]),
+            )
+            return 1
+        distinct = sorted(set(speeds.values()))
+        logging.info("speed perturbation at %s", " ".join(f"{f:g}" for f in distinct))
     out = args.output or data
     out.mkdir(parents=True, exist_ok=True)
     ark_dir = args.ark_dir or out
@@ -167,6 +200,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         for uttid in loader:
             try:
                 rate, samples = loader[uttid]
+                if speeds:
+                    samples = speed_perturb(samples, rate, speeds[uttid])
                 features = fbank(samples, sample_rate=rate, **options)
                 # The waveform's own duration, which is what
                 # `compute-fbank-feats --write-utt2dur` records. `samples`

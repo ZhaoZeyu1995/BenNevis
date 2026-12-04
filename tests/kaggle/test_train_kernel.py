@@ -468,3 +468,88 @@ class TestTheModelNameReachesBothTheRecipeAndThePaths:
             and 'MODEL = "rnnp"' not in line
         ]
         assert not offenders, offenders
+
+
+class TestRecipeOptionsReachEveryInvocation:
+    """
+    **The `--lm` lesson, applied before it costs a run.**
+
+    The kernel calls `run.sh` twice -- stages 0 to 3, then stage 5 -- because
+    stage 4 needs OpenFST, which the image has not got. A recipe option that
+    reaches only one of those calls is the defect CLAUDE.md records from run
+    47208675051, where `--lm` arrived for the graphs and not for the lexicon:
+    it died on a missing file, and *loudly only by luck*, because had the file
+    existed the graph would have composed one language model against another's
+    lexicon and decoded quietly worse.
+
+    Speed perturbation has that shape exactly. The perturbation happens in
+    stage 2 and the training that reads it in stage 5, so
+    `--speed_perturb true` given to one call alone either trains on five hours
+    while its durations say fifteen, or on fifteen while normalising against
+    five. Neither fails.
+
+    So these tests assert over **every** invocation the kernel makes, found by
+    asking the module for them rather than by listing them here -- a list
+    would go stale the moment a third call was added, which is how this class
+    of defect survives.
+    """
+
+    @staticmethod
+    def invocations(kernel):
+        """Every `run.sh` argument list the kernel builds."""
+        return {
+            "preparation": kernel.preparation_command(),
+            "training": kernel.training_command(1),
+        }
+
+    def test_both_calls_are_found(self, kernel):
+        # The shape of assertion that catches a helper renamed out from
+        # under this class, which would otherwise check nothing.
+        found = self.invocations(kernel)
+        assert len(found) == 2
+        for name, command in found.items():
+            assert command[0] == "./run.sh", f"{name} does not invoke the recipe"
+
+    def test_an_option_reaches_all_of_them(self, kernel, monkeypatch):
+        monkeypatch.setattr(kernel, "RECIPE_OPTS", ("--speed_perturb", "true"))
+        for name, command in self.invocations(kernel).items():
+            assert "--speed_perturb" in command, f"{name} did not get the flag"
+            index = command.index("--speed_perturb")
+            assert command[index + 1] == "true", f"{name} got the wrong value"
+
+    def test_the_default_adds_nothing(self, kernel):
+        # So that a run which configures no options is byte-for-byte the
+        # invocation every recorded figure was taken with.
+        assert kernel.RECIPE_OPTS == ()
+        for command in self.invocations(kernel).values():
+            assert "--speed_perturb" not in command
+
+    def test_the_options_are_whole_tokens(self, kernel, monkeypatch):
+        """
+        Each entry is its own argument, never a string to be split. The
+        kernel runs `run.sh` through an argument list rather than a shell,
+        so `"--speed_perturb true"` as one entry would arrive as a single
+        unknown option -- and `run/parse_options.sh` makes an unknown
+        option **fatal**, which is the one mercy here.
+        """
+        monkeypatch.setattr(kernel, "RECIPE_OPTS", ("--speed_perturb", "true"))
+        for command in self.invocations(kernel).values():
+            assert all(" " not in token for token in command[:-1]), (
+                "an argument carries a space, so it was built as a shell "
+                "string rather than as a list"
+            )
+
+    def test_it_does_not_disturb_the_options_already_there(self, kernel, monkeypatch):
+        # `--hydra_opts` is deliberately last and is the one argument that
+        # *is* a space-separated string, so inserting before it must not
+        # push a value away from its flag.
+        monkeypatch.setattr(kernel, "RECIPE_OPTS", ("--speed_perturb", "true"))
+        command = kernel.training_command(2)
+        for flag, value in (
+            ("--ngpu", "2"),
+            ("--topos", kernel.TOPOS),
+            ("--model", kernel.MODEL),
+        ):
+            assert command[command.index(flag) + 1] == value
+        assert command[-2] == "--hydra_opts"
+        assert "max_epochs" in command[-1]

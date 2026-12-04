@@ -115,6 +115,25 @@ MODEL = "rnnp"
 #: Kaggle, so the repository records the settings that were adopted
 #: rather than every one that was tried.
 #:
+#: Flags passed to **every** `run.sh` invocation, as whole tokens --
+#: `("--speed_perturb", "true")`, for instance.
+#:
+#: **It is every invocation on purpose, and the `--lm` work is why.** This
+#: kernel calls `run.sh` twice, once for stages 0 to 3 and once for stage
+#: 5, because stage 4 needs OpenFST. A recipe option that reaches only one
+#: of them is the defect CLAUDE.md records from run 47208675051: the flag
+#: arrived for the graphs and not for the lexicon, and the run died on a
+#: missing file -- loudly only by luck, since had the file existed it
+#: would have decoded quietly worse. Speed perturbation has exactly that
+#: shape, the perturbation happening in stage 2 and the training that
+#: reads it in stage 5, so `--speed_perturb true` given to one call alone
+#: would train on five hours while reporting fifteen, or on fifteen while
+#: normalising against five.
+#:
+#: `tests/kaggle/test_train_kernel.py` asserts these reach every
+#: invocation the kernel makes, rather than any one of them.
+RECIPE_OPTS: Tuple[str, ...] = ()
+
 #: Two things to know before writing one. `run.sh` interpolates
 #: `${hydra_opts}` **unquoted**, so each space-separated token becomes
 #: its own argument and a value may not contain a space -- write a dict
@@ -318,9 +337,28 @@ def training_command(world: int) -> List[str]:
         TOPOS,
         "--model",
         MODEL,
+        *RECIPE_OPTS,
         "--hydra_opts",
         " ".join((f"trainer.max_epochs={MAX_EPOCHS}",) + tuple(HYDRA_OPTS)),
     ]
+
+
+def preparation_command() -> List[str]:
+    """
+    How stages 0 to 3 are invoked.
+
+    Lifted out of `main` for the same reason `training_command` was: so
+    that the flags reaching it can be asserted without a GPU or an hour.
+    This is the call that runs the **features**, so it is the one speed
+    perturbation acts in -- and giving `RECIPE_OPTS` to the training call
+    alone would perturb nothing while training as though it had.
+
+    Returns
+    -------
+    List[str]
+        The argument list, never a shell string.
+    """
+    return ["./run.sh", "--stop_stage", "3", *RECIPE_OPTS]
 
 
 def predict_command(world: int) -> List[str]:
@@ -1224,7 +1262,7 @@ def main() -> int:
     # so it is two calls rather than one, which is also how this was
     # verified on a developer machine with no `tools/kaldi` present.
     started = time.time()
-    if run(["./run.sh", "--stop_stage", "3"], cwd=recipe, env=environment):
+    if run(preparation_command(), cwd=recipe, env=environment):
         report("FAIL", "stages 0 to 3 failed")
         return 1
     report("OK", f"stages 0 to 3 in {time.time() - started:.0f}s, with no Kaldi")
