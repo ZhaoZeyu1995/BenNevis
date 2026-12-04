@@ -168,6 +168,44 @@ Notable changes to BenNevis. This project follows
   formula, and the tests compare it against the frames the convolutions really
   produce. **It subsamples exactly as it did**, checked against the five old
   expressions as an oracle over lengths 1 to 4,000.
+- **Three-fold speed perturbation of the training set, off by default.** Ko
+  et al. (2015) -- resample each utterance at 0.9, 1.0 and 1.1, trebling five
+  hours into fifteen. It is the largest single thing Kaldi's own recipes on
+  this corpus have that this one does not: they score **18.10%** at `tri3b`
+  and **10.7%** at the chain TDNN on the same five hours and the same 20,138
+  reference words, against our 35.22%. Off by default because the WER ledger
+  anchors on the unperturbed recipe, so a default that changes the model is a
+  re-anchoring and not a knob -- `--speed_perturb true` writes
+  `data/${train_set}_sp` and stage 5 trains on that, leaving `${train_set}`
+  alone so the two can be compared without re-running the preparation. The dev
+  set is never perturbed.
+- `BenNevis/utils/perturb.py` and `BenNevis/run/perturb_speed.py`. **Not
+  Kaldi's way, and the reason is goal 2**:
+  `utils/data/perturb_data_dir_speed.sh` rewrites `wav.scp` to pipe each
+  utterance through **sox**, where `flac` is the only non-Python dependency
+  left on the training path. So the factor is recorded in the data directory
+  as `utt2speed` and `run/make_fbank.py` resamples in Python where the
+  waveform is already being read -- which also means three-fold perturbation
+  costs **no corpus storage**, on a runner with a 10GB cache budget and a
+  Kaggle session with none. `sox speed X` reinterprets the sample rate as
+  `X * rate` and resamples back, so duration and pitch change together; the
+  sample counts agree with that definition to the sample, bit-equivalence with
+  sox's resampler is neither claimed nor achievable, and factor 1.0 is exact
+  so the unperturbed third is the original audio.
+- `tools/kaggle/train.py` takes `RECIPE_OPTS`, forwarded to **every** `run.sh`
+  invocation. The kernel calls the recipe twice because stage 4 needs OpenFST,
+  and a flag reaching one call is run 47208675051's defect -- silent here
+  rather than loud, since the perturbation happens in stage 2 and the training
+  that reads it in stage 5. Both halves mutation-verified, and the test asks
+  the module for its invocations rather than listing them.
+- `tests/utils/test_perturb.py`, `tests/utils/test_speed_perturb_waveform.py`,
+  `tests/recipes/test_speed_perturb_wiring.py`, and a perturbed run of the
+  whole chain in `tests/recipes/test_stages_compose.py` -- which is where
+  **two defects were found that no unit test could see**: `spk2utt` was not
+  written, and `compute_cmvn_stats.py` requires it and runs *before* the
+  `fix_data_dir.py` that would otherwise derive it, so stage 2 failed
+  outright; and `utt2speed` was left unfiltered by `fix_data_dir`. Three
+  mutations verified, the `spk2utt` one reproducing the real failure.
 - **A Conformer encoder.** `BenNevis/models/conformer.py` was an **empty
   file** and CLAUDE.md's layout table claimed a conformer among the encoders
   for as long as it existed; it is the architecture now -- macaron blocks with
@@ -266,6 +304,11 @@ Notable changes to BenNevis. This project follows
   no longer available on current GitHub runners; the floor tracks what torch
   and k2 publish wheels for.
 
+- `utt2speed` joins `BenNevis.utils.datadir`'s `UTTERANCE_FILES` and
+  deliberately **not** its `INTERSECT_FILES` -- the `vad.scp` case from the
+  other direction, since it is written before the features exist and so is
+  ahead of the other files rather than behind them. Intersecting on it would
+  let it decide which utterances survive feature extraction.
 - **The Transformer encoder is implemented on its own terms rather than copied
   from Whisper's.** Five things the copying had left behind, each a property of
   a pretrained fp16 checkpoint rather than of a Transformer: the `Linear`,

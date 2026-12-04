@@ -318,3 +318,159 @@ class TestTheTrainerCanReadIt:
         )
         assert len(kept) == len(UTTERANCES)
         assert len(dropped) == 0
+
+
+@pytest.fixture(scope="module")
+def perturbed(prepared, tmp_path_factory):
+    """
+    The same chain again with three-fold speed perturbation, which is how
+    the recipe runs it with `--speed_perturb true`.
+
+    **This fixture is the test.** Two defects in the perturbation were
+    found by running this chain and by nothing else: `spk2utt` was not
+    written, so `compute_cmvn_stats.py` -- which runs *before*
+    `fix_data_dir.py`, the thing that would otherwise derive it -- failed
+    outright; and `utt2speed` was left unfiltered by `fix_data_dir`. Both
+    are stage-order properties that no unit test of either stage can see,
+    which is the lesson this module already carries about `utt2dur`.
+
+    It copies the prepared recipe rather than rebuilding it, because the
+    language directory and the topology are unaffected by perturbation and
+    cost six subprocesses.
+    """
+    import shutil
+
+    recipe = tmp_path_factory.mktemp("perturbed")
+    for name in ("conf", "corpus", "data"):
+        shutil.copytree(prepared / name, recipe / name)
+    # The features from the unperturbed run must not be inherited: they
+    # would be read as though they described the perturbed audio.
+    for stale in ("feats.scp", "feats.cmvn.scp", "cmvn.scp", "utt2num_frames"):
+        (recipe / "data" / "train" / stale).unlink(missing_ok=True)
+
+    step(recipe, "perturb_speed.py", "data/train", "data/train_sp")
+    step(
+        recipe,
+        "make_fbank.py",
+        "--conf",
+        "conf/fbank.conf",
+        "--compress",
+        "--write-utt2num-frames",
+        "--ark-dir",
+        "data/train_sp/fbank",
+        "data/train_sp",
+    )
+    step(
+        recipe,
+        "compute_cmvn_stats.py",
+        "--output",
+        "data/train_sp/cmvn",
+        "data/train_sp",
+    )
+    step(recipe, "fix_data_dir.py", "data/train_sp")
+    step(recipe, "apply_cmvn.py", "data/train_sp")
+    return recipe
+
+
+class TestThePerturbedChainComposes:
+    """
+    What the perturbed directory owes the stages after it. No *value* is
+    asserted here, as nowhere else in this module: the resampling's
+    arithmetic is gated in `tests/utils/test_speed_perturb_waveform.py`
+    and the rewriting in `tests/utils/test_perturb.py`. What this adds is
+    that the files one stage writes are the files the next stage and the
+    trainer look for, under the names they look for them under.
+    """
+
+    def test_it_holds_three_times_the_utterances(self, perturbed):
+        data = perturbed / "data" / "train_sp"
+        original = len(
+            (perturbed / "data" / "train" / "wav.scp").read_text().splitlines()
+        )
+        assert len((data / "feats.cmvn.scp").read_text().splitlines()) == 3 * original
+
+    def test_the_statistics_are_per_speaker_and_speed(self, perturbed):
+        # Three speeds of two speakers, because pooling them would
+        # normalise away part of what the perturbation adds.
+        rows = (perturbed / "data" / "train_sp" / "cmvn.scp").read_text().splitlines()
+        assert len(rows) == 6
+
+    @pytest.mark.parametrize(
+        "name",
+        [
+            "feats.scp",
+            "feats.cmvn.scp",
+            "cmvn.scp",
+            "utt2spk",
+            "spk2utt",
+            "utt2dur",
+            "utt2num_frames",
+            "utt2speed",
+            "text",
+        ],
+    )
+    def test_every_file_the_next_stage_reads_is_there(self, perturbed, name):
+        assert (perturbed / "data" / "train_sp" / name).is_file()
+
+    def test_the_durations_are_the_resampled_ones(self, perturbed):
+        """
+        `make_fbank.py` measures the waveform *after* resampling, so
+        these are exact rather than the scaled estimates
+        `perturb_speed.py` wrote. The samplers batch on this file.
+        """
+        data = perturbed / "data" / "train_sp"
+        durations = {
+            key: float(value)
+            for key, value in (
+                line.split() for line in (data / "utt2dur").read_text().splitlines()
+            )
+        }
+        for uttid, duration in durations.items():
+            if uttid.startswith("sp0.9-"):
+                plain = durations[uttid[len("sp0.9-") :]]
+                assert duration == pytest.approx(plain / 0.9, rel=1e-3)
+            elif uttid.startswith("sp1.1-"):
+                plain = durations[uttid[len("sp1.1-") :]]
+                assert duration == pytest.approx(plain / 1.1, rel=1e-3)
+
+    def test_the_frame_counts_follow_the_durations(self, perturbed):
+        data = perturbed / "data" / "train_sp"
+        frames = {
+            key: int(value)
+            for key, value in (
+                line.split()
+                for line in (data / "utt2num_frames").read_text().splitlines()
+            )
+        }
+        for uttid, count in frames.items():
+            if uttid.startswith("sp0.9-"):
+                assert count > frames[uttid[len("sp0.9-") :]]
+            elif uttid.startswith("sp1.1-"):
+                assert count < frames[uttid[len("sp1.1-") :]]
+
+
+class TestTheTrainerCanReadThePerturbedDirectory:
+    @pytest.fixture(scope="class")
+    @staticmethod
+    def dataset(perturbed):
+        sys.path.insert(0, str(REPO_ROOT))
+        from BenNevis.core.dataset import Dataset
+
+        return Dataset(
+            str(perturbed / "data" / "train_sp"),
+            str(perturbed / "data" / "lang_ctc"),
+            load_feats=True,
+        )
+
+    def test_it_loads_every_utterance(self, dataset):
+        # The check that caught `utt2dur` going missing: a stage-level
+        # suite was green while master could not start training.
+        assert len(dataset) == 9
+
+    def test_a_sample_has_its_features_and_its_target(self, dataset):
+        sample = dataset[0]
+        assert sample is not None
+
+    def test_every_sample_loads(self, dataset):
+        for index in range(len(dataset)):
+            assert dataset[index] is not None

@@ -79,6 +79,7 @@ UTTERANCE_FILES = (
     "utt2num_frames",
     "utt2dur",
     "feats.cmvn.scp",
+    "utt2speed",
 )
 
 #: The subset whose keys *narrow* the surviving utterance list. Kaldi
@@ -86,7 +87,11 @@ UTTERANCE_FILES = (
 #: rewritten but never intersected, so a stale one cannot delete
 #: utterances. `feats.cmvn.scp` is ours and is the same case -- it is
 #: written by a later stage, so on a re-run an old copy is behind the
-#: others and must not be allowed to narrow them.
+#: others and must not be allowed to narrow them. **`utt2speed` is that
+#: case from the other direction**: `run/perturb_speed.py` writes it
+#: *before* the features exist, so it is ahead of the others rather than
+#: behind them, and intersecting on it would let it decide which
+#: utterances survive feature extraction rather than the reverse.
 INTERSECT_FILES = (
     "feats.scp",
     "text",

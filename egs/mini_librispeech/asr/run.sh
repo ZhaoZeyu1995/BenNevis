@@ -78,6 +78,24 @@ lm=tgsmall
 # the search is measured with the graph held identical. Off by default: it
 # is a second full decode of the same posteriors, and it needs OpenFST.
 kaldi_graph=false
+
+# **Three-fold speed perturbation of the training set, and it is off by
+# default because it moves the WER.** Ko et al. (2015) resample each
+# utterance at 0.9, 1.0 and 1.1, which trebles five hours into fifteen;
+# it is the largest single thing Kaldi's own recipes on this corpus have
+# that this one does not, and they score 18.10% at `tri3b` and 10.7% at
+# the chain TDNN against our 35.22%.
+#
+# Off by default for the same reason `--lm` defaults to tgsmall: the WER
+# ledger anchors at 35.22% on the unperturbed recipe, and a default that
+# changes the model is a re-anchoring rather than a knob. Turn it on,
+# measure, re-anchor, then change the default -- in that order.
+#
+# With it on, stage 2 writes `data/${train_set}_sp` and stage 5 trains on
+# that; `${train_set}` itself is left alone, so the two can be compared
+# without re-running the preparation. The dev set is **never** perturbed:
+# a WER on resampled audio is a WER on speech nobody is going to utter.
+speed_perturb=false
 ngpu=1
 topos="ctc"
 
@@ -123,6 +141,16 @@ stop_stage=100
 #
 # Anything derived from an option belongs below this line.
 test_lang=data/lang_nosp_test_${lm}
+
+# The training directory stage 5 reads, which is the perturbed copy when
+# there is one. Derived here rather than written out at each use, so that
+# a stage cannot be converted to the perturbed data while another is left
+# on the original -- which would train on fifteen hours and normalise
+# against five.
+train_data=data/${train_set}
+if [ "${speed_perturb}" = true ]; then
+    train_data=data/${train_set}_sp
+fi
 
 if [ ${stage} -gt ${stop_stage} ]; then
     echo "$0: --stage ${stage} is past --stop_stage ${stop_stage}; nothing to do" >&2
@@ -179,13 +207,25 @@ if [ ${stage} -le 2 ] && [ ${stop_stage} -ge 2 ]; then
     echo "$0: stage 2: features and CMVN"
     fbankdir=fbank
     cmvndir=cmvn
-    for x in ${train_set} ${dev_set}; do
+    # Before the features, because the perturbed copy is what they are
+    # extracted from -- `utt2speed` is read by make_fbank.py, which
+    # resamples as it reads each waveform rather than storing three
+    # copies of the corpus.
+    if [ "${speed_perturb}" = true ]; then
+        run/perturb_speed.py data/${train_set} ${train_data} \
+            || { echo "$0: perturb_speed.py failed" >&2; exit 1; }
+    fi
+    # Over **directories** rather than names, because the training one is
+    # `${train_data}` and may be the perturbed copy. The previous form
+    # looped over names and prefixed `data/`, which would have needed a
+    # `basename` here to undo what the variable already holds.
+    for x in ${train_data} data/${dev_set}; do
         run/make_fbank.py --conf conf/fbank.conf --compress \
-            --write-utt2num-frames --ark-dir data/${x}/${fbankdir} data/${x} \
+            --write-utt2num-frames --ark-dir ${x}/${fbankdir} ${x} \
             || { echo "$0: make_fbank.py failed for ${x}" >&2; exit 1; }
-        run/compute_cmvn_stats.py --output data/${x}/${cmvndir} data/${x} || exit 1;
-        run/fix_data_dir.py data/${x} || exit 1;
-        run/apply_cmvn.py data/${x} || exit 1;
+        run/compute_cmvn_stats.py --output ${x}/${cmvndir} ${x} || exit 1;
+        run/fix_data_dir.py ${x} || exit 1;
+        run/apply_cmvn.py ${x} || exit 1;
     done
 fi
 
@@ -225,7 +265,7 @@ if [ ${stage} -le 5 ] && [ ${stop_stage} -ge 5 ]; then
             torchrun --standalone --nproc_per_node=${ngpu} \
                 run/train.py \
                 data.lang=data/lang_${topo} \
-                data.train_ds=data/${train_set} \
+                data.train_ds=${train_data} \
                 data.valid_ds=data/${dev_set} \
                 model=${model} \
                 loss.kwargs.use_den=false \
@@ -236,7 +276,7 @@ if [ ${stage} -le 5 ] && [ ${stop_stage} -ge 5 ]; then
             torchrun --standalone --nproc_per_node=${ngpu} \
                 run/train.py \
                 data.lang=data/lang_${topo} \
-                data.train_ds=data/${train_set} \
+                data.train_ds=${train_data} \
                 data.valid_ds=data/${dev_set} \
                 model=${model} \
                 logger.name=${model}-${topo} \
