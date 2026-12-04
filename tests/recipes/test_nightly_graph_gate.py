@@ -167,6 +167,30 @@ def run_sh():
     return RECIPE.read_text()
 
 
+def _templatise(path, topo, run_sh):
+    """
+    Turn a concrete path from the workflow into the recipe's template.
+
+    The recipe interpolates both the topology and `${lm}`, so a literal
+    comparison fails the moment either becomes a variable while the
+    coupling it checks still holds -- which is what happened when the
+    language model became selectable. The `lm` default is read out of
+    the recipe rather than restated here, because a second copy of it is
+    exactly what these tests exist to prevent.
+    """
+    import re as _re
+
+    match = _re.search(r"^lm=(\S+)", run_sh, _re.MULTILINE)
+    assert match, "the recipe declares no lm"
+    # The workflow names the model either as a literal or, since the
+    # gate had to follow the dispatch input, as `${LM:-<default>}`. Both
+    # mean the recipe's `${lm}`, so both normalise to it -- requiring
+    # the literal would force the workflow to hardcode the default,
+    # which is the coupling this test exists to prevent.
+    path = path.strip('"').replace("${LM:-" + match.group(1) + "}", "${lm}")
+    return path.replace(f"_{topo}", "_${topo}").replace(match.group(1), "${lm}")
+
+
 class TestTheSettingsMatchTheRecipe:
     """
     The gate rebuilds the lexicon, so these must agree with the recipe or
@@ -199,10 +223,13 @@ class TestTheSettingsMatchTheRecipe:
         assert match, "the gate passes no --graph-dir"
         topo = re.search(r"--topo\s+(\S+)", gate)
         assert topo, "the gate passes no --topo"
-        # The recipe writes the directory with the topology interpolated,
-        # so the comparison substitutes rather than matching a literal --
-        # which is what a first version of this test got wrong.
-        template = match.group(1).replace(f"_{topo.group(1)}", "_${topo}")
+        # The recipe writes the directory with the topology **and the
+        # language model** interpolated, so the comparison substitutes
+        # both rather than matching a literal -- a first version got the
+        # topology wrong and a later change to `${lm}` caught it again on
+        # the other variable. Each is resolved from the recipe rather
+        # than restated, so neither can drift.
+        template = _templatise(match.group(1), topo.group(1), run_sh)
         assert template in run_sh, (
             f"{match.group(1)} does not correspond to any graph directory "
             f"the recipe builds (looked for {template})"
@@ -213,9 +240,11 @@ class TestTheSettingsMatchTheRecipe:
         for flag in ("--lexicon", "--arpa"):
             match = re.search(rf"{flag}\s+(\S+)", gate)
             assert match, f"the gate passes no {flag}"
-            assert (
-                match.group(1) in run_sh
-            ), f"{flag} {match.group(1)} is not what the recipe decodes with"
+            template = _templatise(match.group(1), "ctc", run_sh)
+            assert template in run_sh, (
+                f"{flag} {match.group(1)} is not what the recipe decodes "
+                f"with (looked for {template})"
+            )
 
 
 class TestItKeepsWhatItMeasured:
@@ -314,6 +343,10 @@ class TestItSaysWhyWhenThereIsNothingToCompare:
                 "--recipe",
                 str(recipe),
                 "--graph-dir",
+                # `tgsmall` because that is the recipe's default `lm`,
+                # and this test drives the gate rather than reading the
+                # recipe -- `test_the_graph_directory_matches` is what
+                # keeps the two in step.
                 "data/lang_test_tgsmall_ctc",
                 "--lexicon",
                 "data/local/dict_nosp/lexicon.txt",

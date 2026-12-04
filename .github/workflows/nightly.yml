@@ -29,6 +29,17 @@ on:
         description: "Last recipe stage to run. Blank means to the end."
         required: false
         default: ""
+      lm:
+        description: >-
+          Which language model to decode with: tgsmall (the default, a
+          3-gram pruned at 3e-7, 13MB), tgmed (pruned 1e-7, 34MB) or
+          tglarge (unpruned, 759MB). It drives BOTH decoders, so stage 7
+          and stage 10 stay on one grammar. Anything but tgsmall makes
+          stage 0 fetch all five language-model files -- 815MB against
+          21MB -- and makes a larger TLG, which ours already has
+          43,263,880 arcs of.
+        required: false
+        default: ""
       acoustic_scales:
         description: >-
           Acoustic scales for stage 10, space separated, e.g.
@@ -123,6 +134,7 @@ env:
   # Blank on a scheduled run, so stage 10 decodes once as it always has.
   CLOSURE_BEAMS: ${{ github.event.inputs.closure_beams || '' }}
   ACOUSTIC_SCALES: ${{ github.event.inputs.acoustic_scales || '' }}
+  LM: ${{ github.event.inputs.lm || '' }}
   # Blank on a scheduled run, so stage 11 is skipped and the scheduled
   # yesno nightly costs exactly what it did.
   KALDI_GRAPH: ${{ github.event.inputs.kaldi_graph || '' }}
@@ -191,7 +203,7 @@ jobs:
             egs/yesno/asr)
               args='--corpus yesno --model rnnp --test-set test_yesno --datasets train_yesno test_yesno' ;;
             egs/mini_librispeech/asr)
-              args='--corpus mini_librispeech --model rnnp --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_tgsmall_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp' ;;
+              args='--corpus mini_librispeech --model rnnp --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgsmall}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp' ;;
             *)
               echo "no capture arguments for ${RECIPE}" >&2; exit 1 ;;
           esac
@@ -520,7 +532,7 @@ jobs:
             egs/yesno/asr)
               args='--corpus yesno --model rnnp --test-set test_yesno --datasets train_yesno test_yesno' ;;
             egs/mini_librispeech/asr)
-              args='--corpus mini_librispeech --model rnnp --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_tgsmall_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp' ;;
+              args='--corpus mini_librispeech --model rnnp --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgsmall}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp' ;;
             *)
               echo "no capture arguments for ${RECIPE}" >&2; exit 1 ;;
           esac
@@ -755,6 +767,14 @@ jobs:
           .github/sample-memory.sh > artefacts/memory-prepare.log 2>&1 &
           sampler=$!
           trap 'kill "${sampler}" 2>/dev/null || true' EXIT
+          # `--lm` has to reach **this** invocation as well as the decode
+          # below, because this is the one that fetches the model and
+          # builds `data/lang_test_<lm>_<topo>`. Passing it to the decode
+          # alone built the tgsmall graph and then looked for the tgmed
+          # one, and run 47206266867 died on
+          # `data/lang_test_tgmed_ctc/words.txt` -- which is this
+          # repository's "built and never passed" shape, one level up,
+          # in a job that invokes the recipe twice.
           docker run --rm \
             -v "$PWD:/workspace" \
             -w "/workspace/${RECIPE}" \
@@ -763,7 +783,8 @@ jobs:
             -e OMP_NUM_THREADS=1 \
             -e WGETRC=/workspace/.github/wgetrc \
             "$IMAGE" \
-            ./run.sh --stop_stage 4 2>&1 | tee artefacts/prepare.log
+            ./run.sh --stop_stage 4 ${LM:+--lm "${LM}"} 2>&1 \
+              | tee artefacts/prepare.log
 
       # Only when a checkpoint arrived. Without one this job still runs the
       # comparison gates below, which is the whole reason it is `always()`.
@@ -785,6 +806,9 @@ jobs:
           fi
           if [ -n "${ACOUSTIC_SCALES}" ]; then
             opts+=(--acoustic_scales "${ACOUSTIC_SCALES}")
+          fi
+          if [ -n "${LM}" ]; then
+            opts+=(--lm "${LM}")
           fi
           if [ -n "${KALDI_GRAPH}" ]; then
             opts+=(--kaldi_graph "${KALDI_GRAPH}")
@@ -962,6 +986,19 @@ jobs:
         if: always() && env.RECIPE == 'egs/mini_librispeech/asr'
         run: |
           set -eo pipefail
+          # The graph directory and the ARPA follow `${LM}`, because run
+          # 47210361340 decoded with tgmed and then failed **here**: the
+          # recipe built `data/lang_test_tgmed_ctc` while this gate
+          # looked for the tgsmall one and reported "nothing to
+          # compare". That is the third place one knob reaches -- the
+          # recipe's own variable, the job's two recipe invocations, and
+          # the gate and capture that read what they produced.
+          #
+          # The comment sits **above** the command rather than inside
+          # it: a line ending in a backslash continued by a comment is
+          # what broke the nightly in #151, and
+          # tests/ci/test_workflow_shell.py caught exactly that when
+          # this was first written into the argument list.
           docker run --rm \
             -v "$PWD:/workspace" \
             -w /workspace \
@@ -970,9 +1007,9 @@ jobs:
             "$IMAGE" \
             python3 tests/reference/compare_graphs.py \
               --recipe "${RECIPE}" \
-              --graph-dir data/lang_test_tgsmall_ctc \
+              --graph-dir "data/lang_test_${LM:-tgsmall}_ctc" \
               --lexicon data/local/dict_nosp/lexicon.txt \
-              --arpa data/local/lm/lm_tgsmall.arpa.gz \
+              --arpa "data/local/lm/lm_${LM:-tgsmall}.arpa.gz" \
               --topo ctc \
               --sil-prob 0.5 \
               --position-dependent-phones \
