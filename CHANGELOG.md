@@ -214,6 +214,39 @@ Notable changes to BenNevis. This project follows
   no longer available on current GitHub runners; the floor tracks what torch
   and k2 publish wheels for.
 
+### Removed
+
+- **The Whisper encoder, and with it `openai-whisper` as a dependency of this
+  project in any form.** Deleted: `BenNevis/models/whisper.py`, the `whisper`
+  extra in `pyproject.toml`, the `pip install openai-whisper` in
+  `tools/create_env.sh` and in `README.md`, and
+  `egs/librispeech/asr1/conf/model/whisper.{base,small,medium}.yaml` with
+  `conf/opts/whisper.yaml` beside them (asr2 and asr3 symlink asr1's `conf`,
+  so the three recipes shared those four files). Finetuning a pretrained
+  Whisper encoder is not a direction this project will take again, and the
+  encoders it does want are to be implemented on their own terms.
+- **`WhisperModel`'s input-width exemption**, which closes a gap by
+  subtraction rather than by a fix: `tests/utils/test_input_width.py` recorded
+  in the exemption itself that the model read a feature archive while
+  declaring neither `idim` nor `n_mels`, so an 83-dimensional corpus would
+  have failed inside its convolution rather than at a check naming the cause.
+  `Wav2Vec2Model` is the only exemption left, and it takes the waveform, so it
+  genuinely has no feature width.
+- `tests/utils/test_nets.py`'s import test is **kept and changes meaning**: it
+  pinned a fix -- `sinusoids` moved out of `whisper.py` so `models/
+  transformer.py` need not import a package it has no relationship to -- and
+  is now the guard against that dependency returning. `sinusoids` itself stays
+  where it is; it is a positional embedding and belongs to no one encoder.
+  What this change does *not* touch is `models/transformer.py`'s debt to
+  Whisper's **code** -- the "mostly copied from the whisper implementation"
+  docstrings and the `Linear`, `LayerNorm` and `Conv1d` subclasses that exist
+  for Whisper's fp16 handling. Nothing imports `whisper` to get them, so they
+  are a reimplementation question rather than a dependency one.
+- The `whisper.AdamW` optimiser nickname in
+  `egs/librispeech/asr1/conf/opts/transformer.yaml` is now `encoder.AdamW`.
+  Its `param: ["conv", "blocks", "ln_post"]` already named `TransformerModel`'s
+  own submodules; only the WandB label was Whisper's.
+
 ## v0.1.0-pre-refactor
 
 Snapshot of the hand-written, Kaldi-backed toolkit as used for the topology

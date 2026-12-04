@@ -19,7 +19,7 @@ token-level state machine. Changes must not quietly alter topology semantics.
 | Path | Contents |
 | --- | --- |
 | `BenNevis/core/` | `Lang`, `GraphLoss`, `Dataset`/`CollateFunc`, `Trainer` |
-| `BenNevis/models/` | Encoders: rnnp, transformer, wav2vec2, whisper. `conformer.py` is an **empty file** -- the name is not an implementation |
+| `BenNevis/models/` | Encoders: rnnp, transformer, wav2vec2. `conformer.py` is an **empty file** -- the name is not an implementation |
 | `BenNevis/samplers/` | Duration-based dynamic batch samplers (DDP-synchronised) |
 | `BenNevis/topos/` | Declarative topology specs (`specs/*.yaml`) and the expander |
 | `BenNevis/run/` | Training, prediction, decoding and alignment entry points |
@@ -1756,6 +1756,46 @@ the layout table at the top of this document claimed a conformer existed
 for however long it has been there. Nothing imports it and no recipe
 configures it.
 
+**Whisper is gone, and it is a decision by the author rather than a
+consequence of the tuning above.** `BenNevis/models/whisper.py`, the
+`whisper` extra in `pyproject.toml`, the `pip install openai-whisper`
+in `tools/create_env.sh` and the README, and
+`egs/librispeech/asr1/conf/{model/whisper.*.yaml,opts/whisper.yaml}` are
+all deleted: finetuning a pretrained Whisper encoder is not a direction
+this project will take again, and the encoders it does want -- the
+transformer and the conformer -- are to be implemented on their own
+terms rather than against that one's internals.
+Three things it takes with it, and the second is the one worth
+remembering.
+**The input-width exemption closes by subtraction.**
+`tests/utils/test_input_width.py` exempted `WhisperModel` from naming a
+width and recorded, in the exemption itself, that this was a real gap --
+the model read a feature archive while declaring neither `idim` nor
+`n_mels`, so an 83-dimensional corpus would have failed inside its
+convolution rather than at a check. The gap is closed because the model
+is gone, which is not the same as having been fixed, and the remaining
+exemption is `Wav2Vec2Model` alone -- a model that takes the waveform
+and so genuinely has no feature width.
+**The pitch entry's claim that `whisper` "never touches fbank at all"
+was wrong**, and the two entries were in the same file contradicting
+each other for as long as both existed: one said the encoder read a
+feature archive like anything else, the other used it as an example of
+an encoder that does not. The surviving half, `wav2vec2`, is true.
+**And `tests/utils/test_nets.py`'s import test changes meaning rather
+than retiring.** It was written to pin a *fix* -- `sinusoids` moved out
+of `whisper.py` so that `models/transformer.py` need not import a
+package it has no relationship to -- and with the package no longer an
+extra of this project it becomes the guard against the dependency
+returning. That is the shape this file prescribes for retiring a gate
+per stage: the test is kept because it still means something, and what
+it means is written down.
+What is **not** in this change is the transformer's own debt to
+Whisper's code: its docstrings say "mostly copied from the whisper
+implementation" and its `Linear`, `LayerNorm` and `Conv1d` subclasses
+exist for Whisper's fp16 handling. Nothing imports `whisper` to get
+them, so they are a reimplementation question rather than a dependency
+one, and they belong with the conformer work.
+
 **A CI runner can no longer train this recipe, and that is a deliberate
 consequence.** 60 epochs is **20 to 76 hours** at the CPU epoch costs
 recorded above, against the `train` job's 330-minute ceiling; eight
@@ -1820,15 +1860,18 @@ raised `AttributeError` while formatting. The limit that can fail,
 length against `n_ctx`, was unchecked and gave a broadcast error naming
 two shapes and no setting.
 **The input-width guard only recognised `idim`.** `TransformerModel` and
-the whisper models take `n_mels` for the same quantity, so those
+the whisper models took `n_mels` for the same quantity, so those
 configurations carried an unchecked literal 80 -- the defect that guard
 exists to prevent, under a second name. It is
 `BenNevis.utils.data.resolve_input_width` now, keyed on whichever alias
-the model declares. `WhisperModel` names neither and its width comes
-from the pretrained checkpoint, which leaves a real gap recorded in the
-test's exemption: it reads a feature archive like anything else, so an
-83-dimensional corpus would fail inside its convolution rather than at a
-check.
+the model declares. `WhisperModel` named neither and its width came
+from the pretrained checkpoint, which left a real gap recorded in the
+test's exemption: it read a feature archive like anything else, so an
+83-dimensional corpus would have failed inside its convolution rather
+than at a check. **Deleting Whisper closed that gap by removing the
+model it was about** -- see the Whisper entry below -- so the exemption
+list is `Wav2Vec2Model` alone, which takes the waveform and so has no
+feature width at all.
 **The Kaggle kernel had `rnnp` as a literal in eleven paths** while the
 recipe takes `--model`, so training another encoder would have trained
 the right model and then predicted, decoded and scored
@@ -3253,8 +3296,12 @@ cannot be asserted in tier 1b and the failure modes can.
   wide. It was dropped deliberately: pitch is a GMM-era addition for
   **tonal** languages, where F0 carries lexical information, and these
   corpora are English and Hebrew; every modern end-to-end recipe uses
-  plain filterbank or the waveform, and this project's own `wav2vec2` and
-  `whisper` encoders never touch fbank at all.
+  plain filterbank or the waveform, and this project's own `wav2vec2`
+  encoder never touches fbank at all. **This entry used to name the
+  `whisper` encoder beside it and that half was wrong**: `WhisperModel`
+  read a feature archive like any other model, which is precisely the gap
+  its input-width exemption recorded. It has since been deleted, so the
+  sentence is now true of the one encoder left in it.
   **The practical reason it had to go is that nothing can replace it.**
   `torchaudio.functional.compute_kaldi_pitch` was **removed in torchaudio
   2.1** -- checked against the installed 2.11.1, where it is absent and

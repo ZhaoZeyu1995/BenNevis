@@ -1,12 +1,17 @@
 """
 Tests for BenNevis.utils.nets.
 
-`sinusoids` used to live in BenNevis/models/whisper.py, which imports the
+`sinusoids` used to live in BenNevis/models/whisper.py, which imported the
 `whisper` package at module scope. models/transformer.py imported it from
 there, so the Transformer model could not be used without openai-whisper
 installed -- for the sake of one positional-embedding function that has
-nothing to do with Whisper. It now lives here, and
-test_transformer_does_not_require_the_whisper_package pins that.
+nothing to do with Whisper. It lives here instead.
+
+**That module is gone now**, so the import test below has stopped being a
+record of a fixed defect and become a guard against the dependency coming
+back: nothing in the package may import `whisper`, and an encoder that
+reached for it would fail here rather than on a machine that happens not
+to have it installed.
 
 Authors:
     * Zeyu Zhao (The University of Edinburgh) 2026
@@ -64,8 +69,10 @@ class TestSinusoids:
 
     def test_longer_table_extends_rather_than_rescales(self):
         """
-        Whisper's encoder is given a longer table to accept inputs beyond its
-        native length, which only works if row i does not depend on `length`.
+        An encoder asking for a longer table to accept longer inputs gets the
+        same embedding for the positions it already had, which only holds if
+        row i does not depend on `length`. `TransformerModel`'s `n_ctx` is
+        exactly that knob, so this is the property that makes raising it safe.
         """
         short, long = sinusoids(100, 64), sinusoids(10000, 64)
         assert torch.equal(short, long[:100])
@@ -75,5 +82,8 @@ def test_transformer_does_not_require_the_whisper_package(import_without):
     """
     The Transformer model has no relationship to Whisper and must not inherit
     a dependency on it for the sake of one positional-embedding function.
+
+    `openai-whisper` is no longer an extra of this project at all, so this is
+    now the check that it does not come back by way of an import.
     """
     import_without("BenNevis.models.transformer", "whisper")

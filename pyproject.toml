@@ -51,7 +51,6 @@ dev = [
     "isort",
     "pre-commit",
 ]
-whisper = ["openai-whisper"]
 extra = ["transformers", "datasets", "numba", "librosa", "soundfile"]
 
 [project.urls]
