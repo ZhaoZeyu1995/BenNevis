@@ -20,12 +20,23 @@
 # seconds, which is 3,000 frames at a 10ms shift and 1,500 after
 # `ConvSub2`; 1,600 leaves a margin. The positional embedding is a
 # buffer of `n_ctx * n_state` floats -- 1.6MB here -- so the margin is
-# free, and `TransformerModel.forward` refuses a longer batch with a
-# message naming the limit rather than failing as a broadcast error.
+# free, and `PositionalEncoding` refuses a longer batch with a message
+# naming the limit rather than failing as a broadcast error.
 #
 # The width and depth are chosen against the parameter count of the
-# model being compared with: 8 layers at 256 is about 6.5M parameters
+# model being compared with: 8 layers at 256 is 6.72M parameters
 # against `rnnp.yaml`'s 5.1M, so neither model wins on capacity alone.
+#
+# **The dropout rates are stated here rather than taken from the
+# model's defaults**, because the encoder had *none* until the
+# reimplementation and a rate that lives in a library default is a
+# setting this recipe does not record. 0.1 everywhere is the original
+# paper's, and it is **unmeasured on this corpus**: `rnnp.yaml` keeps
+# 0.1 and 0.3 was measured worse there, which says nothing about an
+# encoder of a different shape. The 95.71% reading on record was taken
+# with no dropout, no `sqrt(n_state)` input scale and no warmup, so it
+# is not a baseline for this configuration -- it is a reading of a
+# different model.
 module: BenNevis.models.transformer
 name: TransformerModel
 kwargs:
@@ -36,3 +47,6 @@ kwargs:
   n_layer: 8
   odim: null  # determined by lang at training stage
   input_layer: ConvSub2
+  dropout: 0.1  # positional encoding, residual branches, feed-forward
+  attention_dropout: 0.1
+  ffn_expansion: 4  # the paper's, so the hidden width is 1024 here

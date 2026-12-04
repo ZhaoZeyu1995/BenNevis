@@ -1,441 +1,328 @@
 """
-This file contains the code for building a TransformerModel based on the whisper implementation,
-which means there are many parts of the code that are copied from the whisper implementation.
-Note that there are also modifications to the original whisper implementation to make it compatible with the
-BenNevis framework.
+A Transformer encoder, implemented on its own terms.
+
+**What this used to be.** The file said so itself: "based on the whisper
+implementation, which means there are many parts of the code that are copied
+from the whisper implementation". That inheritance cost it four things, each of
+which is a property of a pretrained fp16 checkpoint rather than of a
+Transformer, and none of which belongs in an encoder this project trains from
+scratch:
+
+- `Linear`, `LayerNorm` and `Conv1d` subclasses whose only purpose was to cast
+  weights to the input's dtype, for loading half-precision Whisper weights.
+  `LayerNorm` also computed in float32 and cast back unconditionally, which
+  silently overrides `torch.autocast`.
+- the attention scale applied as `(d_head ** -0.25)` to **both** the query and
+  the key, which is Whisper's way of keeping the product inside fp16's range.
+  The standard form is one `1 / sqrt(d_head)`, which is what
+  `scaled_dot_product_attention` applies.
+- the attention matrix materialised in full, and its logits returned and then
+  discarded by every caller, so the fused kernels could not be used.
+- **no dropout at all**, anywhere: a 24-layer, 1024-wide encoder with no
+  regularisation, which is not a Whisper property so much as something lost in
+  the copying.
+
+And one thing it was missing that the original paper is explicit about: the
+input is **scaled by `sqrt(d_model)`** before the positional embedding is
+added. Whisper's encoder omits it because its convolutional front end is
+trained alongside its own embedding; here the front end's output is of order
+one while the sinusoids are exactly of order one, so without the scale the
+position swamps the content in the first layers. That is the single most
+likely reason the attention encoder scored **95.71%** where `rnnp` scored
+35.22% -- recorded in CLAUDE.md as "attention under settings tuned for an
+LSTM", which was true and was not the whole of it.
+
+**The positional encoding here is absolute**, and that is a decision rather
+than an inheritance: the conformer's is relative, after its own paper, so the
+two encoders keep two attention paths. Making both relative would share one
+path at the cost of this encoder no longer being the standard architecture --
+which is what makes it the useful baseline to judge the conformer against.
+
 Authors:
-    * Zeyu Zhao (The University of Edinburgh) 2024
+    * Zeyu Zhao (The University of Edinburgh) 2024, 2026
 """
 
-import torch
-from torch import nn, Tensor
+import math
+from typing import Optional, Tuple
+
 import torch.nn.functional as F
-from typing import Optional, Iterable
-from BenNevis.utils.nets import lens2mask, sinusoids
+from torch import Tensor, nn
+
+from BenNevis.models.subsampling import build_subsampling
+from BenNevis.utils.nets import make_pad_mask, sinusoids
 
 
-class Conv1d(torch.nn.Conv1d):
+class PositionalEncoding(nn.Module):
     """
-    A Conv1d layer that converts the weight and bias to the same dtype as the input tensor.
-    Note that this is copied from the whisper implementation.
-    """
+    Absolute sinusoidal positional encoding, as in "Attention Is All You
+    Need" -- the input scaled by `sqrt(n_state)`, the table added, dropout
+    applied to the sum.
 
-    def _conv_forward(
-        self, x: Tensor, weight: Tensor, bias: Optional[Tensor]
-    ) -> Tensor:
-        return super()._conv_forward(
-            x, weight.to(x.dtype), None if bias is None else bias.to(x.dtype)
-        )
-
-
-class LayerNorm(nn.LayerNorm):
-    """
-    A LayerNorm layer that converts the weight and bias to the same dtype as the input tensor.
-    Note that this is copied from the whisper implementation.
-    """
-
-    def forward(self, x: Tensor) -> Tensor:
-        return super().forward(x.float()).type(x.dtype)
-
-
-class Linear(nn.Linear):
-    """
-    A Linear layer that converts the weight and bias to the same dtype as the input tensor.
-    Note that this is copied from the whisper implementation.
-    """
-
-    def forward(self, x: Tensor) -> Tensor:
-        return F.linear(
-            x,
-            self.weight.to(x.dtype),
-            None if self.bias is None else self.bias.to(x.dtype),
-        )
-
-
-class MultiHeadAttention(nn.Module):
-    """
-    A MultiHeadAttention layer that computes the attention weights and values.
-    Note that this is copied from the whisper implementation.
+    The table is a buffer rather than a parameter and is **not** persistent:
+    it is a pure function of `n_ctx` and `n_state`, both of which the
+    configuration names, so storing it in a checkpoint would be storing a
+    derived quantity and would make a checkpoint refuse to load into a model
+    whose `n_ctx` had been raised -- which is a thing a recipe does when it
+    meets a longer utterance.
 
     Arguments
     ---------
-    n_state : int
-        The dimension of the multi-head attention.
-    n_head : int
-        The number of heads in the multi-head attention.
+    n_state: int
+        The model dimension.
+    n_ctx: int
+        The number of positions the table holds, which is the longest
+        sequence the encoder accepts *after* subsampling.
+    dropout: float
+        The dropout rate applied to the sum.
     """
 
-    def __init__(self, n_state: int, n_head: int):
+    def __init__(self, n_state: int, n_ctx: int, dropout: float = 0.1):
         super().__init__()
+        self.register_buffer(
+            "table",
+            sinusoids(n_ctx, n_state),
+            persistent=False,
+        )
+        self.scale = math.sqrt(n_state)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, x: Tensor) -> Tensor:
+        """
+        Arguments
+        ---------
+        x: torch.Tensor
+            The input of shape `(B, T, n_state)`.
+
+        Returns
+        -------
+        x: torch.Tensor
+            The input scaled, positioned and dropped out, same shape.
+        """
+        # The check that can fail is the **length** against `n_ctx`.
+        # `table[:T]` with `T` above `n_ctx` yields `n_ctx` rows rather than
+        # `T`, and the addition then fails as a broadcast error naming two
+        # shapes and no setting -- met on a corpus's longest utterance,
+        # hours into a training run. A raise rather than an assert, because
+        # `python -O` strips asserts and this is a configuration error
+        # rather than an invariant.
+        frames, n_ctx = x.size(1), self.table.size(0)
+        if frames > n_ctx:
+            raise ValueError(
+                f"the batch is {frames} frames after subsampling but the "
+                f"positional embedding holds {n_ctx}: raise the model's "
+                f"n_ctx to at least {frames}, or subsample harder with a "
+                f"larger input_layer"
+            )
+        return self.dropout(x * self.scale + self.table[:frames].to(x.dtype))
+
+
+class MultiHeadSelfAttention(nn.Module):
+    """
+    Scaled dot-product self-attention over `n_head` heads.
+
+    Arguments
+    ---------
+    n_state: int
+        The model dimension, which must divide by `n_head`.
+    n_head: int
+        The number of heads.
+    dropout: float
+        The dropout rate applied to the attention weights.
+    """
+
+    def __init__(self, n_state: int, n_head: int, dropout: float = 0.1):
+        super().__init__()
+        if n_state % n_head != 0:
+            raise ValueError(
+                f"n_state {n_state} does not divide by n_head {n_head}, so "
+                f"the heads cannot be of equal width"
+            )
         self.n_head = n_head
-        self.query = Linear(n_state, n_state)
-        self.key = Linear(n_state, n_state, bias=False)
-        self.value = Linear(n_state, n_state)
-        self.out = Linear(n_state, n_state)
+        self.d_head = n_state // n_head
+        self.query = nn.Linear(n_state, n_state)
+        self.key = nn.Linear(n_state, n_state, bias=False)
+        self.value = nn.Linear(n_state, n_state)
+        self.out = nn.Linear(n_state, n_state)
+        self.dropout = dropout
 
-    def forward(
-        self,
-        x: Tensor,
-        mask: Optional[Tensor] = None,
-    ):
+    def forward(self, x: Tensor, mask: Optional[Tensor] = None) -> Tensor:
         """
         Arguments
         ---------
-        x : torch.Tensor
-            The input tensor of shape (B, T, n_state).
-        mask : torch.Tensor
-            The mask tensor of shape larger than or equal to (T, T).
-
-        Returns
-        -------
-        x : torch.Tensor
-            The output tensor of shape (B, T, n_state).
-        qk : torch.Tensor
-            The attention weights tensor of shape (B, n_head, T, T).
-        """
-        q = self.query(x)
-        k = self.key(x)
-        v = self.value(x)
-
-        wv, qk = self.qkv_attention(q, k, v, mask)
-        return self.out(wv), qk
-
-    def qkv_attention(
-        self,
-        q: torch.Tensor,
-        k: torch.Tensor,
-        v: torch.Tensor,
-        mask: Optional[torch.Tensor] = None,
-    ):
-        """
-        Function to compute the scaled dot-product attention.
-        This function is copied from the original implementation of the whisper model.
-        We modified it so that it takes an optional mask tensor as input.
-        The mask should have a shape of (B, 1, Tq, Tv), where B is the batch size and
-        Tq and Tv are the lengths of the query and value tensors, respectively.
-        Obvisouly, Tq and Tv should be the same when we use it as self-attention.
-
-        The mask tensor is added to the qk tensor before applying the softmax function.
-        You may also be interested in the function lens2mask() in BenNevis.utils.nets,
-        which can be used to create the mask tensor from a length tensor.
-
-        Arguments
-        ---------
-        q: torch.Tensor
-            The query tensor with shape (B, Tq, C), where B is the batch size,
-            Tq is the length of the query tensor, and C is the number of channels.
-        k: torch.Tensor
-            The key tensor with shape (B, Tv, C), where B is the batch size,
-            Tv is the length of the value tensor, and C is the number of channels.
-        v: torch.Tensor
-            The value tensor with shape (B, Tv, Cv), where B is the batch size,
-            Tv is the length of the value tensor, and C is the number of channels.
+        x: torch.Tensor
+            The input of shape `(B, T, n_state)`.
         mask: Optional[torch.Tensor]
-            The mask tensor with shape (B, 1, Tq, Tv), where B is the batch size,
-            Tq and Tv are the lengths of the query and value tensors, respectively.
-            The mask tensor is added to the qk tensor before applying the softmax function.
+            A boolean mask broadcastable to `(B, n_head, T, T)`, True where
+            a query may attend to a key. `(B, 1, 1, T)` is the padding case,
+            which is what `TransformerModel` passes.
 
         Returns
         -------
-        torch.Tensor
-            The output tensor with shape (B, Tq, Cv).
-        torch.Tensor
-            The attention logits tensor with shape (B, n_head, Tq, Tv).
+        x: torch.Tensor
+            The output of shape `(B, T, n_state)`.
         """
-        n_batch, n_ctx, n_state = q.shape
-        scale = (n_state // self.n_head) ** -0.25
-        q = q.view(*q.shape[:2], self.n_head, -1).permute(0, 2, 1, 3) * scale
-        k = k.view(*k.shape[:2], self.n_head, -1).permute(0, 2, 3, 1) * scale
-        v = v.view(*v.shape[:2], self.n_head, -1).permute(0, 2, 1, 3)
+        batch, frames, _ = x.shape
 
-        qk = q @ k
-        if mask is not None:
-            qk = qk + mask
-        qk = qk.float()
+        def heads(projected: Tensor) -> Tensor:
+            return projected.view(batch, frames, self.n_head, self.d_head).transpose(
+                1, 2
+            )
 
-        w = F.softmax(qk, dim=-1).to(q.dtype)
-        return (w @ v).permute(0, 2, 1, 3).flatten(start_dim=2), qk.detach()
+        # `dropout_p` is **not** mode-aware, exactly as
+        # `torch.nn.functional.dropout`'s `training` is not: it drops
+        # whatever it is given, so passing `self.dropout` unconditionally
+        # would put dropout back into every prediction. That is the defect
+        # this project already paid for in `models/rnnp.py`, where it made a
+        # fixed checkpoint's decode irreproducible and cost 0.96 points of
+        # WER. Every other dropout here is an `nn.Dropout` module, which
+        # cannot have the problem; this one is an argument and so is
+        # conditioned by hand.
+        out = F.scaled_dot_product_attention(
+            heads(self.query(x)),
+            heads(self.key(x)),
+            heads(self.value(x)),
+            attn_mask=mask,
+            dropout_p=self.dropout if self.training else 0.0,
+        )
+        out = out.transpose(1, 2).reshape(batch, frames, -1)
+        return self.out(out)
 
 
-class ResidualAttentionBlock(nn.Module):
+class FeedForward(nn.Module):
     """
-    A ResidualAttentionBlock layer that computes the attention weights and values.
-    Note that this is copied from the whisper implementation.
+    The position-wise feed-forward network: one widening projection, a GELU,
+    one narrowing projection, with dropout after each.
 
     Arguments
     ---------
-    n_state : int
-        The dimension of the multi-head attention.
-    n_head : int
-        The number of heads in the multi-head attention.
+    n_state: int
+        The model dimension.
+    expansion: int
+        The hidden width as a multiple of `n_state`, 4 in the paper.
+    dropout: float
+        The dropout rate.
     """
 
-    def __init__(self, n_state: int, n_head: int):
+    def __init__(self, n_state: int, expansion: int = 4, dropout: float = 0.1):
         super().__init__()
-
-        self.attn = MultiHeadAttention(n_state, n_head)
-        self.attn_ln = LayerNorm(n_state)
-
-        n_mlp = n_state * 4
-        self.mlp = nn.Sequential(
-            Linear(n_state, n_mlp), nn.GELU(), Linear(n_mlp, n_state)
+        self.net = nn.Sequential(
+            nn.Linear(n_state, n_state * expansion),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(n_state * expansion, n_state),
+            nn.Dropout(dropout),
         )
-        self.mlp_ln = LayerNorm(n_state)
 
-    def forward(
-        self,
-        x: Tensor,
-        mask: Optional[Tensor] = None,
-    ):
+    def forward(self, x: Tensor) -> Tensor:
         """
         Arguments
         ---------
-        x : torch.Tensor
-            The input tensor of shape (B, T, n_state).
-        mask : torch.Tensor
-            The mask tensor of shape larger than or equal to (T, T).
+        x: torch.Tensor
+            The input of shape `(B, T, n_state)`.
 
         Returns
         -------
-        x : torch.Tensor
-            The output tensor of shape (B, T, n_state).
+        x: torch.Tensor
+            The output, same shape.
         """
-        x = x + self.attn(self.attn_ln(x), mask=mask)[0]
-        x = x + self.mlp(self.mlp_ln(x))
+        return self.net(x)
+
+
+class TransformerEncoderLayer(nn.Module):
+    """
+    One pre-norm encoder layer: attention and feed-forward, each normalised
+    on the way in and added to the residual on the way out.
+
+    Pre-norm rather than the paper's post-norm, deliberately. Post-norm needs
+    a learning-rate warmup to train at all at depth, because the residual
+    branch is normalised *after* the addition and the early gradients are
+    large; pre-norm leaves an unobstructed residual path and trains without
+    one. `Trainer` has a warmup now, so this is no longer forced -- but the
+    two are not alternatives, and a warmup is cheaper to keep than depth is
+    to lose.
+
+    Arguments
+    ---------
+    n_state: int
+        The model dimension.
+    n_head: int
+        The number of attention heads.
+    expansion: int
+        The feed-forward hidden width as a multiple of `n_state`.
+    dropout: float
+        The rate for the residual branches and the feed-forward.
+    attention_dropout: float
+        The rate for the attention weights.
+    """
+
+    def __init__(
+        self,
+        n_state: int,
+        n_head: int,
+        expansion: int = 4,
+        dropout: float = 0.1,
+        attention_dropout: float = 0.1,
+    ):
+        super().__init__()
+        self.attn_ln = nn.LayerNorm(n_state)
+        self.attn = MultiHeadSelfAttention(n_state, n_head, attention_dropout)
+        self.attn_dropout = nn.Dropout(dropout)
+        self.ffn_ln = nn.LayerNorm(n_state)
+        self.ffn = FeedForward(n_state, expansion, dropout)
+
+    def forward(self, x: Tensor, mask: Optional[Tensor] = None) -> Tensor:
+        """
+        Arguments
+        ---------
+        x: torch.Tensor
+            The input of shape `(B, T, n_state)`.
+        mask: Optional[torch.Tensor]
+            A boolean attention mask, True where attention is permitted.
+
+        Returns
+        -------
+        x: torch.Tensor
+            The output, same shape.
+        """
+        x = x + self.attn_dropout(self.attn(self.attn_ln(x), mask=mask))
+        x = x + self.ffn(self.ffn_ln(x))
         return x
 
 
-class Conv1dSubsampling2(nn.Module):
+class TransformerModel(nn.Module):
     """
-    A Conv1dSubsampling2 layer that subsamples the input tensor.
+    A Transformer encoder for a BenNevis topology: convolutional
+    subsampling, absolute positional encoding, `n_layer` pre-norm encoder
+    layers, and the project's output layer over the topology's token
+    inventory.
 
     Arguments
     ---------
-    idim : int
-        The input dimension of the tensor.
-    odim : int
-        The output dimension of the tensor.
-    """
-
-    def __init__(self, idim: int, odim: int):
-        super().__init__()
-        self.conv1 = Conv1d(idim, odim, kernel_size=3, padding=1)
-        self.conv2 = Conv1d(odim, odim, kernel_size=3, stride=2, padding=1)
-
-    def forward(self, x: Tensor, xlens: Tensor) -> (Tensor, Tensor):
-        """
-        Arguments
-        ---------
-        x : torch.Tensor
-            The input tensor of shape (B, T, idim).
-        xlens : torch.Tensor
-            The length of each input sequence in the batch with shape (B,).
-
-        Returns
-        -------
-        x : torch.Tensor
-            The output tensor of shape (B, T*, odim), where T* = (T + 1) // 2 is the subsampled length.
-        xlens : torch.Tensor
-            The length of each output sequence in the batch with shape (B,).
-        """
-        x = x.permute(0, 2, 1)
-        x = F.gelu(self.conv1(x))
-        x = F.gelu(self.conv2(x))
-        x = x.permute(0, 2, 1)
-        xlens = (xlens + 1) // 2
-        return x, xlens
-
-
-class Conv1dSubsampling3(nn.Module):
-    """
-    A Conv1dSubsampling3 layer that subsamples the input tensor.
-
-    Arguments
-    ---------
-    idim : int
-        The input dimension of the tensor.
-    odim : int
-        The output dimension of the tensor.
-    """
-
-    def __init__(self, idim: int, odim: int):
-        super().__init__()
-        self.conv1 = Conv1d(idim, odim, kernel_size=3, padding=1)
-        self.conv2 = Conv1d(odim, odim, kernel_size=5, stride=3, padding=1)
-
-    def forward(self, x: Tensor, xlens: Tensor) -> (Tensor, Tensor):
-        """
-        Arguments
-        ---------
-        x : torch.Tensor
-            The input tensor of shape (B, T, idim).
-        xlens : torch.Tensor
-            The length of each input sequence in the batch with shape (B,).
-
-        Returns
-        -------
-        x : torch.Tensor
-            The output tensor of shape (B, T*, odim), where T* = (T) // 3 is the subsampled length.
-        xlens : torch.Tensor
-            The length of each output sequence in the batch with shape (B,).
-        """
-        x = x.permute(0, 2, 1)
-        x = F.gelu(self.conv1(x))
-        x = F.gelu(self.conv2(x))
-        x = x.permute(0, 2, 1)
-        xlens = (xlens) // 3
-        return x, xlens
-
-
-class Conv1dSubsampling4(nn.Module):
-    """
-    A Conv1dSubsampling4 layer that subsamples the input tensor.
-
-    Arguments
-    ---------
-    idim : int
-        The input dimension of the tensor.
-    odim : int
-        The output dimension of the tensor.
-    """
-
-    def __init__(self, idim: int, odim: int):
-        super().__init__()
-        self.conv1 = Conv1d(idim, odim, kernel_size=3, stride=2, padding=1)
-        self.conv2 = Conv1d(odim, odim, kernel_size=3, stride=2, padding=1)
-
-    def forward(self, x: Tensor, xlens: Tensor) -> (Tensor, Tensor):
-        """
-        Arguments
-        ---------
-        x : torch.Tensor
-            The input tensor of shape (B, T, idim).
-        xlens : torch.Tensor
-            The length of each input sequence in the batch with shape (B,).
-
-        Returns
-        -------
-        x : torch.Tensor
-            The output tensor of shape (B, T*, odim), where T* = ((T + 1) // 2 + 1) // 2 is the subsampled length.
-        xlens : torch.Tensor
-            The length of each output sequence in the batch with shape (B,).
-        """
-        x = x.permute(0, 2, 1)
-        x = F.gelu(self.conv1(x))
-        x = F.gelu(self.conv2(x))
-        x = x.permute(0, 2, 1)
-        xlens = (xlens + 1) // 2
-        xlens = (xlens + 1) // 2
-        return x, xlens
-
-
-class Conv1dSubsampling6(nn.Module):
-    """
-    A Conv1dSubsampling6 layer that subsamples the input tensor.
-
-    Arguments
-    ---------
-    idim : int
-        The input dimension of the tensor.
-    odim : int
-        The output dimension of the tensor.
-    """
-
-    def __init__(self, idim: int, odim: int):
-        super().__init__()
-        self.conv1 = Conv1d(idim, odim, kernel_size=3, stride=2, padding=1)
-        self.conv2 = Conv1d(odim, odim, kernel_size=5, stride=3, padding=1)
-
-    def forward(self, x: Tensor, xlens: Tensor) -> (Tensor, Tensor):
-        """
-        Arguments
-        ---------
-        x : torch.Tensor
-            The input tensor of shape (B, T, idim).
-        xlens : torch.Tensor
-            The length of each input sequence in the batch with shape (B,).
-
-        Returns
-        -------
-        x : torch.Tensor
-            The output tensor of shape (B, T*, odim), where T* = (T + 1) // 2 // 3 is the subsampled length.
-        xlens : torch.Tensor
-        """
-        x = x.permute(0, 2, 1)
-        x = F.gelu(self.conv1(x))
-        x = F.gelu(self.conv2(x))
-        x = x.permute(0, 2, 1)
-        xlens = (xlens + 1) // 2
-        xlens = (xlens) // 3
-        return x, xlens
-
-
-class Conv1dSubsampling8(nn.Module):
-    """
-    A Conv1dSubsampling8 layer that subsamples the input tensor.
-
-    Arguments
-    ---------
-    idim : int
-        The input dimension of the tensor.
-    odim : int
-        The output dimension of the tensor.
-    """
-
-    def __init__(self, idim: int, odim: int):
-        super().__init__()
-        self.conv1 = Conv1d(idim, odim, kernel_size=3, stride=2, padding=1)
-        self.conv2 = Conv1d(odim, odim, kernel_size=3, stride=2, padding=1)
-        self.conv3 = Conv1d(odim, odim, kernel_size=3, stride=2, padding=1)
-
-    def forward(self, x: Tensor, xlens: Tensor) -> (Tensor, Tensor):
-        """
-        Arguments
-        ---------
-        x : torch.Tensor
-            The input tensor of shape (B, T, idim).
-        xlens : torch.Tensor
-            The length of each input sequence in the batch with shape (B,).
-
-        Returns
-        -------
-        x : torch.Tensor
-            The output tensor of shape (B, T*, odim), where T* = (((T + 1) // 2 + 1) // 2 + 1) // 2 is the subsampled length.
-        xlens : torch.Tensor
-            The length of each output sequence in the batch with shape (B,).
-        """
-        x = x.permute(0, 2, 1)
-        x = F.gelu(self.conv1(x))
-        x = F.gelu(self.conv2(x))
-        x = F.gelu(self.conv3(x))
-        x = x.permute(0, 2, 1)
-        xlens = (xlens + 1) // 2
-        xlens = (xlens + 1) // 2
-        xlens = (xlens + 1) // 2
-        return x, xlens
-
-
-class TransformerModel(torch.nn.Module):
-    """
-    A TransformerModel layer that computes the attention weights and values.
-    Note that this is mostly copied from the whisper implementation with some modifications for the BenNevis framework.
-
-    Arguments
-    ---------
-    n_mels : int
-        The number of mel spectrogram channels.
-    n_ctx : int
-        The maximum length of the input sequence due to the positional embedding.
-    n_state : int
-        The dimension of the multi-head attention.
-    n_head : int
-        The number of heads in the multi-head attention.
-    n_layer : int
-        The number of transformer layers.
-    odim : int
-        The output dimension of the tensor.
-    input_layer : str
-        The type of input layer to use for the Conv1dSubsampling layer.
+    n_mels: int
+        The width of one input frame. Left `null` in a recipe and filled in
+        from the data by `BenNevis.utils.data.resolve_input_width`.
+    n_ctx: int
+        The longest sequence accepted after subsampling, which is the size
+        of the positional table.
+    n_state: int
+        The model dimension.
+    n_head: int
+        The number of attention heads.
+    n_layer: int
+        The number of encoder layers.
+    odim: int
+        The number of output tokens. Left `null` in a recipe and filled in
+        from the language directory.
+    input_layer: str
+        The subsampling front end, one of `BenNevis.models.subsampling`'s
+        `SUBSAMPLING` keys.
+    dropout: float
+        The rate for the positional encoding, the residual branches and the
+        feed-forward networks.
+    attention_dropout: float
+        The rate for the attention weights.
+    ffn_expansion: int
+        The feed-forward hidden width as a multiple of `n_state`.
     """
 
     def __init__(
@@ -447,29 +334,32 @@ class TransformerModel(torch.nn.Module):
         n_layer: int,
         odim: int,
         input_layer: str,
+        dropout: float = 0.1,
+        attention_dropout: float = 0.1,
+        ffn_expansion: int = 4,
     ):
         super().__init__()
-        if input_layer == "ConvSub2":
-            self.conv = Conv1dSubsampling2(n_mels, n_state)
-        elif input_layer == "ConvSub3":
-            self.conv = Conv1dSubsampling3(n_mels, n_state)
-        elif input_layer == "ConvSub4":
-            self.conv = Conv1dSubsampling4(n_mels, n_state)
-        elif input_layer == "ConvSub6":
-            self.conv = Conv1dSubsampling6(n_mels, n_state)
-        elif input_layer == "ConvSub8":
-            self.conv = Conv1dSubsampling8(n_mels, n_state)
-        else:
-            raise ValueError(
-                f"Unknown input layer: {input_layer}, expected one of ConvSub2, ConvSub3, ConvSub4, ConvSub6, ConvSub8."
-            )
-
-        self.register_buffer("positional_embedding", sinusoids(n_ctx, n_state))
-
-        self.blocks: Iterable[ResidualAttentionBlock] = nn.ModuleList(
-            [ResidualAttentionBlock(n_state, n_head) for _ in range(n_layer)]
+        # The attribute names are the recipes' optimiser groups:
+        # `conf/opts/transformer.yaml` names `conv`, `blocks` and `ln_post`,
+        # and `get_opt` resolves each with `getattr(model, name)`. A
+        # parameter that lives outside those names is **never optimised**
+        # and nothing says so, which is why `pos` holds no parameters -- its
+        # table is a buffer -- and why `olayer` keeps its own group.
+        self.conv = build_subsampling(input_layer, n_mels, n_state)
+        self.pos = PositionalEncoding(n_state, n_ctx, dropout)
+        self.blocks = nn.ModuleList(
+            [
+                TransformerEncoderLayer(
+                    n_state,
+                    n_head,
+                    expansion=ffn_expansion,
+                    dropout=dropout,
+                    attention_dropout=attention_dropout,
+                )
+                for _ in range(n_layer)
+            ]
         )
-        self.ln_post = LayerNorm(n_state)
+        self.ln_post = nn.LayerNorm(n_state)
         self.olayer = nn.Sequential(
             nn.Linear(n_state, n_state),
             nn.LeakyReLU(),
@@ -478,67 +368,47 @@ class TransformerModel(torch.nn.Module):
             nn.Linear(n_state, odim),
         )
 
-    def forward(self, x: Tensor, xlens: Tensor) -> (Tensor, Tensor):
+    def forward(self, x: Tensor, xlens: Tensor) -> Tuple[Tensor, Tensor]:
         """
         Arguments
         ---------
-        x : torch.Tensor
-            The input tensor of shape (B, T, n_mels).
-        xlens : torch.Tensor
-            The length of each input sequence in the batch with shape (B,).
+        x: torch.Tensor
+            The input of shape `(B, T, n_mels)`.
+        xlens: torch.Tensor
+            The input lengths, of shape `(B,)`.
 
         Returns
         -------
-        x : torch.Tensor
-            The output tensor of shape (B, T*, odim), where T* is the subsampled length.
-        xlens : torch.Tensor
-            The length of each output sequence in the batch with shape (B,).
+        x: torch.Tensor
+            Log probabilities of shape `(B, T*, odim)`, where `T*` is the
+            subsampled length.
+        xlens: torch.Tensor
+            The output lengths, of shape `(B,)`.
         """
         x, xlens = self.conv(x, xlens)
-        # The check that can actually fail is the **length** against
-        # `n_ctx`, and it was not the one being made. This asserted
-        # `x.size(2) == positional_embedding.size(1)` -- the feature
-        # dimension against itself, which the conv guarantees by
-        # construction since it was built with `odim=n_state`, so the
-        # assert could not fire; and its message referred to `self.rank`
-        # and `self.whisper_enc`, neither of which exists on this class,
-        # so had it ever fired it would have raised `AttributeError`
-        # while formatting and said nothing about the cause.
-        #
-        # Unchecked, a sequence longer than `n_ctx` reaches
-        # `positional_embedding[:T]`, which yields `n_ctx` rows rather
-        # than `T`, and the addition then fails as a broadcast error
-        # naming two shapes and no setting. A recipe meets that on its
-        # longest utterance, hours into a run.
-        #
-        # A raise rather than an assert, because `python -O` strips
-        # asserts and this is a configuration error rather than an
-        # invariant.
-        frames, n_ctx = x.size(1), self.positional_embedding.size(0)
-        if frames > n_ctx:
-            raise ValueError(
-                f"the batch is {frames} frames after subsampling but the "
-                f"positional embedding holds {n_ctx}: raise the model's "
-                f"n_ctx to at least {frames}, or subsample harder with a "
-                f"larger input_layer"
-            )
-        x = (x + self.positional_embedding[:frames]).to(x.dtype)
+        x = self.pos(x)
 
-        xmasks = lens2mask(xlens, x.size(1))
+        # A **boolean key-padding** mask of shape (B, 1, 1, T*), True where a
+        # key is real, broadcast over the heads and the queries by
+        # `scaled_dot_product_attention` itself.
+        #
+        # Not `lens2mask`, which builds an additive (B, 1, T, T) float mask
+        # filled with `torch.finfo.min` and so is both quadratic in memory
+        # and arithmetic on the logits -- adding -3.4e38 to a finite score
+        # overflows in fp16 and gives NaN rather than zero probability. A
+        # boolean mask states the same thing and lets the fused kernel skip
+        # the block instead of scoring it.
+        #
+        # Note the padded **query** rows are not masked, and must not be:
+        # masking a query's whole row leaves the softmax with nothing to
+        # normalise and yields NaN. Their outputs are meaningless and go
+        # nowhere -- the loss and the decoder both read `xlens` -- which is
+        # why the padding-invariance test compares only the first `xlens`
+        # rows of each utterance.
+        keys = (~make_pad_mask(xlens, x.size(1))).unsqueeze(1).unsqueeze(1)
         for block in self.blocks:
-            x = block(x, mask=xmasks)
+            x = block(x, mask=keys)
 
         x = self.ln_post(x)
         x = self.olayer(x)
-        x = F.log_softmax(x, dim=-1)
-        return x, xlens
-
-
-if __name__ == "__main__":
-    model = MultiHeadAttention(80, 8)
-    print(model)
-    x = torch.randn(4, 100, 80)
-    xlens = torch.tensor([100] * 4)
-    y = model(x)
-    print(y[0].shape)
-    # print(ylens)
+        return F.log_softmax(x, dim=-1), xlens
