@@ -423,6 +423,12 @@ class TestDownload:
         (
             ([], set(download.NEEDED_LM_FILES)),
             (["--all-lms"], set(download.LM_FILES)),
+            (["--lms", "tgsmall"], set(download.NEEDED_LM_FILES)),
+            (["--lms", "tgmed"], set(download.files_for(("tgmed",)))),
+            (
+                ["--lms", "tgsmall", "tgmed"],
+                set(download.files_for(("tgsmall", "tgmed"))),
+            ),
         ),
     )
     def test_main_fetches_exactly_that_set(
@@ -463,6 +469,63 @@ class TestDownload:
             == 0
         )
         assert asked["names"] == expected
+
+    def test_asking_for_a_bigger_model_costs_what_it_is_worth(self):
+        """
+        **The point of `--lms`, as arithmetic.** The flag it replaces was
+        all-or-nothing, so decoding with `tgmed` -- 34MB, worth 1.27
+        points of WER, measured -- fetched the whole 815MB, including the
+        759MB `tglarge` that *cannot be used*: the unpruned 3-gram
+        exceeds a 16GiB runner for Kaldi's `fstdeterminizestar` and for
+        our graph build alike. So the upgrade was priced at the cost of
+        an archive nothing can open.
+        """
+        cost = {
+            suffix: sum(download.LM_FILES[n] for n in download.files_for((suffix,)))
+            for suffix in download.LM_SUFFIXES
+        }
+        everything = sum(download.LM_FILES.values())
+        # tgmed is the affordable upgrade and all-or-nothing was not.
+        assert cost["tgmed"] < 45 * 2**20
+        assert everything - cost["tgmed"] > 700 * 2**20
+        # And tglarge is dear enough that it has to be asked for by name.
+        assert cost["tglarge"] > 700 * 2**20
+
+    def test_the_suffixes_come_from_the_link_table(self):
+        """
+        Derived rather than listed, because two tables of one mapping is
+        how the two come to disagree -- and what they would disagree
+        about is which grammar a reported WER was measured against.
+        """
+        assert set(download.LM_SUFFIXES) == {"tgsmall", "tgmed", "tglarge"}
+        for suffix in download.LM_SUFFIXES:
+            assert download.arpa_for(suffix) in download.LM_FILES
+
+    def test_every_request_includes_the_lexicon_and_the_vocabulary(self):
+        # They are not a grammar and every run needs them: prepare_dict
+        # reads the lexicon and its guard checks the vocabulary.
+        for suffix in download.LM_SUFFIXES:
+            assert set(download.LM_ALWAYS) <= set(download.files_for((suffix,)))
+
+    def test_an_unknown_suffix_is_refused_rather_than_ignored(self, tmp_path):
+        # argparse's `choices`, asserted: a typo that fetched the default
+        # would decode against a grammar nobody chose.
+        with pytest.raises(SystemExit):
+            download.main(
+                [
+                    "--corpus",
+                    str(tmp_path / "c"),
+                    "--data-url",
+                    "u",
+                    "--lm-url",
+                    "v",
+                    "--lm-dir",
+                    str(tmp_path / "lm"),
+                    "--parts",
+                    "--lms",
+                    "tgmedium",
+                ]
+            )
 
     def test_only_tgsmall_is_read_by_the_recipe(self):
         """

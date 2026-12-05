@@ -159,41 +159,68 @@ class TestItDrivesBothDecoders:
 
 
 class TestTheDownloadIsGuarded:
-    def test_the_larger_models_are_fetched_only_when_asked(self, run_sh):
-        assert 'if [ "${lm}" != "tgsmall" ]; then' in run_sh
-        assert 'all_lms="--all-lms"' in run_sh
+    """
+    **The guard used to be all-or-nothing, and that priced the one
+    affordable upgrade at the cost of the unaffordable one.** Stage 0
+    passed `--all-lms` whenever `${lm}` was not tgsmall, so decoding with
+    tgmed -- 34MB, worth 1.27 points, measured -- fetched the whole
+    815MB, *including the 759MB tglarge that cannot be used at all*: the
+    unpruned 3-gram exceeds a 16GiB runner for Kaldi's
+    `fstdeterminizestar` and for our graph build alike. At openslr's
+    measured 68 KB/s that is over three hours a run, for an archive
+    nothing can open.
 
-    def test_the_flag_reaches_the_download(self, run_sh):
-        """
-        Built and never passed is this project's recurring shape.
+    So the recipe names the model instead, and these tests pin the
+    property rather than the mechanism: whatever stage 0 fetches is
+    whatever the decoders were pointed at. The old tests asserted the
+    literal `all_lms="--all-lms"`, which is exactly the shape this file
+    keeps paying for -- a test that restates a spelling has to be
+    rewritten when the spelling changes while the property holds.
+    """
 
-        **The first version of this looked from the first occurrence of
-        `local/download.py`, which is in a comment** -- the same mistake
-        as `"G.fst" in name` matching `LG.fst.txt` and `--compile-fsts`
-        reading as a binary called `fsts`. It finds the invocation by
-        the flag only the real call carries.
-        """
+    def test_the_download_is_given_the_model_the_recipe_decodes_with(self, run_sh):
         start = run_sh.index("local/download.py --corpus")
         invocation = run_sh[start : run_sh.index("|| exit 1;", start)]
         assert (
-            "${all_lms}" in invocation
-        ), f"the flag is built and never passed: {invocation!r}"
+            "--lms ${lm}" in invocation
+        ), f"stage 0 does not fetch the model being decoded with: {invocation!r}"
 
-    def test_the_default_fetches_nothing_extra(self, run_sh):
+    def test_it_is_the_same_variable_the_decoders_read(self, run_sh):
         """
-        `--all-lms` unconditionally would add 793MB nothing opens to
-        every run, which is the download `local/download.py` was written
-        to avoid in the first place.
+        The coupling, as one assertion. A stage 0 fetching a literal
+        suffix while the decoders read `${lm}` would download one
+        grammar and decode with a missing other -- or, had both existed
+        in a cache, decode quietly against the wrong one, which is run
+        47208675051's defect exactly.
         """
-        # Every mention of the flag outside a comment must be inside the
-        # guarded assignment, so it can only ever be passed when asked
-        # for.
+        start = run_sh.index("local/download.py --corpus")
+        invocation = run_sh[start : run_sh.index("|| exit 1;", start)]
+        fetched = re.search(r"--lms\s+(\S+)", invocation)
+        ours = re.search(r"--arpa\s+data/local/lm/lm_(\S+?)\.arpa\.gz", run_sh)
+        kaldi = re.search(r"--suffix\s+(\S+)", run_sh)
+        assert fetched and ours and kaldi, (fetched, ours, kaldi)
+        assert fetched.group(1) == ours.group(1) == kaldi.group(1) == "${lm}"
+
+    def test_the_all_or_nothing_flag_is_not_used(self, run_sh):
+        """
+        It still exists in `download.py` for Kaldi parity and the recipe
+        must not reach for it: passing it is how 759MB of unusable
+        archive returns to every run that asked for 34MB.
+        """
         live = [
             line.strip()
             for line in run_sh.splitlines()
             if "--all-lms" in line and not line.strip().startswith("#")
         ]
-        assert live == ['all_lms="--all-lms"'], live
+        assert live == [], live
+
+    def test_tglarge_is_never_what_the_recipe_asks_for(self, run_sh):
+        """
+        Not a style rule: it is measured not to fit. A default of tglarge
+        would make every run spend three hours fetching an archive that
+        then kills the graph build.
+        """
+        assert re.search(r"^lm=(\w+)", run_sh, re.M).group(1) != "tglarge"
 
 
 class TestTheWorkflowPassesItOn:
