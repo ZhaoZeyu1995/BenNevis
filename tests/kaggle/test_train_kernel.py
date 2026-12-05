@@ -553,3 +553,154 @@ class TestRecipeOptionsReachEveryInvocation:
             assert command[command.index(flag) + 1] == value
         assert command[-2] == "--hydra_opts"
         assert "max_epochs" in command[-1]
+
+
+class TestThePinnedCommitIsWhatRuns:
+    """
+    **A dispatch clones at execution time, and the two can be hours
+    apart.**
+
+    A conformer dispatch sat QUEUED for about four hours, cloned `master`
+    when it finally started, and got a commit merged *after* it was
+    dispatched. It happened to change the Hydra key that dispatch
+    overrode, so it died in ten seconds naming it -- and the kernel's own
+    `git log -1` line is what diagnosed it, the branch name alone being
+    the same either way.
+
+    That is the lucky case, and the reason this class exists is the
+    unlucky one: a commit landing in that window which changed
+    *behaviour* rather than a key would have produced a measurement of
+    something other than what was dispatched, succeeded, and read
+    perfectly reasonably. "Wrong rather than broken", reaching the one
+    lane whose entire purpose is to produce readings.
+
+    So the tests pin the three properties that make a pinned dispatch
+    mean something: the commit is fetched and checked out, a failure to
+    reach it is **fatal** rather than a fall back to the branch tip, and
+    the run says which commit it ran. The third is not decoration -- it
+    is the only reason the hazard was diagnosable at all.
+    """
+
+    #: A stand-in commit of the right shape. Forty characters, because
+    #: the kernel refuses an abbreviation and so would these tests.
+    SHA = "a" * 40
+
+    @staticmethod
+    def record(kernel, monkeypatch):
+        """Every git command the kernel would run, in order."""
+        calls = []
+
+        def fake(command, cwd=None, env=None):
+            calls.append(list(command))
+            return 0
+
+        monkeypatch.setattr(kernel, "run", fake)
+        return calls
+
+    def test_the_commit_is_fetched_and_checked_out(self, kernel, monkeypatch):
+        monkeypatch.setattr(kernel, "COMMIT", self.SHA)
+        calls = self.record(kernel, monkeypatch)
+        assert kernel.checkout_commit() is True
+        assert calls[0][:2] == ["git", "fetch"], calls
+        assert self.SHA in calls[0], "the fetch does not name the commit"
+        # Shallow, so a pin costs one object rather than the history.
+        assert "--depth" in calls[0] and "1" in calls[0]
+        assert calls[1][:2] == ["git", "checkout"], calls
+        assert "FETCH_HEAD" in calls[1], "checked out something else"
+
+    def test_a_fetch_that_fails_is_fatal(self, kernel, monkeypatch):
+        """
+        Not a fall back to the branch tip. A dispatch that asked for a
+        commit and silently got another is the defect itself, so the only
+        safe answer is to stop.
+        """
+        monkeypatch.setattr(kernel, "COMMIT", "b" * 40)
+        monkeypatch.setattr(kernel, "run", lambda *a, **k: 1)
+        assert kernel.checkout_commit() is False
+
+    def test_a_checkout_that_fails_is_fatal(self, kernel, monkeypatch):
+        monkeypatch.setattr(kernel, "COMMIT", self.SHA)
+        statuses = iter([0, 1])
+
+        monkeypatch.setattr(kernel, "run", lambda *a, **k: next(statuses))
+        assert kernel.checkout_commit() is False
+
+    def test_it_does_nothing_when_nothing_is_pinned(self, kernel):
+        """
+        The default has to stay a plain branch clone, so a local or Colab
+        run works with no arguments -- and so that this change cannot
+        alter what an unpinned dispatch does.
+        """
+        assert kernel.COMMIT == ""
+
+    def test_main_actually_calls_it(self, kernel):
+        """
+        **The call site, which the rest of this class does not reach.**
+
+        Every test above exercises `checkout_commit` directly, so
+        deleting its one call from `main` leaves them all green while
+        `COMMIT` is read nowhere and every dispatch silently runs the
+        branch tip -- the unasserted call site that let
+        `run/make_fbank.py` ship without an execute bit and kept the
+        warmup unreachable from every recipe.
+
+        Checked structurally rather than as text: the kernel is parsed
+        and `main`'s own tree searched for the call, so reformatting it
+        cannot break this and removing it cannot pass.
+        """
+        import ast
+        from pathlib import Path
+
+        tree = ast.parse(Path(kernel.__file__).read_text(encoding="utf-8"))
+        main = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "main"
+        )
+        called = {
+            node.func.id
+            for node in ast.walk(main)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        }
+        assert "checkout_commit" in called, (
+            "main never calls checkout_commit, so COMMIT is read nowhere "
+            "and every dispatch runs whatever the branch points at"
+        )
+
+    def test_the_run_says_which_commit_it_ran(self, kernel):
+        """
+        Asserted on the source, because the reporting sits inside `main`
+        -- several hundred lines that install k2 and train a recipe --
+        and there is no seam to call. What is checked is the property the
+        diagnosis depended on: the kernel asks git for the commit, and
+        reports `COMMIT` ahead of `BRANCH` when one is pinned.
+        """
+        from pathlib import Path
+
+        source = Path(kernel.__file__).read_text(encoding="utf-8")
+        assert '"--format=%h %s"' in source, "the commit is never printed"
+        assert 'report("branch", COMMIT or BRANCH)' in source, (
+            "a pinned dispatch would report the branch it was cloned from "
+            "rather than the commit it ran"
+        )
+
+    def test_an_abbreviated_sha_is_refused_before_the_fetch(self, kernel, monkeypatch):
+        """
+        Measured against the real remote: `git fetch --depth 1 origin
+        d28b8da` answers `couldn't find remote ref d28b8da` where the
+        full forty characters succeed. Git's message reads as "that
+        commit is not pushed", which is a different problem, so the
+        abbreviation is refused here with its own reason.
+        """
+        monkeypatch.setattr(kernel, "COMMIT", "d28b8da")
+        calls = self.record(kernel, monkeypatch)
+        assert kernel.checkout_commit() is False
+        assert calls == [], "it tried to fetch an abbreviation anyway"
+
+    def test_a_full_sha_is_accepted(self, kernel, monkeypatch):
+        # Paired with the test above, so a guard that refused every
+        # commit could not pass.
+        monkeypatch.setattr(kernel, "COMMIT", self.SHA)
+        calls = self.record(kernel, monkeypatch)
+        assert kernel.checkout_commit() is True
+        assert len(calls) == 2
