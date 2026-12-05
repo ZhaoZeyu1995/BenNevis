@@ -175,6 +175,28 @@ NGPU = 0
 #: Colab run.
 BRANCH = os.environ.get("BENNEVIS_BRANCH", "master")
 
+#: The exact commit to run, or empty for whatever `BRANCH` points at.
+#:
+#: **A dispatch clones at execution time, not at push time, and the two
+#: can be hours apart.** A conformer run sat QUEUED for about four hours,
+#: cloned `master` when it finally started, and got a commit merged
+#: *after* it was dispatched -- one that happened to change the very
+#: Hydra key the dispatch overrode, so it died in ten seconds naming it.
+#: That is the lucky case. A commit landing in that window which changed
+#: *behaviour* rather than a key would have produced a measurement of
+#: something other than what was dispatched, and the number would have
+#: looked perfectly reasonable: this project's own "wrong rather than
+#: broken" shape, reaching the one lane whose whole purpose is to produce
+#: readings.
+#:
+#: So a dispatch should pin this, and the push helper is the right place
+#: to do it -- `git rev-parse HEAD` costs nothing and makes every Kaggle
+#: figure reproducible against a commit rather than against a branch and
+#: a timestamp. It is left empty by default so a local or Colab run still
+#: works with no arguments, and `BRANCH` is still cloned first, because
+#: `--depth 1` with a SHA is not a thing `git clone` does.
+COMMIT = os.environ.get("BENNEVIS_COMMIT", "")
+
 #: Cloned outside /kaggle/working, which is what Kaggle packages as the
 #: kernel's output: `smoke.py` cloned into it and `kaggle kernels output`
 #: then downloaded a git checkout instead of the log.
@@ -286,6 +308,51 @@ def run(command: List[str], cwd: Optional[str] = None, env=None) -> int:
 def report(label: str, detail: str = "") -> None:
     """Print one headline, immediately, so a cut-off session says something."""
     print(f"[{label}] {detail}" if detail else f"[{label}]", flush=True)
+
+
+def checkout_commit() -> bool:
+    """
+    Move the shallow checkout onto `COMMIT`.
+
+    A `--depth 1` clone holds one commit, so the pinned one has to be
+    fetched before it can be checked out. GitHub serves an arbitrary
+    reachable SHA to a `git fetch`, which is what makes this a fetch of
+    one object rather than a full clone of the history.
+
+    **It must be the full forty characters, and this was measured rather
+    than assumed.** `git fetch --depth 1 origin d28b8da` against the real
+    remote answers `couldn't find remote ref d28b8da`, where the same
+    fetch of `d28b8dae0194f8992048fc1e19e55da530936935` succeeds -- the
+    wire protocol asks for an object by name and an abbreviation is not
+    one. So an abbreviated pin is refused *here*, with the reason, rather
+    than at the fetch: git's own message reads as "that commit is not
+    pushed", which is a different problem and would send the next reader
+    to look for it in the wrong place.
+
+    It is **fatal** when it fails, rather than falling back to the branch
+    tip. A dispatch that asked for a commit and silently got another is
+    the whole defect this exists to prevent: the run would succeed and
+    the reading would belong to code nobody chose.
+
+    Returns
+    -------
+    bool
+        Whether the checkout is now at `COMMIT`.
+    """
+    if len(COMMIT) != 40 or any(c not in "0123456789abcdef" for c in COMMIT):
+        report(
+            "FAIL",
+            f"COMMIT must be a full 40-character sha, not {COMMIT!r} -- "
+            "the fetch protocol cannot resolve an abbreviation",
+        )
+        return False
+    if run(["git", "fetch", "--depth", "1", "origin", COMMIT], cwd=CHECKOUT):
+        report("FAIL", f"could not fetch {COMMIT} -- is it pushed?")
+        return False
+    if run(["git", "checkout", "--detach", "FETCH_HEAD"], cwd=CHECKOUT):
+        report("FAIL", f"could not check out {COMMIT}")
+        return False
+    return True
 
 
 def describe_host() -> None:
@@ -1227,10 +1294,14 @@ def main() -> int:
         ):
             report("FAIL", f"could not clone {REPOSITORY} at {BRANCH}")
             return 1
+        if COMMIT and not checkout_commit():
+            return 1
     # Said out loud: the first run failed on code that was not the code
-    # being tested, and the log named the branch nowhere.
+    # being tested, and the log named the branch nowhere. It names the
+    # commit too, and that line is what diagnosed the queued-dispatch
+    # hazard `COMMIT` exists for -- the branch alone could not have.
     run(["git", "log", "-1", "--format=%h %s"], cwd=CHECKOUT)
-    report("branch", BRANCH)
+    report("branch", COMMIT or BRANCH)
 
     missing = [name for name in BINARIES if shutil.which(name) is None]
     if missing:
