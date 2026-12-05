@@ -40,6 +40,28 @@ log_every_n_steps: 100
 grad_max_norm: 5.0
 accum_grad_steps: 4
 
+# **Linear learning-rate warmup, in optimiser updates, and it is
+# declared here rather than left to `Trainer`'s default because an
+# undeclared key cannot be overridden at all.** Hydra's struct mode
+# refuses `trainer.warmup_steps=500` for a key the config does not
+# hold, so the warmup was implemented, tested and **unreachable from
+# any recipe** until this line existed -- the "a replacement nothing
+# calls is not a replacement" shape, arriving in a config rather than
+# in a call site.
+#
+# **Zero is right for `rnnp.yaml` and wrong for the attention
+# encoders.** The 35.22% reading was taken with no warmup, so changing
+# it would re-anchor the ledger; a transformer or a conformer wants one,
+# because the residual branches are untrained and a large early step
+# moves them together. Pass it per run until a reading argues for a new
+# default.
+#
+# It counts **updates, not batches**: with `accum_grad_steps: 4` above,
+# 500 updates is 2,000 batches, a little over two epochs here. Keep it
+# inside `ReduceLROnPlateau`'s patience of 4 -- a warmup that outlasts
+# the patience would have the two writing the rate at once.
+warmup_steps: 0
+
 # **SpecAugment, and it is on now because it is the largest single win
 # this recipe has had: 43.43% to 37.76%, one change.**
 #

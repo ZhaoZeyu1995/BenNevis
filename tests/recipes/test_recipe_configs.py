@@ -187,3 +187,78 @@ class TestTheCheckItself:
                 {"verbose": True},
                 "synthetic",
             )
+
+
+def trainer_configs():
+    """
+    Every recipe's trainer config, de-duplicated through symlinks.
+
+    `egs/librispeech/asr{2,3}/conf` are symlinks to asr1's, so globbing
+    the paths alone would check one file three times and report three
+    failures for one defect.
+    """
+    paths = sorted({path.resolve() for path in EGS.glob("*/*/conf/trainer/*.yaml")})
+    return [
+        pytest.param(path, id=str(path.relative_to(REPO_ROOT / "egs")))
+        for path in paths
+    ]
+
+
+TRAINER_CONFIGS = trainer_configs()
+
+
+class TestTheTrainerConfigs:
+    """
+    `run/train.py` splats a recipe's trainer config into `Trainer`, so the
+    config's keys and the constructor's parameters are one interface with
+    its two halves in different files.
+
+    Both directions fail, and they fail differently. An unknown key is a
+    `TypeError` from `Trainer(**cfg.trainer)` -- loud, and a long way in
+    on a real corpus. A key `Trainer` accepts and the config omits is
+    worse than loud: **it cannot be set at all.** Hydra's struct mode
+    refuses `trainer.warmup_steps=500` for a key the config does not
+    hold, so a setting that is implemented and tested is unreachable
+    from every recipe until the config declares it -- which is what
+    happened to the warmup, and cost a dispatched GPU run that died in
+    seven seconds.
+    """
+
+    @pytest.mark.parametrize("path", TRAINER_CONFIGS)
+    def test_every_key_is_a_parameter_of_the_trainer(self, path):
+        from BenNevis.core.trainer import Trainer
+
+        names = set(inspect.signature(Trainer.__init__).parameters)
+        with open(path, "r", encoding="utf-8") as handle:
+            config = yaml.safe_load(handle)
+        unknown = sorted(set(config) - names)
+        assert not unknown, (
+            f"{path.name} configures {unknown}, which Trainer.__init__ does "
+            "not take -- run/train.py would raise TypeError once training "
+            "started"
+        )
+
+    @pytest.mark.parametrize("path", TRAINER_CONFIGS)
+    def test_the_warmup_is_declared_so_it_can_be_overridden(self, path):
+        with open(path, "r", encoding="utf-8") as handle:
+            config = yaml.safe_load(handle)
+        assert "warmup_steps" in config, (
+            f"{path.name} does not declare warmup_steps, so Hydra's struct "
+            "mode will refuse trainer.warmup_steps=N and no run of this "
+            "recipe can use a warmup. Declare it, with zero for none."
+        )
+
+    def test_the_warmup_is_a_parameter_the_trainer_takes(self):
+        """
+        The other half of the coupling, which is what makes the test above
+        a check rather than a restatement: declaring a key no constructor
+        reads would satisfy it and reach nothing.
+        """
+        from BenNevis.core.trainer import Trainer
+
+        assert "warmup_steps" in inspect.signature(Trainer.__init__).parameters
+
+    def test_it_found_some_configs(self):
+        # The glob is two levels of wildcard; one that matched nothing would
+        # parametrise to nothing and pass silently.
+        assert len(TRAINER_CONFIGS) >= 5
