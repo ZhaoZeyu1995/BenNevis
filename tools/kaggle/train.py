@@ -892,7 +892,7 @@ def sweep(recipe: str, environment: dict) -> int:
             "--lexicon",
             "data/local/dict_nosp/lexicon.txt",
             "--arpa",
-            "data/local/lm/lm_tgsmall.arpa.gz",
+            arpa_path(),
             "--topo",
             TOPOS,
             "--nj",
@@ -977,6 +977,57 @@ def corpus() -> str:
     return os.path.basename(os.path.dirname(RECIPE))
 
 
+def recipe_lm() -> str:
+    """
+    The grammar suffix the recipe decodes with, read off the recipe.
+
+    **Not a constant here, because a constant here is a second copy of
+    the recipe's own default and it has already cost a run.** #177 moved
+    `egs/mini_librispeech/asr/run.sh` from `lm=tgsmall` to `lm=tgmed`,
+    and stage 0 then fetched `tgmed` alone -- 40MiB instead of 815MB,
+    which is the point of #176 -- while this kernel went on asking
+    `decode_k2.py` for `data/local/lm/lm_tgsmall.arpa.gz`. A 60-epoch
+    run trained to completion and died in its scoring decode on
+    `FileNotFoundError`, with the checkpoint intact and no WER. The PR
+    that moved the default claimed there was one copy of the suffix in
+    the repository; there were four, and this was one of them.
+
+    So it is derived, in this order:
+
+    - `--lm X` in `RECIPE_OPTS`, which overrides the recipe's default
+      for every `run.sh` invocation and must therefore override it
+      here too;
+    - otherwise the `lm=` default in the recipe's own `run.sh`, which
+      is the file stage 0 reads to decide what to fetch.
+
+    Read at runtime from the clone rather than substituted at push
+    time, so a dispatch cannot pin a commit whose recipe disagrees with
+    what this kernel asks for -- the two are then the same file.
+
+    Returns
+    -------
+    str
+        A suffix such as `tgsmall` or `tgmed`.
+    """
+    options = list(RECIPE_OPTS)
+    if "--lm" in options:
+        index = options.index("--lm")
+        if index + 1 < len(options):
+            return options[index + 1]
+        raise SystemExit("RECIPE_OPTS ends in --lm with no value")
+    path = os.path.join(RECIPE, "run.sh")
+    with open(path, "r", encoding="utf-8") as handle:
+        match = re.search(r"^lm=(\S+)$", handle.read(), re.M)
+    if match is None:
+        raise SystemExit(f"{path} has no lm= default to decode with")
+    return match.group(1)
+
+
+def arpa_path() -> str:
+    """Where the recipe's chosen grammar lands, relative to the recipe."""
+    return f"data/local/lm/lm_{recipe_lm()}.arpa.gz"
+
+
 def score_command(shards: int) -> List[str]:
     """
     How the scoring decode is invoked, as an argument list.
@@ -1023,7 +1074,7 @@ def score_command(shards: int) -> List[str]:
         "--lexicon",
         "data/local/dict_nosp/lexicon.txt",
         "--arpa",
-        "data/local/lm/lm_tgsmall.arpa.gz",
+        arpa_path(),
         "--topo",
         TOPOS,
         "--nj",

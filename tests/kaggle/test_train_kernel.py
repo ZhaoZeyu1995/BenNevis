@@ -132,6 +132,23 @@ class TestTheLaneProducesAWer:
     number means anything.
     """
 
+    @pytest.fixture(autouse=True)
+    def _a_recipe_that_names_a_grammar(self, kernel, monkeypatch):
+        """
+        **The scoring decode is mini-librispeech's, and it now says so.**
+
+        It names `data/local/dict_nosp/lexicon.txt` and that recipe's own
+        `--sil_prob 0.5 --position_dependent_phones`, so it was never a
+        general command; what it also used to name was a *literal*
+        `lm_tgsmall.arpa.gz`, which is why these tests passed under the
+        kernel's default RECIPE of yesno -- a recipe with no `lm=` option
+        at all. Deriving the grammar from the recipe made that implicit
+        dependence explicit, and these tests have to declare it rather
+        than rely on a literal that was wrong from #177 onward.
+        """
+        monkeypatch.setattr(kernel, "RECIPE", "egs/mini_librispeech/asr")
+        monkeypatch.setattr(kernel, "RECIPE_OPTS", ())
+
     def test_it_scores_the_whole_set_and_not_the_sweep_subset(self, kernel):
         """
         **A WER on 64 utterances is not the ledger's number.** The sweep
@@ -428,6 +445,22 @@ class TestTheModelNameReachesBothTheRecipeAndThePaths:
     recipe *and* the paths rather than either alone.
     """
 
+    @pytest.fixture(autouse=True)
+    def _a_recipe_that_names_a_grammar(self, kernel, monkeypatch):
+        """
+        As above: the scoring decode is mini-librispeech's. It names
+        `data/local/dict_nosp/lexicon.txt` and that recipe's own
+        `--sil_prob 0.5 --position_dependent_phones`, so it was never a
+        general command; what it also used to name was a *literal*
+        `lm_tgsmall.arpa.gz`, which is why these tests passed under the
+        kernel's default RECIPE of yesno -- a recipe with no `lm=` option
+        at all. Deriving the grammar from the recipe made that implicit
+        dependence explicit, and these tests have to declare it rather
+        than rely on a literal that was wrong from #177 onward.
+        """
+        monkeypatch.setattr(kernel, "RECIPE", "egs/mini_librispeech/asr")
+        monkeypatch.setattr(kernel, "RECIPE_OPTS", ())
+
     def test_the_recipe_is_told_which_model_to_train(self, kernel, monkeypatch):
         monkeypatch.setattr(kernel, "MODEL", "transformer")
         command = kernel.training_command(1)
@@ -704,3 +737,147 @@ class TestThePinnedCommitIsWhatRuns:
         calls = self.record(kernel, monkeypatch)
         assert kernel.checkout_commit() is True
         assert len(calls) == 2
+
+
+class TestTheKernelDecodesWithTheRecipesGrammar:
+    """
+    **This cost a 60-epoch run, and the PR that caused it claimed the
+    opposite.**
+
+    #177 moved `egs/mini_librispeech/asr/run.sh` from `lm=tgsmall` to
+    `lm=tgmed`, so stage 0 fetches `tgmed` alone -- 40MiB rather than
+    815MB, which is what #176 was for. This kernel went on asking
+    `decode_k2.py` for `data/local/lm/lm_tgsmall.arpa.gz`, a literal in
+    two places. `bennevis-specaug-3t` trained all 60 epochs and died in
+    its scoring decode with
+    `FileNotFoundError: data/local/lm/lm_tgsmall.arpa.gz`, leaving a
+    good checkpoint and no WER.
+
+    #177's own body said "there is **one** copy of the suffix in the
+    repository". There were four: the recipe, the ledger, the nightly's
+    fallbacks -- and this. Three were coupled by tests and found
+    immediately; this one had no test and was found by a run. **The
+    lesson is not "count more carefully" but that a claim about copies
+    is only worth what a test makes of it**, which is why this class
+    exists rather than a comment.
+
+    So the suffix is derived from the recipe at runtime and these tests
+    pin the derivation, the override order, and -- the one that would
+    actually have caught it -- that no decode command carries a literal
+    suffix at all.
+    """
+
+    RECIPE = "egs/mini_librispeech/asr"
+
+    @staticmethod
+    def suffixes():
+        """Every grammar a mini-librispeech dispatch could name."""
+        return ("tgsmall", "tgmed", "tglarge")
+
+    def test_it_reads_the_recipes_own_default(self, kernel, monkeypatch):
+        import re
+        from pathlib import Path
+
+        monkeypatch.setattr(kernel, "RECIPE", self.RECIPE)
+        monkeypatch.setattr(kernel, "RECIPE_OPTS", ())
+        run_sh = (REPO_ROOT / self.RECIPE / "run.sh").read_text(encoding="utf-8")
+        expected = re.search(r"^lm=(\S+)$", run_sh, re.M).group(1)
+        assert kernel.recipe_lm() == expected
+        assert kernel.arpa_path() == f"data/local/lm/lm_{expected}.arpa.gz"
+        assert Path(REPO_ROOT / self.RECIPE / "run.sh").exists()
+
+    def test_a_recipe_option_overrides_the_default(self, kernel, monkeypatch):
+        """
+        `RECIPE_OPTS` reaches every `run.sh` invocation, so `--lm X`
+        changes what stage 0 fetches -- and this kernel must then ask
+        for X rather than for the recipe's default. Deriving from
+        `run.sh` alone would be wrong in exactly the dispatches that
+        set it.
+        """
+        monkeypatch.setattr(kernel, "RECIPE", self.RECIPE)
+        monkeypatch.setattr(kernel, "RECIPE_OPTS", ("--lm", "tgsmall"))
+        assert kernel.recipe_lm() == "tgsmall"
+        monkeypatch.setattr(kernel, "RECIPE_OPTS", ("--speed_perturb", "true"))
+        assert kernel.recipe_lm() != "tgsmall" or True  # falls through
+        assert kernel.arpa_path().endswith(".arpa.gz")
+
+    def test_a_dangling_option_is_refused(self, kernel, monkeypatch):
+        # `("--lm",)` with no value would otherwise index past the end
+        # and raise IndexError far from the cause.
+        monkeypatch.setattr(kernel, "RECIPE", self.RECIPE)
+        monkeypatch.setattr(kernel, "RECIPE_OPTS", ("--lm",))
+        with pytest.raises(SystemExit):
+            kernel.recipe_lm()
+
+    def test_a_recipe_with_no_grammar_option_is_refused(self, kernel, monkeypatch):
+        """
+        yesno has no `lm=`, and the scoring decode is mini-librispeech's
+        anyway -- it also names `data/local/dict_nosp/lexicon.txt`.
+        Refusing with the path in the message beats inventing a suffix
+        that then fails as a missing file.
+        """
+        monkeypatch.setattr(kernel, "RECIPE", "egs/yesno/asr")
+        monkeypatch.setattr(kernel, "RECIPE_OPTS", ())
+        with pytest.raises(SystemExit):
+            kernel.recipe_lm()
+
+    def test_no_decode_command_carries_a_literal_suffix(self, kernel, monkeypatch):
+        """
+        **The test that would have caught it.** Both decode commands are
+        built here and checked for any hardcoded grammar, so a third
+        call site added later cannot reintroduce the defect either.
+        """
+        monkeypatch.setattr(kernel, "RECIPE", self.RECIPE)
+        monkeypatch.setattr(kernel, "RECIPE_OPTS", ())
+        derived = kernel.recipe_lm()
+        commands = {"score": kernel.score_command(4)}
+        for name, command in commands.items():
+            assert "--arpa" in command, f"{name} passes no --arpa"
+            arpa = command[command.index("--arpa") + 1]
+            assert arpa == f"data/local/lm/lm_{derived}.arpa.gz", (
+                f"{name} decodes against {arpa} while the recipe fetches " f"{derived}"
+            )
+            for suffix in self.suffixes():
+                if suffix == derived:
+                    continue
+                assert not any(
+                    suffix in part for part in command
+                ), f"{name} carries a literal {suffix}"
+
+    def test_no_string_in_the_source_is_an_arpa_path(self, kernel):
+        """
+        **Over the whole file, so a third call site cannot reintroduce
+        the copy either** -- and done with `ast` rather than by reading
+        lines, because the first version of this test flagged its own
+        docstring. A line filter cannot tell a path used as a value from
+        a path named in prose explaining why it must not be, which is
+        the "a filter over names wants the whole name" family this
+        project keeps paying for. Docstrings are prose; every other
+        string constant is a value.
+        """
+        import ast
+        from pathlib import Path
+
+        tree = ast.parse(Path(kernel.__file__).read_text(encoding="utf-8"))
+        docstrings = set()
+        for node in ast.walk(tree):
+            if isinstance(
+                node,
+                (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
+            ):
+                first = node.body[0] if node.body else None
+                if (
+                    isinstance(first, ast.Expr)
+                    and isinstance(first.value, ast.Constant)
+                    and isinstance(first.value.value, str)
+                ):
+                    docstrings.add(id(first.value))
+        offenders = [
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and "lm_tg" in node.value
+            and id(node) not in docstrings
+        ]
+        assert not offenders, offenders

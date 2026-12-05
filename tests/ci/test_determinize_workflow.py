@@ -213,3 +213,92 @@ class TestTheProbeRefusesToMeasureNothing:
         text = PROBE.read_text()
         assert "def most_probable_words" in text
         assert '"selected_words"' in text
+
+
+class TestItDecodesWhatItFetches:
+    """
+    **The second site of the defect that cost a 60-epoch run, and this
+    one is currently correct.**
+
+    `tools/kaggle/train.py` asked `decode_k2.py` for
+    `data/local/lm/lm_tgsmall.arpa.gz` as a literal while the recipe's
+    stage 0 had moved to fetching `tgmed` alone, so a run trained in
+    full and died in its scoring decode on `FileNotFoundError`. This
+    workflow holds the same shape -- a `--arpa lm_<suffix>.arpa.gz` and,
+    sixteen lines above it, the fetch that has to provide it -- and is
+    self-consistent only because its `download.py` call passes no
+    `--lms` and so takes that script's own default.
+
+    That makes it *coupled to a default two files away*, which is
+    exactly as fragile as the case that broke. It is pinned here rather
+    than rewritten because the probe is deliberately independent of the
+    recipe's decoding grammar: it measures determinisation scaling, and
+    the smaller model is the right one for a probe. What must not drift
+    is the pair.
+    """
+
+    def test_the_arpa_it_reads_is_the_one_its_download_step_provides(self, tmp_path):
+        import importlib.util
+        import re
+
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        arpa = re.search(r"--arpa\s+data/local/lm/lm_(\w+)\.arpa\.gz", workflow)
+        assert arpa, "the probe passes no --arpa"
+
+        # What the fetch provides: an explicit --lms if the step names
+        # one, otherwise download.py's own default.
+        named = re.search(r"download\.py[^\n]*(?:\n[^\n]*)*?--lms\s+([\w ]+)", workflow)
+        if named:
+            provided = set(named.group(1).split())
+        else:
+            spec = importlib.util.spec_from_file_location(
+                "dl",
+                REPO_ROOT
+                / "egs"
+                / "mini_librispeech"
+                / "asr"
+                / "local"
+                / "download.py",
+            )
+            download = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(download)
+            # **Derived from behaviour, not restated.** The first
+            # version of this test wrote `["tgsmall"]` here, which is a
+            # copy of download.py's default and so the very defect the
+            # class is about. Driving `main` with the fetch stubbed asks
+            # the script which files it wants, and `arpa_for` maps those
+            # back to suffixes.
+            asked = {}
+            download.fetch_lms = (
+                lambda corpus, url, lm_dir, names: asked.setdefault("names", set(names))
+                is not None
+                or True
+            )
+            download.fetch_part = lambda *a: True
+            assert (
+                download.main(
+                    [
+                        "--corpus",
+                        str(tmp_path / "c"),
+                        "--data-url",
+                        "u",
+                        "--lm-url",
+                        "v",
+                        "--lm-dir",
+                        str(tmp_path / "lm"),
+                        "--parts",
+                    ]
+                )
+                == 0
+            )
+            provided = {
+                suffix
+                for suffix in download.LM_SUFFIXES
+                if download.arpa_for(suffix) in asked["names"]
+            }
+            assert provided, "download.py's default fetches no grammar"
+
+        assert arpa.group(1) in provided, (
+            f"the probe decodes against lm_{arpa.group(1)} while its "
+            f"download step provides {sorted(provided)}"
+        )
