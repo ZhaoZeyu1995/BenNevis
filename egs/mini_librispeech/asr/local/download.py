@@ -17,8 +17,16 @@ doing so.** Kaldi fetches three n-gram models -- `3-gram.arpa.gz` at
 fetched, cached and never opened. At the 68 KB/s openslr has been
 measured at from a CI runner that is over three hours, and it is 793MB of
 a 10GB Actions cache budget the corpus caches already compete for.
-`--all-lms` restores Kaldi's behaviour for anyone who wants the larger
-models; the default is what the recipe uses.
+`--all-lms` restores Kaldi's behaviour for anyone who wants all three.
+
+**And `--lms` names which, which is what makes a larger model usable at
+all.** `--all-lms` is all-or-the-minimum, so decoding with `tgmed` --
+worth 1.27 points of WER, measured -- cost the whole 815MB to open 34MB
+of it, *including the 759MB `tglarge` that cannot be used*: the unpruned
+3-gram exceeds a 16GiB runner for Kaldi's `fstdeterminizestar` and for
+our graph build alike. So the all-or-nothing flag priced the one
+affordable upgrade at the cost of the unaffordable one. `--lms tgmed`
+fetches 41MB.
 
 **It shells out to `wget` rather than using `urllib`, deliberately.**
 Three reasons, and the first is the one that matters: the nightly points
@@ -50,7 +58,7 @@ import argparse
 import subprocess
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, Iterable, List, Optional, Tuple
 
 #: The corpus parts this recipe uses, with the archive size Kaldi expects.
 #: Kaldi checks each archive against *either* size rather than its own, so
@@ -69,9 +77,9 @@ LM_FILES: Dict[str, int] = {
     "librispeech-vocab.txt": 1737588,
 }
 
-#: What the recipe actually opens. See the module docstring.
-NEEDED_LM_FILES = (
-    "3-gram.pruned.3e-7.arpa.gz",
+#: The two files every run needs whatever it decodes with: the lexicon
+#: `prepare_dict.py` reads and the vocabulary its guard checks.
+LM_ALWAYS = (
     "librispeech-lexicon.txt",
     "librispeech-vocab.txt",
 )
@@ -87,6 +95,46 @@ LM_LINKS: Dict[str, str] = {
     "librispeech-lexicon.txt": "librispeech-lexicon.txt",
     "librispeech-vocab.txt": "librispeech-vocab.txt",
 }
+
+#: The suffixes `--lms` accepts, which are `LM_LINKS`' own names with the
+#: `lm_` and `.arpa.gz` stripped -- read off that table rather than
+#: listed, because two tables of one mapping is how the two come to
+#: disagree, and what they would disagree about is which grammar a
+#: reported WER was measured against.
+LM_SUFFIXES: Tuple[str, ...] = tuple(
+    name[len("lm_") : -len(".arpa.gz")] for name in LM_LINKS if name.startswith("lm_")
+)
+
+
+def arpa_for(suffix: str) -> str:
+    """The archive `lm_<suffix>.arpa.gz` is a symlink to."""
+    return LM_LINKS[f"lm_{suffix}.arpa.gz"]
+
+
+def files_for(suffixes: Iterable[str]) -> Tuple[str, ...]:
+    """
+    Every file needed to decode with `suffixes`, in `LM_FILES` order.
+
+    Ordered by the table rather than by the argument, so two equivalent
+    requests fetch in one order and a log stays diffable.
+
+    Arguments
+    ---------
+    suffixes: Iterable[str]
+        One or more of `LM_SUFFIXES`.
+
+    Returns
+    -------
+    Tuple[str, ...]
+        Names drawn from `LM_FILES`.
+    """
+    wanted = {arpa_for(suffix) for suffix in suffixes} | set(LM_ALWAYS)
+    return tuple(name for name in LM_FILES if name in wanted)
+
+
+#: What a default run opens: `tgsmall` plus the two constants above.
+#: Derived rather than written out, so it cannot drift from `files_for`.
+NEEDED_LM_FILES: Tuple[str, ...] = files_for(("tgsmall",))
 
 
 def _wget(url: str, output: Path) -> bool:
@@ -281,10 +329,21 @@ def main(argv: Optional[List[str]] = None) -> int:
         "audio at all.",
     )
     parser.add_argument(
+        "--lms",
+        nargs="+",
+        default=["tgsmall"],
+        choices=LM_SUFFIXES,
+        metavar="SUFFIX",
+        help="which n-gram models to fetch, by the suffix the recipe "
+        "decodes with. tgsmall is 20MiB and tgmed 40MiB; tglarge is "
+        "731MiB and exceeds a 16GiB runner, so it is available and not "
+        "usable.",
+    )
+    parser.add_argument(
         "--all-lms",
         action="store_true",
-        help="fetch every n-gram model, as Kaldi did. The default fetches "
-        "only those the recipe reads, which is 21MB rather than 815MB.",
+        help="fetch every n-gram model, as Kaldi did -- 815MB. Prefer "
+        "--lms, which fetches the one being decoded with.",
     )
     args = parser.parse_args(argv)
 
@@ -293,7 +352,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not fetch_part(args.corpus, args.data_url, part):
             return 1
 
-    names = list(LM_FILES) if args.all_lms else list(NEEDED_LM_FILES)
+    names = list(LM_FILES) if args.all_lms else list(files_for(args.lms))
     if not fetch_lms(args.corpus, args.lm_url, args.lm_dir, names):
         return 1
 

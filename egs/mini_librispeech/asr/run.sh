@@ -159,24 +159,19 @@ fi
 
 if [ ${stage} -le 0 ] && [ ${stop_stage} -ge 0 ]; then
     echo "$0: stage 0: download the corpus and the language model"
-    # local/download.py, not Kaldi's two scripts. It fetches the three
-    # language-model files this recipe reads rather than all five: the
-    # 759MB 3-gram and the 34MB pruned-1e-7 are symlinked to lm_tglarge
-    # and lm_tgmed, which nothing opens -- see that script's header, and
-    # pass --all-lms to restore Kaldi's behaviour.
-    # `--all-lms` only when it is needed: the default fetches 21MB of
-    # language model and Kaldi's behaviour fetches 815MB, of which 793
-    # were never opened. A run decoding with anything but `tgsmall` does
-    # need them, and asking for them unconditionally would put three
-    # hours of download at openslr's measured 68 KB/s back into every
-    # run that does not.
-    all_lms=""
-    if [ "${lm}" != "tgsmall" ]; then
-        all_lms="--all-lms"
-    fi
+    # local/download.py, not Kaldi's two scripts, and it is handed the
+    # model this recipe decodes with rather than a flag meaning "all of
+    # them". That used to be `--all-lms` whenever ${lm} was not tgsmall,
+    # which priced the one affordable upgrade at the cost of the
+    # unaffordable one: tgmed is 34MB and worth 1.27 points, while
+    # all-or-nothing also fetched the 759MB tglarge that *cannot be
+    # used*, exceeding a 16GiB runner for Kaldi's fstdeterminizestar and
+    # for our graph build alike. At openslr's measured 68 KB/s those
+    # 759MB are over three hours. `--lms ${lm}` fetches 40MiB for tgmed
+    # and 20MiB for tgsmall, so the choice costs what it is worth.
     # shellcheck disable=SC2086
     local/download.py --corpus ${corpus} --data-url ${data_url} \
-        --lm-url ${lm_url} --lm-dir data/local/lm ${all_lms} \
+        --lm-url ${lm_url} --lm-dir data/local/lm --lms ${lm} \
         --parts dev-clean-2 train-clean-5 || exit 1;
 fi
 
