@@ -1707,7 +1707,10 @@ where it could be isolated:
 | 5 | 2b with dropout 0.3 | 44.08% |
 | 3 | 2b with **SpecAugment** | 37.76% |
 | 6 | 3 with 60 epochs | **35.22%** |
+| 7 | 6 decoded with `tgmed` | **33.95%** |
+| 8 | **the conformer**, 60 epochs, warmup 500 | **31.77%** |
 | 4b | the transformer encoder | 95.71% |
+| -- | 6 with three-fold speed perturbation | 40.50% |
 
 **The first hypothesis was wrong and wrong in the opposite direction,
 which is the useful part.** `lr: 1e-4` with 894 steps an epoch looked an
@@ -1895,8 +1898,50 @@ roughly twice a transformer layer in both parameters and compute, holding
 two half-step feed-forwards, attention and a convolution, so **4 blocks
 against 8 layers is the capacity-matched pairing rather than a shallower
 model**. Same width, same heads, same `ConvSub2` frame rate: the three
-encoders differ in architecture and in very little else. **Nothing is
-measured yet.**
+encoders differ in architecture and in very little else.
+
+**And it wins: 31.77% against the rnnp's 35.22%, on the same grammar.**
+60 epochs on one T4, `trainer.warmup_steps=500`, 6,817,883 parameters,
+decoded with `tgsmall` from commit f1dcac6 -- so the comparison is like
+for like with the anchor of the day:
+
+| | rnnp, tgsmall | conformer, tgsmall |
+| --- | --- | --- |
+| WER | 35.22% | **31.77%** |
+| sub / del / ins | 4,502 / 2,335 / 255 | 4,512 / **1,537** / 349 |
+| best validation | 2.4141, epoch 47 of 60 | **2.3030, epoch 58 of 60** |
+| minutes an epoch, one T4 | ~3.7 | **~2.0** |
+
+Three things about that are worth more than the 3.45 points.
+
+**It is cheaper as well as better, which is not the trade-off anyone
+expects.** 121 minutes for 60 epochs against the BLSTM's ~220s an
+epoch: attention is parallel over time where a BLSTM is sequential, so
+the architecture that scores better also trains **1.8x faster on the
+same card**. Every argument in this file for keeping `rnnp` as the
+default on cost grounds is therefore void.
+
+**The shape of the win is deletions, and that is the ninth time.**
+2,335 to 1,537 with substitutions level -- 4,502 against 4,512 -- and
+insertions up 255 to 349. So the conformer is far less blank-dominant;
+better calibrated, which is what the WFST decode rewards. Identical
+signature to SpecAugment's 5.67 points and to every comparison in which
+our search beats `decode-faster`. **On this corpus, a model that
+deletes less is the whole of what progress looks like**, and a change
+that moves substitutions instead should be read with suspicion.
+
+**It had not finished improving**, where the perturbation run's minimum
+was epoch 12 of 20 and rising. The first four epochs barely move --
+4.618, 4.595, 4.583, 4.504 -- and then break to 3.601 at epoch 5, which
+is the warmup ending: 500 updates at `accum_grad_steps: 4` is 2,000
+batches, 2.24 epochs here. **That reading was impossible before #173**,
+which found the warmup unreachable from every recipe.
+
+So the transformer's 95.71% is now doubly superseded: it was a reading
+of a different model, *and* the architecture it stood in for scores
+31.77% once given a warmup. What this does not yet license is making
+the conformer the default -- that wants a second reading and a ledger
+re-anchor, in the order this file prescribes.
 Four things in it are decisions, and two of them were found by writing the
 code rather than by reading the paper.
 **The relative-position shift is gated against a naive `O(T^2)` gather.**
