@@ -21,6 +21,16 @@ on:
         description: "Override trainer.max_epochs, e.g. 5 for a quick check."
         required: false
         default: ""
+      model:
+        description: >-
+          Which encoder to train and decode, e.g. conformer. Blank takes
+          the recipe's own default. A decode-only dispatch must set this
+          to whatever trained the checkpoint it is given: the recipe
+          builds the model and then loads the weights into it, so an
+          rnnp built against a conformer's best.pt fails on the state
+          dict rather than scoring badly.
+        required: false
+        default: ""
       stage:
         description: "First recipe stage to run. Blank means from the start."
         required: false
@@ -201,9 +211,9 @@ jobs:
           # file command 'env'". Long lines are the lesser evil.
           case "${RECIPE}" in
             egs/yesno/asr)
-              args='--corpus yesno --model rnnp --test-set test_yesno --datasets train_yesno test_yesno' ;;
+              args='--corpus yesno --model ${MODEL:-rnnp} --test-set test_yesno --datasets train_yesno test_yesno' ;;
             egs/mini_librispeech/asr)
-              args='--corpus mini_librispeech --model rnnp --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp' ;;
+              args='--corpus mini_librispeech --model ${MODEL:-rnnp} --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp' ;;
             *)
               echo "no capture arguments for ${RECIPE}" >&2; exit 1 ;;
           esac
@@ -328,6 +338,7 @@ jobs:
         env:
           TOPOS: ${{ github.event.inputs.topos }}
           MAX_EPOCHS: ${{ github.event.inputs.max_epochs }}
+          MODEL: ${{ github.event.inputs.model }}
           STAGE: ${{ github.event.inputs.stage }}
           STOP_STAGE: ${{ github.event.inputs.stop_stage }}
         run: |
@@ -344,6 +355,12 @@ jobs:
           fi
           if [ -n "${MAX_EPOCHS}" ]; then
             opts+=(--hydra_opts "trainer.max_epochs=${MAX_EPOCHS}")
+          fi
+          # The recipe builds the model before it loads a checkpoint
+          # into it, so a decode-only dispatch of a conformer's best.pt
+          # must say so here or the load fails on the state dict.
+          if [ -n "${MODEL}" ]; then
+            opts+=(--model "${MODEL}")
           fi
           # Resuming only makes sense when the earlier stages' output is
           # still in the workspace, which on a fresh runner it is not --
@@ -530,9 +547,9 @@ jobs:
           # file command 'env'". Long lines are the lesser evil.
           case "${RECIPE}" in
             egs/yesno/asr)
-              args='--corpus yesno --model rnnp --test-set test_yesno --datasets train_yesno test_yesno' ;;
+              args='--corpus yesno --model ${MODEL:-rnnp} --test-set test_yesno --datasets train_yesno test_yesno' ;;
             egs/mini_librispeech/asr)
-              args='--corpus mini_librispeech --model rnnp --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp' ;;
+              args='--corpus mini_librispeech --model ${MODEL:-rnnp} --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp' ;;
             *)
               echo "no capture arguments for ${RECIPE}" >&2; exit 1 ;;
           esac
@@ -792,6 +809,7 @@ jobs:
         if: steps.place.outputs.count != '0'
         env:
           TOPOS: ${{ github.event.inputs.topos }}
+          MODEL: ${{ github.event.inputs.model }}
         run: |
           set -euo pipefail
           .github/sample-memory.sh > artefacts/memory.log 2>&1 &
@@ -800,6 +818,12 @@ jobs:
           opts=(--stage 6)
           if [ -n "${TOPOS}" ]; then
             opts+=(--topos "${TOPOS}")
+          fi
+          # The recipe builds the model before it loads a checkpoint
+          # into it, so a decode-only dispatch of a conformer's best.pt
+          # must say so here or the load fails on the state dict.
+          if [ -n "${MODEL}" ]; then
+            opts+=(--model "${MODEL}")
           fi
           if [ -n "${CLOSURE_BEAMS}" ]; then
             opts+=(--closure_beams "${CLOSURE_BEAMS}")
