@@ -145,6 +145,9 @@ env:
   CLOSURE_BEAMS: ${{ github.event.inputs.closure_beams || '' }}
   ACOUSTIC_SCALES: ${{ github.event.inputs.acoustic_scales || '' }}
   LM: ${{ github.event.inputs.lm || '' }}
+  # Beside LM because the capture arguments interpolate both, and a
+  # step-level copy would not be in scope where they are built.
+  MODEL: ${{ github.event.inputs.model || '' }}
   # Blank on a scheduled run, so stage 11 is skipped and the scheduled
   # yesno nightly costs exactly what it did.
   KALDI_GRAPH: ${{ github.event.inputs.kaldi_graph || '' }}
@@ -209,11 +212,23 @@ jobs:
           # else, so a backslash continuation inside the quotes writes a
           # second line and the whole step fails with "Unable to process
           # file command 'env'". Long lines are the lesser evil.
+          #
+          # **Double quotes, and that is the whole of a defect that ran
+          # silently for a day.** These were single-quoted, so
+          # `${LM:-tgmed}` was written to $GITHUB_ENV *as those nine
+          # characters* -- and a shell does not expand the contents of a
+          # variable, so `capture.py` was handed the literal string as
+          # its `--graph-prefix`. It found no graphs, said `capture: no
+          # prepared graphs found`, and exited 0: run 47186493386
+          # recorded **26** exact artefacts and every run from #168
+          # onward recorded **18**, the missing eight being the graph
+          # digests. Expanded here, where RECIPE is already being read,
+          # the value written is a path.
           case "${RECIPE}" in
             egs/yesno/asr)
-              args='--corpus yesno --model ${MODEL:-rnnp} --test-set test_yesno --datasets train_yesno test_yesno' ;;
+              args="--corpus yesno --model ${MODEL:-rnnp} --test-set test_yesno --datasets train_yesno test_yesno" ;;
             egs/mini_librispeech/asr)
-              args='--corpus mini_librispeech --model ${MODEL:-rnnp} --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp' ;;
+              args="--corpus mini_librispeech --model ${MODEL:-rnnp} --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp" ;;
             *)
               echo "no capture arguments for ${RECIPE}" >&2; exit 1 ;;
           esac
@@ -338,7 +353,6 @@ jobs:
         env:
           TOPOS: ${{ github.event.inputs.topos }}
           MAX_EPOCHS: ${{ github.event.inputs.max_epochs }}
-          MODEL: ${{ github.event.inputs.model }}
           STAGE: ${{ github.event.inputs.stage }}
           STOP_STAGE: ${{ github.event.inputs.stop_stage }}
         run: |
@@ -545,11 +559,23 @@ jobs:
           # else, so a backslash continuation inside the quotes writes a
           # second line and the whole step fails with "Unable to process
           # file command 'env'". Long lines are the lesser evil.
+          #
+          # **Double quotes, and that is the whole of a defect that ran
+          # silently for a day.** These were single-quoted, so
+          # `${LM:-tgmed}` was written to $GITHUB_ENV *as those nine
+          # characters* -- and a shell does not expand the contents of a
+          # variable, so `capture.py` was handed the literal string as
+          # its `--graph-prefix`. It found no graphs, said `capture: no
+          # prepared graphs found`, and exited 0: run 47186493386
+          # recorded **26** exact artefacts and every run from #168
+          # onward recorded **18**, the missing eight being the graph
+          # digests. Expanded here, where RECIPE is already being read,
+          # the value written is a path.
           case "${RECIPE}" in
             egs/yesno/asr)
-              args='--corpus yesno --model ${MODEL:-rnnp} --test-set test_yesno --datasets train_yesno test_yesno' ;;
+              args="--corpus yesno --model ${MODEL:-rnnp} --test-set test_yesno --datasets train_yesno test_yesno" ;;
             egs/mini_librispeech/asr)
-              args='--corpus mini_librispeech --model ${MODEL:-rnnp} --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp' ;;
+              args="--corpus mini_librispeech --model ${MODEL:-rnnp} --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp" ;;
             *)
               echo "no capture arguments for ${RECIPE}" >&2; exit 1 ;;
           esac
@@ -809,7 +835,6 @@ jobs:
         if: steps.place.outputs.count != '0'
         env:
           TOPOS: ${{ github.event.inputs.topos }}
-          MODEL: ${{ github.event.inputs.model }}
         run: |
           set -euo pipefail
           .github/sample-memory.sh > artefacts/memory.log 2>&1 &
