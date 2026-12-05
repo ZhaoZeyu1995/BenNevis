@@ -203,7 +203,7 @@ jobs:
             egs/yesno/asr)
               args='--corpus yesno --model rnnp --test-set test_yesno --datasets train_yesno test_yesno' ;;
             egs/mini_librispeech/asr)
-              args='--corpus mini_librispeech --model rnnp --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgsmall}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp' ;;
+              args='--corpus mini_librispeech --model rnnp --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp' ;;
             *)
               echo "no capture arguments for ${RECIPE}" >&2; exit 1 ;;
           esac
@@ -532,7 +532,7 @@ jobs:
             egs/yesno/asr)
               args='--corpus yesno --model rnnp --test-set test_yesno --datasets train_yesno test_yesno' ;;
             egs/mini_librispeech/asr)
-              args='--corpus mini_librispeech --model rnnp --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgsmall}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp' ;;
+              args='--corpus mini_librispeech --model rnnp --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp' ;;
             *)
               echo "no capture arguments for ${RECIPE}" >&2; exit 1 ;;
           esac
@@ -1007,9 +1007,9 @@ jobs:
             "$IMAGE" \
             python3 tests/reference/compare_graphs.py \
               --recipe "${RECIPE}" \
-              --graph-dir "data/lang_test_${LM:-tgsmall}_ctc" \
+              --graph-dir "data/lang_test_${LM:-tgmed}_ctc" \
               --lexicon data/local/dict_nosp/lexicon.txt \
-              --arpa "data/local/lm/lm_${LM:-tgsmall}.arpa.gz" \
+              --arpa "data/local/lm/lm_${LM:-tgmed}.arpa.gz" \
               --topo ctc \
               --sil-prob 0.5 \
               --position-dependent-phones \

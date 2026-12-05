@@ -20,6 +20,7 @@ Authors:
 """
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -229,6 +230,47 @@ class TestEveryLedger:
             checked += 1
         if checked == 0:
             pytest.skip(f"{name} records no breakdown")
+
+    def test_the_anchor_names_the_grammar_it_was_measured_with(self, name):
+        """
+        **A WER is only comparable against the grammar it was decoded
+        with, and this file had no field for that.**
+
+        mini-librispeech's anchor moved from a `tgsmall` reading at
+        35.22% to a `tgmed` one at 33.95% on the *same* checkpoint -- so
+        1.27 points of this ledger's headline is the language model, and
+        before `lm` existed nothing here recorded which. A future run
+        decoding with `tgsmall` would have been judged against a `tgmed`
+        anchor and read as a 1.27-point regression that was nothing of
+        the kind.
+
+        The gate is the **coupling**, not the value: whatever `lm` the
+        recipe defaults to is what the ledger must say it measured. A
+        reading taken at one grammar and a recipe shipping another is
+        the defect, in either direction.
+        """
+        ledger = load(name)
+        recorded = ledger["measured"].get("lm")
+        run_sh = (REPO_ROOT / RECIPES[name] / "run.sh").read_text(encoding="utf-8")
+        default = re.search(r"^lm=(\S+)", run_sh, re.M)
+        if default is None:
+            # A recipe with no `lm` option decodes with whatever its own
+            # stages build, so there is nothing to disagree about.
+            assert recorded is None, (
+                f"{name} records lm={recorded!r} while its run.sh has no "
+                "lm option to agree with"
+            )
+            pytest.skip(f"{RECIPES[name]} has no lm option")
+        assert recorded is not None, (
+            f"{name} does not say which language model it was measured "
+            f"with, while {RECIPES[name]}/run.sh defaults to "
+            f"{default.group(1)} -- add measured.lm"
+        )
+        assert recorded == default.group(1), (
+            f"{name} was measured with {recorded} and the recipe now "
+            f"defaults to {default.group(1)}: the anchor and the recipe "
+            "are on different grammars, so the gate compares nothing"
+        )
 
     def test_every_other_recorded_run_is_inside_the_gate(self, name):
         """

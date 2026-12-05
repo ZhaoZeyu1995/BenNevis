@@ -2001,10 +2001,19 @@ even where it is not on the method:
 | --- | --- | --- |
 | Kaldi `mono` | 49.18% | 9,903 |
 | **BenNevis `ctc` + rnnp, tuned** | **35.22%** | **7,092** |
-| the same, `tgmed` | **33.95%** | -- |
+| the same, `tgmed` -- **the recipe's default now** | **33.95%** | **6,836** |
 | Kaldi `tri3b`, LDA+MLLT+SAT with fMLLR | 18.10% | 3,645 |
 | Kaldi `chain` TDNN 1j/1k | 10.6 to 10.8% | ~2,160 |
 | Kaldi `chain` TDNN 1k, `tglarge` | 7.17% | -- |
+
+**The row to read against Kaldi's is still the 35.22% one, and that is
+why the column heading stays `tgsmall` although the recipe no longer
+defaults to it.** Kaldi's `mono`, `tri3b` and chain figures are all
+`tgsmall`, so putting our `tgmed` reading beside them would claim 1.27
+points of progress that is a larger grammar rather than a better
+acoustic model. The ledger anchors at 33.95% because that is what the
+recipe now produces; this table compares methods, and the two wants
+differ.
 
 Kaldi's figures are from its recipes' own comment blocks and may lag its
 master, but they are the right order. **So we beat the monophone GMM by

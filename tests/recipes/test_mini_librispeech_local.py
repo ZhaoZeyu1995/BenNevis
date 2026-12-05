@@ -31,6 +31,7 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2026
 """
 
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -527,19 +528,35 @@ class TestDownload:
                 ]
             )
 
-    def test_only_tgsmall_is_read_by_the_recipe(self):
+    def test_the_recipe_reads_exactly_one_model_and_it_is_its_default(self):
         """
-        The premise of the paragraph above, checked against the recipe
-        rather than restated. If a stage ever reads `tgmed` or `tglarge`,
-        this fails and the default has to change.
+        **The premise of the paragraph above, and it has now fired once
+        as designed.** It used to assert that `tgsmall` alone was read
+        and that `tgmed` and `tglarge` appeared nowhere outside a
+        comment, with its own docstring saying "if a stage ever reads
+        `tgmed` or `tglarge`, this fails and the default has to change".
+        The default did change -- to `tgmed`, worth 1.27 points on the
+        same checkpoint -- so the test did its job and what it asserted
+        then became wrong.
+
+        What survives is the property it was really protecting: every
+        stage reads **one** grammar, named by one variable, so the
+        fetch, Kaldi's `G` and our ARPA cannot diverge. A literal
+        suffix on a path is what would break that, whichever suffix it
+        is.
         """
         body = (RECIPE / "run.sh").read_text()
-        assert "tgsmall" in body
-        for suffix in ("tgmed", "tglarge"):
+        default = re.search(r"^lm=(\S+)$", body, re.M)
+        assert default, "the recipe has no lm default"
+        assert default.group(1) in download.LM_SUFFIXES, default.group(1)
+        for suffix in download.LM_SUFFIXES:
             for line in body.splitlines():
-                if line.strip().startswith("#"):
+                stripped = line.strip()
+                if stripped.startswith("#") or stripped == f"lm={suffix}":
                     continue
-                assert suffix not in line, f"{suffix} is read after all"
+                assert (
+                    f"lm_{suffix}" not in line and f"test_{suffix}" not in line
+                ), f"a literal {suffix} path: {stripped}"
 
     def test_every_link_names_a_real_file(self):
         for name in download.LM_LINKS.values():

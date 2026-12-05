@@ -93,21 +93,21 @@
   "topologies": {
     "ctc": {
       "reference_wer": null,
-      "max_wer": 38.2,
-      "measured_wer": 35.22,
-      "measured_errors": 7092,
+      "max_wer": 36.9,
+      "measured_wer": 33.95,
+      "measured_errors": 6836,
       "measured_breakdown": {
-        "substitutions": 4502,
-        "deletions": 2335,
-        "insertions": 255
+        "substitutions": 4329,
+        "deletions": 2257,
+        "insertions": 250
       },
-      "kaldi_wer": 37.9,
+      "kaldi_wer": 36.6,
       "kaldi_breakdown": {
-        "correct": 63.2,
-        "substitutions": 22.2,
-        "deletions": 14.5,
-        "insertions": 1.2,
-        "sentence_error": 95.2
+        "correct": 64.6,
+        "substitutions": 21.3,
+        "deletions": 14.2,
+        "insertions": 1.1,
+        "sentence_error": 94.4
       }
     }
   },
@@ -179,22 +179,23 @@
     "note": "**The checkpoint's own training, on one Kaggle T4, and the first curve in this ledger taken with SpecAugment on.** That changes its shape rather than only its values: without SpecAugment the minimum was epoch 7 and the next 23 epochs made the model worse; with it the minimum is epoch 47 of 60 and everything after about epoch 25 is a noisy plateau, wandering up to 0.0769 nats above its running minimum on the way down. That plateau is why 60 epochs is where the gain stops rather than where the budget did, and it is what made `assert_the_curve_falls_to_its_minimum` stop requiring a strict fall.\n\n**This curve's loss is not comparable with the superseded ones.** At 2.3165 it is far above the 1.767 an unregularised run of the same recipe reached, and its WER is 8.2 points better. SpecAugment is a no-op outside `training`, so this is not a masked measurement -- the model is genuinely less peaked and less blank-dominant, which is what the WFST decode rewards. Selecting on validation loss would have discarded it."
   },
   "measured": {
-    "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/47186493386",
-    "date": "2026-12-03",
+    "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/47248068726",
+    "date": "2026-12-04",
     "image": "ghcr.io/zhaozeyu1995/bennevis-kaldi@sha256:495c5a3ecf721964ad08d80d7bb40bf6c4d6589f59089f70f5a6d79f375cc6f1",
-    "runner": "Intel Xeon Platinum 8573C, 4 cores, 16GiB",
+    "runner": "AMD EPYC 9V74, 4 cores, 16GiB",
     "decode_only": true,
     "checkpoint": "https://github.com/ZhaoZeyu1995/BenNevis/releases/download/models/mini-librispeech-ctc-tuned-ep47/mini-librispeech-rnnp-ctc-tuned-ep47.pt",
-    "note": "**The first CI reading of the tuned recipe, and it agrees with the GPU session that trained it to the word.** The Kaggle run scored this checkpoint at 35.22% with 4,502 substitutions, 2,335 deletions and 255 insertions; this CI run reports the same four numbers. That retires a confound this ledger was careful about: the posteriors came from a T4 there and from a CPU here, and the two move no word, so a Kaggle figure for a published checkpoint is comparable with a CI one.\n\nIt is decode-only because **CI cannot train this recipe**: 60 epochs is 20 to 76 hours at CPU rates against the train job's 330-minute ceiling. Training is a GPU-lane job now and this lane is how its output enters the ledger."
+    "note": "**Re-anchored to the recipe's new default language model, which is `tgmed`.** The anchor had been a `tgsmall` reading of the same released checkpoint at 35.22%; `tgmed` scores the identical checkpoint at 33.95%, so the 1.27 points are the grammar and nothing else -- no training, no decoder change, the same `best.pt`. It was reproduced across three runs before #176 made it affordable to fetch and #177 made it the default, and the figures here are read off this run's own artefacts rather than off a commit message. **Why the default moved at all**: `tgmed` is what Kaldi's own `format_lms.sh` builds beside `tgsmall`, our `format_lm.sh` had dropped it only because nothing read it, and the cost is now measured rather than feared -- 40MiB fetched against 20, a 67.8M-arc `TLG` against 43.3M, 195s of search for all 1,089 utterances at --nj 8, and a low-water mark of 9,983MiB available on a 15.6GiB runner with a 5,103MiB peak in the graph build. `tglarge` remains unusable at any price: it exceeds the runner for Kaldi's fstdeterminizestar and for our graph build alike. **What this does not change is the comparison with other toolkits**: Kaldi's `mono` 49.18%, `tri3b` 18.10% and chain 10.6-10.8% are `tgsmall` figures, so our 35.22% is the row to put beside them and this 33.95% is not. A larger grammar is not a better acoustic model.",
+    "lm": "tgmed"
   },
   "other_runs": [],
   "spread": {
     "runs": 1,
     "wer": [
-      35.22
+      33.95
     ],
     "points": 0.0,
-    "note": "**One reading, so there is no spread yet and this field says so rather than implying stability.** The two decodes beside it in run 47186493386 were acoustic-scale variants of the same posteriors, not separate runs, so they measure a weighting rather than run-to-run variation: 35.22% at the shipped scale of 1.0, 35.30% at 1.2 and 35.67% at 1.4.\n\nThat sweep is worth recording for what it refutes. On the untuned checkpoint 1.4 was the best scale, worth 0.88 points over 1.0 -- it was compensating for a model that deleted 19.4% of the reference words. This model deletes 11.6% and wants no compensation, so **the default stays at 1.0** and the scale was a symptom rather than a knob."
+    "note": "**One CI reading at `tgmed`, so there is no spread yet and this field says so rather than implying stability.** #168 reports the figure reproduced across three runs, but those were not recorded here with their provenance and this file's own rule is that a reading it did not record is not evidence it may derive from. `max_wer` is therefore the anchor plus just under three points -- 2.95, deliberately off the 3.00 cap `test_ledger.py` enforces, so the gate does not depend on a floating-point comparison landing exactly on a boundary. It is a tightening in absolute terms, 38.2 to 36.9, bought by a better anchor rather than by a narrower band. Note `test_the_gate_covers_the_spread_it_recorded` is satisfied trivially while the spread is 0.00, so it is not protecting the gate at present; two end-to-end runs on master are what would tighten it, because those measure the quantity the gate actually gates."
   },
   "features": {
     "measured_at": "fbank, 80 dimensions",

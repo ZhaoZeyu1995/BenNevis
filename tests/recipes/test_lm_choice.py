@@ -41,13 +41,41 @@ def run_sh():
     return RECIPE.read_text(encoding="utf-8")
 
 
-class TestTheDefaultIsWhatItAlwaysWas:
-    def test_the_default_is_tgsmall(self, run_sh):
-        # Every number in the ledger was measured on this model, so the
-        # default changing would silently re-measure all of them.
-        assert re.search(r"^lm=tgsmall$", run_sh, re.MULTILINE)
+class TestTheDefaultIsWhatTheLedgerMeasured:
+    """
+    **This class used to assert the literal `tgsmall`, with the right
+    reason and the wrong mechanism.** Its comment said "every number in
+    the ledger was measured on this model, so the default changing would
+    silently re-measure all of them" -- which is exactly the hazard, and
+    freezing the literal here made the ledger's own authority a second
+    copy of it. When the default moved to `tgmed` the test failed for a
+    change that was correct, and the only way to satisfy it was to edit
+    the value, which is no check at all.
 
-    def test_no_literal_tgsmall_path_remains(self, run_sh):
+    So the default is read against `measured.lm` in the ledger, where
+    the provenance lives. There is then **one** copy of the suffix in
+    the repository, and a default that moves without the anchor moving
+    fails here and in `test_ledger.py` both.
+    """
+
+    def test_the_default_is_the_grammar_the_anchor_was_measured_with(self, run_sh):
+        import json
+
+        ledger = json.loads(
+            (
+                REPO_ROOT / "tests" / "golden" / "wer" / "mini_librispeech.json"
+            ).read_text(encoding="utf-8")
+        )
+        measured = ledger["measured"]["lm"]
+        default = re.search(r"^lm=(\S+)$", run_sh, re.MULTILINE)
+        assert default, "the recipe has no lm default"
+        assert default.group(1) == measured, (
+            f"the recipe decodes with {default.group(1)} and the ledger "
+            f"anchors on a {measured} reading, so the gate compares "
+            "nothing"
+        )
+
+    def test_no_literal_grammar_path_remains(self, run_sh):
         """
         A path left as a literal would decode with one model while the
         rest of the recipe used another -- and the graph would compose
@@ -60,11 +88,12 @@ class TestTheDefaultIsWhatItAlwaysWas:
         # guard, which is the over-broad match this file warns about one
         # paragraph down.
         offenders = [
-            line.strip()
+            (suffix, line.strip())
+            for suffix in ("tgsmall", "tgmed", "tglarge")
             for line in run_sh.splitlines()
-            if "tgsmall" in line
+            if suffix in line
             and not line.strip().startswith("#")
-            and ("data/" in line or "lm_tgsmall" in line)
+            and ("data/" in line or f"lm_{suffix}" in line)
         ]
         assert not offenders, offenders
 
@@ -119,8 +148,11 @@ class TestTheDerivationHappensAfterTheOptions:
         raise AssertionError(f"nothing resolved: {out.stdout!r} {out.stderr[-300:]!r}")
 
     @pytest.mark.skipif(__import__("os").name == "nt", reason="needs a POSIX shell")
-    def test_the_default_resolves_to_tgsmall(self):
-        assert self.resolve() == "data/lang_nosp_test_tgsmall"
+    def test_the_default_resolves_to_the_recipe_s_default(self, run_sh):
+        # Derived from the recipe rather than restated, so moving the
+        # default does not require editing an assertion about it.
+        default = re.search(r"^lm=(\S+)$", run_sh, re.MULTILINE).group(1)
+        assert self.resolve() == f"data/lang_nosp_test_{default}"
 
     @pytest.mark.skipif(__import__("os").name == "nt", reason="needs a POSIX shell")
     def test_the_flag_reaches_the_derived_directory(self):
