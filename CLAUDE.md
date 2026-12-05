@@ -2091,6 +2091,118 @@ five. Both halves are mutation-verified, and the test asks the module
 for its invocations rather than listing them, because a list goes stale
 the moment a third call is added.
 
+**And it is measured now, and it loses: 40.50% against 35.22%.** The
+Kaggle run gave the tuned recipe `--speed_perturb true` at 20 epochs
+over three times the data, which is **53,720 optimiser updates against
+the anchor's 53,640** -- equal compute, equal updates, the same
+SpecAugment, the same `tgsmall` and the same decoder, so the data is
+what differs.
+
+| | anchor | perturbed |
+| --- | --- | --- |
+| WER | **35.22%** | **40.50%** |
+| sub / del / ins | 4,502 / 2,335 / 255 | 5,140 / 2,795 / 221 |
+| best validation | 2.4141, epoch 47 of 60 | 2.4576, epoch **12 of 20** |
+
+Worse by 5.28 points, and worse on substitutions *and* deletions -- so
+it is not the blank-preference failure a WER rise on this corpus usually
+is. The kernel's status reads `ERROR` because the ledger gate refused
+40.50% against the 38.2% ceiling, which is the gate working.
+
+**More epochs of it is not the experiment to run next, and this run is
+why.** The curve turned up at epoch 12 and never recovered through eight
+further epochs -- four of them after `ReduceLROnPlateau`'s patience of 4
+had cut the rate, over which the train loss fell 1.047 to **0.899**
+while the validation loss rose. It memorised harder without
+generalising, on three times the data, which is the opposite of what an
+augmentation is for. That argument is what saves the eleven GPU-hours a
+60-epoch perturbed run would cost.
+**The confound to state rather than bury**: 20 epochs gives the plateau
+scheduler a third of the anchor's decay opportunities, so this is equal
+*updates* and not an equal *schedule*. What makes the conclusion survive
+it is that the rate did fall, with four epochs left to use it, and
+nothing came back.
+
+**Two predictions in the entry above were wrong, and one was a number
+this file had recorded.** No utterance was dropped: 4,557 is exactly
+three times 1,519 and both duration filters removed **zero**, so the
+warning that the 0.9 copy would push an utterance past `max_dur: 30.0`
+does not bite on this corpus -- the perturbed set is three times the
+unperturbed one and not "a little under". And the frame count is
+**5,765,457**, which is 3.22x the 1.79M this file gives for
+`train_clean_5`, where the resampler's own definition predicts 3.02x --
+`1/0.9 + 1 + 1/1.1`. The resampler is tested to the sample, so the
+suspect figure is the 1.79M rather than the code, and it is worth
+re-reading before anything is computed from it.
+
+**Speed perturbation was the first item in this file's own account of
+what the 17-point gap to `tri3b` is made of, and it is now the first one
+discharged -- negatively.** Kaldi's chain recipes do train on three-fold
+perturbation and get 10.6%, so the honest reading is not "perturbation
+does not work" but "perturbation does not work *here*": they bootstrap
+from `tri3b` alignments and train LF-MMI where this trains CTC from
+scratch, and an augmentation that triples the data helps a model that
+can use the data. Ours is already memorising five hours. That points the
+remaining budget at the model rather than at the corpus.
+
+**And no recipe could reach the warmup, which is what the next
+experiment found.** `Trainer` has had a linear per-update warmup since
+the transformer work -- implemented, documented, tested -- and
+`run/train.py` splats `cfg.trainer` into it, so the setting has to come
+from the recipe's trainer config. None of the seven declared it, and
+Hydra's struct mode refuses `trainer.warmup_steps=500` for a key the
+config does not hold. So a complete, tested setting was unreachable from
+every recipe: **"a replacement nothing calls is not a replacement",
+arriving in a config rather than at a call site**, which is the form
+this file has recorded for `run/make_fbank.py`, for
+`BenNevis.lm.lexicon` and for `MaskedBatchNorm1d` in turn. All five
+distinct trainer configs declare `warmup_steps: 0` now -- five and not
+seven, `egs/librispeech/asr{2,3}/conf` being symlinks to asr1's. Zero
+changes nothing, because the 35.22% anchor was measured without a
+warmup and a non-zero default would re-anchor the ledger; an attention
+encoder sets it per run. The tests pin the coupling in both directions,
+the second half -- that `Trainer` takes the key -- being what stops the
+first from being satisfied by declaring a key nothing reads.
+
+**A Kaggle dispatch clones at execution time, not at push time, and the
+two can be hours apart.** That cost the conformer's first two dispatches
+and is the more useful of the two findings. A dispatch sat `QUEUED` for
+about four hours, cloned `master` when it finally started, and got a
+commit merged *after* it was dispatched -- the one that declared
+`warmup_steps`, so the `+` form it had been given was refused and it
+died in ten seconds naming it. The kernel's own
+`git log -1 --format=%h %s` line is what diagnosed it; the branch it
+reported was `master` either way, which is the whole reason that line
+exists.
+**The lucky case is the one that happened.** A commit landing in that
+window which changed *behaviour* rather than a key would have produced a
+measurement of something other than what was dispatched, succeeded, and
+read perfectly reasonably -- the "wrong rather than broken" shape
+reaching the one lane whose entire purpose is to produce readings. So
+**every Kaggle figure recorded before this is a reading against a branch
+and a timestamp rather than against a commit**, this entry's 40.50%
+included, and the GPU lane's own equivalence claim -- that a Kaggle
+figure for a published checkpoint is comparable with a CI one -- rested
+on a clone nobody pinned.
+`COMMIT` pins it, and the push helper resolves `git rev-parse HEAD` by
+default. Empty keeps the plain branch clone, so a local or Colab run
+still takes no arguments. **The full forty characters are required and
+that was measured rather than assumed**: `git fetch --depth 1 origin
+d28b8da` against the real remote answers `couldn't find remote ref
+d28b8da` where the same fetch of the full sha succeeds, because the wire
+protocol asks for an object by name and an abbreviation is not one. An
+abbreviated pin is refused in the kernel with its own message, since
+git's reads as "that commit is not pushed" -- a different problem, and
+one that would send the next reader looking in the wrong place. A failed
+fetch is **fatal** rather than a fall back to the branch tip, a dispatch
+that asked for a commit and silently got another being the defect
+itself.
+One test in that set is the one the others do not reach: deleting
+`checkout_commit`'s single call from `main` leaves every direct test
+green while `COMMIT` is read nowhere and every dispatch runs the branch
+tip. It is checked by parsing `main` and searching its tree rather than
+its text, so reformatting cannot break it.
+
 **`assert_the_curve_falls_to_its_minimum` has now been wrong twice in
 the same way.** It began as a plain monotone fall, which held only
 while no recorded run had reached its minimum; it then required a
