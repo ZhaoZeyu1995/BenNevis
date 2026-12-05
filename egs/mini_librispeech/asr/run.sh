@@ -57,10 +57,28 @@ closure_beams="default"
 # the reference words. The directory gains an `_as<scale>` suffix only
 # when a scale is named, so the gate's own path is untouched.
 acoustic_scales="default"
-# Which language model to decode with. `tgsmall` is what this recipe has
-# always used -- `local/download.py`'s symlink to the 3-gram pruned at
-# 3e-7, 13MB -- and `tgmed` (pruned 1e-7, 34MB) and `tglarge`
-# (unpruned, 759MB) are the alternatives Kaldi's own recipe fetches.
+# Which language model to decode with. **`tgmed` now, and that is a
+# measured change of operating point rather than a tidy-up.** `tgsmall`
+# -- the 3-gram pruned at 3e-7, 13MB -- was this recipe's grammar from
+# the beginning and scores 35.22% on the released tuned checkpoint;
+# `tgmed`, pruned at 1e-7 and 34MB, scores **33.95%** on the *same*
+# checkpoint, so the 1.27 points are the grammar and nothing else: no
+# training, no decoder change, the same `best.pt`.
+#
+# **What it costs, measured in run 47248068726 rather than feared.** The
+# `TLG` grows from 43,263,880 arcs to 67,826,662, the fetch from 20MiB
+# to 40MiB now that stage 0 asks for one model rather than all of them,
+# and the search did all 1,089 utterances in about 195s at `--nj 8`. The
+# low-water mark was 9,983MiB available on a 15.6GiB runner, with a
+# 5,103MiB peak in the graph build -- so about 10GiB of headroom, which
+# is why this is affordable where `tglarge` is not: the unpruned 759MB
+# 3-gram exceeds the runner for Kaldi's `fstdeterminizestar` and for our
+# graph build alike.
+#
+# **It does not make the model better and the comparison table says so.**
+# Kaldi's `mono` at 49.18%, `tri3b` at 18.10% and its chain TDNN at
+# 10.6-10.8% are `tgsmall` figures, so 35.22% is the row to set beside
+# them and 33.95% is not. Reverting is this one line.
 #
 # **This drives both decoders, deliberately.** It picks the suffix
 # `run/format_lm.sh` builds Kaldi's `G` from *and* the ARPA stage 10
@@ -73,7 +91,7 @@ acoustic_scales="default"
 # the others are not downloaded otherwise. Note the cost is not only the
 # download: a less pruned 3-gram makes a larger `TLG`, and ours is
 # already 43,263,880 arcs at `tgsmall`.
-lm=tgsmall
+lm=tgmed
 # Whether stage 11 decodes against Kaldi's own TLG as well, which is how
 # the search is measured with the graph held identical. Off by default: it
 # is a second full decode of the same posteriors, and it needs OpenFST.
