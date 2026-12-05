@@ -753,6 +753,42 @@ tolerances chosen per layer:
   all of which are canonical rather than arbitrary.
 - **WER**: the backstop, not the primary tool. Gate on a delta, not equality.
 
+**Every capture taken between #168 and #181 is missing its graph
+digests, and the step reported success each time.** The nightly builds
+`CAPTURE_ARGS` in a `case` block and writes it to `$GITHUB_ENV`, and
+#168 made the graph prefix depend on the dispatch's language model --
+`--graph-prefix data/lang_test_${LM:-tgsmall}_`, inside a
+**single-quoted** string. So those characters were written literally,
+and **a shell does not expand the contents of a variable**: `$CAPTURE_ARGS`
+unquoted is word-split and globbed, not re-expanded, so `capture.py`
+received `data/lang_test_${LM:-tgsmall}_` as a path. It found no graphs,
+printed `capture: no prepared graphs found`, and exited 0.
+The arithmetic is the evidence: run 47186493386 recorded **26** exact
+artefacts, and every run from #168 onward recorded **18**. The eight
+missing are the graph digests -- the thing `tests/reference/` exists to
+gate.
+**It is the shell-detail family again, and the worst-behaved member so
+far.** `|| exit 1` that bound to an `echo`, `| tee` that made a gate
+unable to fail, `grep` under `pipefail` that failed a passing run, a
+comment between two `-e` flags that ran `docker` with no image --
+every one a shell or string detail deciding whether something meant
+anything. This one is worse because the others were loud: a missing
+digest is a gate that silently stops gating, and `18` against `26` is
+the only place it showed.
+**And my own test for it asserted the spelling.** #179 added the same
+shape for `--model ${MODEL:-rnnp}` and a test that the *string* was
+present -- which is satisfied whether or not anything expands it. That
+is this file's own rule, *reading a value out of a script is not
+evidence that the script passes it*, arriving in a test written one
+commit earlier: the same lesson `--position-dependent-phones` taught at
+stage 3 and `--compress` taught in the feature gate. The replacement
+**executes** the `case` block with the environment a dispatch would
+give it and asserts the value, over four combinations of model and
+grammar, and reverting the quotes fails four of eight.
+`MODEL` lives at the workflow level beside `LM` for the same reason the
+expansion does: a step-level copy is not in scope where the arguments
+are built.
+
 **One captured artefact is not byte-reproducible, and it was found by
 capturing twice.** Two runs of the same commit in the same image produced
 `extra_questions.txt` with the same five lines in a *different order* —

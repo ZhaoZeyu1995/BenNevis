@@ -25,6 +25,8 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2026
 """
 
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -280,9 +282,12 @@ class TestTheModelIsDispatchable:
             ("decode", "Decode and align"),
         ):
             found = step(job_name, fragment)
+            # Declared at the workflow level, beside LM, because the
+            # capture arguments interpolate it where a step-level copy
+            # would not be in scope -- see the expansion test below.
             assert (
-                found["env"].get("MODEL") is not None
-            ), f"{job_name} does not take the model input"
+                "MODEL" in workflow()["env"]
+            ), "the model input is not in scope for any step"
             assert (
                 'opts+=(--model "${MODEL}")' in found["run"]
             ), f"{job_name} takes the input and never passes it on"
@@ -290,17 +295,62 @@ class TestTheModelIsDispatchable:
             # alone rather than passing `--model ""`.
             assert 'if [ -n "${MODEL}" ]; then' in found["run"], job_name
 
-    def test_the_capture_records_the_model_that_ran(self):
+    @pytest.mark.skipif(os.name == "nt", reason="needs a POSIX shell")
+    @pytest.mark.parametrize(
+        "env, model, grammar",
+        (
+            ({}, "rnnp", "tgmed"),
+            ({"MODEL": "conformer"}, "conformer", "tgmed"),
+            ({"LM": "tgsmall"}, "rnnp", "tgsmall"),
+            ({"MODEL": "conformer", "LM": "tgsmall"}, "conformer", "tgsmall"),
+        ),
+    )
+    def test_the_capture_arguments_are_expanded_not_quoted(
+        self, tmp_path, env, model, grammar
+    ):
         """
-        `capture.py --model` names the `exp/<model>-<topo>` directory the
-        capture reads, so leaving it at `rnnp` would store one model's
-        decoded output under a manifest describing another's run.
+        **It runs the step, because reading it is what let the defect
+        through.**
+
+        The first version of this test asserted the *string*
+        `--model ${MODEL:-rnnp}` was present -- satisfied whether or not
+        anything ever expands it. Nothing did: the arguments were built
+        in **single** quotes, so `$GITHUB_ENV` received those characters
+        literally, and a shell does not expand the contents of a
+        variable -- so `capture.py` was handed
+        `data/lang_test_${LM:-tgmed}_` as a path. It found no graphs,
+        printed `capture: no prepared graphs found`, and exited 0. Run
+        47186493386 recorded **26** exact artefacts; every run from #168
+        onward recorded **18**, the eight missing being the graph
+        digests.
+
+        That is this project's own rule arriving in a test I had just
+        written: *reading a value out of a script is not evidence that
+        the script passes it*, which `--position-dependent-phones`
+        taught one stage down and `--compress` taught in the feature
+        gate. So the `case` block is executed with the environment a
+        dispatch would give it, and the **value** is asserted.
         """
         for job_name in ("train", "decode"):
             found = step(job_name, "Work out the capture arguments")
+            script = tmp_path / f"{job_name}.sh"
+            github_env = tmp_path / f"{job_name}.env"
+            script.write_text(found["run"], encoding="utf-8")
+            result = subprocess.run(
+                ["bash", str(script)],
+                capture_output=True,
+                text=True,
+                env={
+                    "PATH": os.environ["PATH"],
+                    "RECIPE": "egs/mini_librispeech/asr",
+                    "GITHUB_ENV": str(github_env),
+                    **env,
+                },
+            )
+            assert result.returncode == 0, result.stderr
+            written = github_env.read_text(encoding="utf-8")
             assert (
-                "--model ${MODEL:-rnnp}" in found["run"]
-            ), f"{job_name}'s capture arguments pin a model"
-            assert (
-                "--model rnnp " not in found["run"]
-            ), f"{job_name}'s capture still hardcodes rnnp"
+                "${" not in written
+            ), f"{job_name} wrote an unexpanded argument: {written!r}"
+            assert f"--model {model} " in written, written
+            assert f"data/lang_test_{grammar}_" in written, written
