@@ -246,3 +246,61 @@ class TestADecodeOnlyRunGetsItsOwnLane:
         ahead of them.
         """
         assert workflow()["concurrency"]["cancel-in-progress"] is False
+
+
+class TestTheModelIsDispatchable:
+    """
+    **The conformer scores 31.77% against the rnnp's 35.22% and CI could
+    not decode it.** The recipe took `--model` from the beginning and the
+    nightly never passed it, so every CI reading was of `rnnp` whatever
+    the checkpoint held -- and a decode-only dispatch of a conformer's
+    `best.pt` would have built an rnnp and failed on the state dict.
+
+    Two of the three assertions here are about *following*, not about
+    the flag existing, because that is where this family of defect lives:
+    the Kaggle kernel had `rnnp` as a literal in eleven paths while the
+    recipe took `--model`, so training another encoder trained the right
+    model and then predicted, decoded and scored the **previous** run's
+    checkpoint -- a WER that looks like a result and belongs to another
+    model. The capture is the same hazard: `capture.py --model` names the
+    experiment directory it records, so a capture left at `rnnp` would
+    record one model's transcriptions beside another's features.
+    """
+
+    def test_it_is_declared_and_defaults_to_the_recipes_own(self):
+        assert "model" in inputs()
+        # Blank, so the scheduled run is unchanged and the recipe's own
+        # default decides -- the same rule `checkpoint_url` follows.
+        assert inputs()["model"]["default"] == ""
+        assert not inputs()["model"].get("required")
+
+    def test_both_jobs_forward_it_to_the_recipe(self):
+        for job_name, fragment in (
+            ("train", "Run the recipe"),
+            ("decode", "Decode and align"),
+        ):
+            found = step(job_name, fragment)
+            assert (
+                found["env"].get("MODEL") is not None
+            ), f"{job_name} does not take the model input"
+            assert (
+                'opts+=(--model "${MODEL}")' in found["run"]
+            ), f"{job_name} takes the input and never passes it on"
+            # Only when set, so a blank input leaves the recipe's default
+            # alone rather than passing `--model ""`.
+            assert 'if [ -n "${MODEL}" ]; then' in found["run"], job_name
+
+    def test_the_capture_records_the_model_that_ran(self):
+        """
+        `capture.py --model` names the `exp/<model>-<topo>` directory the
+        capture reads, so leaving it at `rnnp` would store one model's
+        decoded output under a manifest describing another's run.
+        """
+        for job_name in ("train", "decode"):
+            found = step(job_name, "Work out the capture arguments")
+            assert (
+                "--model ${MODEL:-rnnp}" in found["run"]
+            ), f"{job_name}'s capture arguments pin a model"
+            assert (
+                "--model rnnp " not in found["run"]
+            ), f"{job_name}'s capture still hardcodes rnnp"
