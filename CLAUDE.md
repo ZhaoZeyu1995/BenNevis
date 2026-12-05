@@ -1745,6 +1745,7 @@ where it could be isolated:
 | 6 | 3 with 60 epochs | **35.22%** |
 | 7 | 6 decoded with `tgmed` | **33.95%** |
 | 8 | **the conformer**, 60 epochs, warmup 500 | **31.77%** |
+| 9 | 7 with a **third time mask**, `rnnp` | **32.87%** |
 | 4b | the transformer encoder | 95.71% |
 | -- | 6 with three-fold speed perturbation | 40.50% |
 
@@ -1780,6 +1781,45 @@ warning that the two do not move together.
 assumed**: 0.1 to 0.3 scored 44.08% against the 43.43% it was meant to
 improve, moving the validation minimum by one epoch where SpecAugment
 moved it by eighteen. There is no case for stacking them.
+
+**And the widths *were* worth tuning after all: a third time mask is
+1.08 points.** The entry above records the settings as untuned -- "the
+first setting tried is the one that gave 37.76%" -- and the obvious
+thing to raise was `max_time_mask_ratio`, 0.2 against the paper's
+p=1.0. **Checking first saved the run**: 0.2 of this corpus's mean
+1,185 frames is 237, so `time_mask_width: 100` is what binds on a
+typical utterance and the ratio only acts below 500 frames. We were
+already *exactly* at the paper's most aggressive published policy for
+LibriSpeech -- LD, F=27, mF=2, T=100, mT=2 -- which was tuned for 100
+to 960 hours against this corpus's five.
+So the axis pushed was the one the paper itself varies between LB and
+LD, the mask **count**, and `num_time_masks: 3` gives:
+
+| `rnnp`, tgmed | WER | sub | del | ins |
+| --- | --- | --- | --- | --- |
+| 2 time masks | 33.95% | 4,329 | 2,257 | 250 |
+| **3 time masks** | **32.87%** | 4,518 | **1,771** | 331 |
+
+Deletions down 486, substitutions up 189 -- the same signature as the
+conformer's win and as every comparison where our search beats
+`decode-faster`.
+**Its validation loss is 2.5006 against the anchor's 2.4141, and that
+is the SpecAugment lesson reproducing itself.** This file already says
+selecting on validation loss would have discarded the best model the
+recipe had produced; here the same trap, in the same direction, on the
+same knob, for 1.08 points. **A regulariser's validation loss is not a
+preview of its WER on this corpus** -- it is close to anti-correlated,
+and the ledger gating WER is what makes that safe.
+**The default is unchanged for now, and deliberately.** The conformer
+beats `rnnp` by 3.45 points and the two levers look additive, so
+changing `num_time_masks` here would re-anchor the ledger on an
+encoder about to stop being the default -- two re-anchorings where one
+will do. The reading is recorded; the change waits for a run that
+measures both.
+Measured for free, which is worth noting as a method: the run died in
+its scoring decode on #178's defect, so the checkpoint was published as
+a release asset and **CI decoded it at no GPU cost**. That is the lane
+`checkpoint_url` was built for, used in anger for the first time.
 
 **The attention encoder lost badly, and the honest reading is narrower
 than the number.** 95.71%, with its best model at 2.807 nats against
