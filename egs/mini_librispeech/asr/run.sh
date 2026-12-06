@@ -124,7 +124,7 @@ lm_url=www.openslr.org/resources/11
 train_set=train_clean_5
 dev_set=dev_clean_2
 recog_sets="dev_clean_2"
-model=rnnp
+model=conformer
 hydra_opts=""
 
 # The language directory Kaldi's preparation produces, and the one carrying

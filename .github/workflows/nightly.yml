@@ -111,12 +111,12 @@ on:
       checkpoint_exp:
         description: >-
           Which exp/<name>/checkpoints/best.pt the downloaded checkpoint
-          is, e.g. rnnp-ctc. Stated rather than derived from topos,
+          is, e.g. conformer-ctc. Stated rather than derived from topos,
           because a checkpoint placed under the wrong name decodes
           against the wrong topology's graph -- wrong rather than broken.
           Only read when checkpoint_url is set.
         required: false
-        default: rnnp-ctc
+        default: conformer-ctc
 
 # **A decode-only run gets its own lane, and the first one is why.**
 # One group for the whole workflow serialises every dispatch behind
@@ -228,7 +228,7 @@ jobs:
             egs/yesno/asr)
               args="--corpus yesno --model ${MODEL:-rnnp} --test-set test_yesno --datasets train_yesno test_yesno" ;;
             egs/mini_librispeech/asr)
-              args="--corpus mini_librispeech --model ${MODEL:-rnnp} --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp" ;;
+              args="--corpus mini_librispeech --model ${MODEL:-conformer} --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp" ;;
             *)
               echo "no capture arguments for ${RECIPE}" >&2; exit 1 ;;
           esac
@@ -575,7 +575,7 @@ jobs:
             egs/yesno/asr)
               args="--corpus yesno --model ${MODEL:-rnnp} --test-set test_yesno --datasets train_yesno test_yesno" ;;
             egs/mini_librispeech/asr)
-              args="--corpus mini_librispeech --model ${MODEL:-rnnp} --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp" ;;
+              args="--corpus mini_librispeech --model ${MODEL:-conformer} --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp" ;;
             *)
               echo "no capture arguments for ${RECIPE}" >&2; exit 1 ;;
           esac
@@ -1109,7 +1109,11 @@ jobs:
             echo '| --- | --- | --- |'
             for d in "${RECIPE}"/exp/*/dec_*/aw_*/results.wrd.txt; do
               [ -f "$d" ] || continue
-              topo=$(echo "$d" | sed -E 's|.*/exp/rnnp-([^/]*)/.*|\1|')
+              # Any encoder, not `rnnp`: the pattern was written when
+              # that was the only one and would have left `topo` as the
+              # whole path for a conformer run -- a summary table that
+              # is wrong rather than absent.
+              topo=$(echo "$d" | sed -E 's|.*/exp/[^/]+-([^/]*)/.*|\1|')
               case "$d" in
                 *dec_k2_*) who=k2 ;;
                 *)         who=kaldi ;;

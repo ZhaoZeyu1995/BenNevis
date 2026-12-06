@@ -54,6 +54,24 @@ def inputs():
     return triggers()["workflow_dispatch"]["inputs"]
 
 
+def recipe_default_model(recipe):
+    """
+    The encoder a recipe trains unless told otherwise, read off its own
+    `run.sh`.
+
+    Derived rather than restated because the workflow carries a
+    `${MODEL:-...}` fallback per recipe and the two recipes now disagree
+    -- yesno trains `rnnp` and mini-librispeech `conformer`. A literal in
+    a test is a third copy of a value that already lives in two places.
+    """
+    import re
+
+    text = (REPO_ROOT / recipe / "run.sh").read_text(encoding="utf-8")
+    match = re.search(r"^model=(\S+)$", text, re.M)
+    assert match, f"{recipe}/run.sh has no model default"
+    return match.group(1)
+
+
 def job(name):
     return workflow()["jobs"][name]
 
@@ -88,7 +106,21 @@ class TestTheInputsExist:
         rather than something assembled from `topos`, which may be blank
         and then means every topology.
         """
-        assert inputs()["checkpoint_exp"]["default"] == "rnnp-ctc"
+        # **The model half is derived, because it has already drifted
+        # once.** This asserted the literal `rnnp-ctc`, and when the
+        # recipe's default encoder became `conformer` the input went on
+        # defaulting to a directory the recipe no longer writes -- so a
+        # decode-only dispatch would place a checkpoint at
+        # `exp/rnnp-ctc` while stage 6 looked in `exp/conformer-ctc`.
+        # The topology half stays a literal: `ctc` is the only topology
+        # this ledger covers, and deriving it from `topos` is what the
+        # docstring above explains must not be done.
+        default = inputs()["checkpoint_exp"]["default"]
+        model = recipe_default_model("egs/mini_librispeech/asr")
+        assert default == f"{model}-ctc", (
+            f"checkpoint_exp defaults to {default!r} while the recipe "
+            f"trains {model!r}"
+        )
 
 
 class TestTrainIsSkippedRatherThanShortCircuited:
@@ -299,10 +331,16 @@ class TestTheModelIsDispatchable:
     @pytest.mark.parametrize(
         "env, model, grammar",
         (
-            ({}, "rnnp", "tgmed"),
-            ({"MODEL": "conformer"}, "conformer", "tgmed"),
-            ({"LM": "tgsmall"}, "rnnp", "tgsmall"),
-            ({"MODEL": "conformer", "LM": "tgsmall"}, "conformer", "tgsmall"),
+            # `None` means "whatever the recipe defaults to", read off
+            # `run.sh` rather than written here: the first version of
+            # this test put `rnnp` in these rows, and when the default
+            # became `conformer` it went on passing against a workflow
+            # fallback that was now wrong. A test that restates a value
+            # living elsewhere is a second copy of it.
+            ({}, None, "tgmed"),
+            ({"MODEL": "rnnp"}, "rnnp", "tgmed"),
+            ({"LM": "tgsmall"}, None, "tgsmall"),
+            ({"MODEL": "rnnp", "LM": "tgsmall"}, "rnnp", "tgsmall"),
         ),
     )
     def test_the_capture_arguments_are_expanded_not_quoted(
@@ -352,5 +390,89 @@ class TestTheModelIsDispatchable:
             assert (
                 "${" not in written
             ), f"{job_name} wrote an unexpanded argument: {written!r}"
-            assert f"--model {model} " in written, written
+            expected = model or recipe_default_model("egs/mini_librispeech/asr")
+            assert f"--model {expected} " in written, written
             assert f"data/lang_test_{grammar}_" in written, written
+
+
+class TestEachRecipesFallbackIsItsOwnDefault:
+    """
+    **The copies of the default encoder, counted and coupled — because
+    flipping it found five and the suite found none.**
+
+    Changing `egs/mini_librispeech/asr/run.sh` from `model=rnnp` to
+    `model=conformer` broke nothing and passed 1,775 tier 1 tests, while
+    leaving the nightly's two capture fallbacks at `rnnp`, the
+    `checkpoint_exp` input defaulting to `rnnp-ctc`, the scores summary
+    extracting a topology with `s|.*/exp/rnnp-([^/]*)/.*|\\1|`, and this
+    file's own expansion test asserting `rnnp` as the expected value.
+    Every one of those is the same defect CLAUDE.md records four times
+    over: **a test that restates a value living elsewhere is a second
+    copy of it.**
+
+    The fallback cannot be one literal, which is what makes a coupling
+    test the right answer rather than a shared constant: yesno trains
+    `rnnp` and mini-librispeech now trains `conformer`, so the `case`
+    block legitimately carries a different default per recipe. What must
+    hold is that each branch's default is *that recipe's* own.
+    """
+
+    #: Each recipe the capture arguments branch on, and where its own
+    #: default lives. Discovered from the workflow rather than listed, so
+    #: a third recipe cannot be added without being checked.
+    @staticmethod
+    def branches():
+        import re
+
+        found = {}
+        for job_name in ("train", "decode"):
+            body = step(job_name, "Work out the capture arguments")["run"]
+            for corpus, fallback in re.findall(
+                r"--corpus (\w+) --model \$\{MODEL:-(\w+)\}", body
+            ):
+                found.setdefault((job_name, corpus), fallback)
+        return found
+
+    def test_the_branches_are_found(self):
+        found = self.branches()
+        assert found, "no capture branch names a model fallback"
+        # Two jobs times two corpora; a regex that matched less would
+        # make the test below vacuous.
+        assert len(found) == 4, sorted(found)
+
+    def test_each_fallback_is_that_recipes_own_default(self):
+        corpora = {
+            "yesno": "egs/yesno/asr",
+            "mini_librispeech": "egs/mini_librispeech/asr",
+        }
+        for (job_name, corpus), fallback in sorted(self.branches().items()):
+            recipe = corpora.get(corpus)
+            assert recipe, f"unknown corpus {corpus} in {job_name}"
+            expected = recipe_default_model(recipe)
+            assert fallback == expected, (
+                f"{job_name}'s {corpus} capture falls back to {fallback!r} "
+                f"while {recipe}/run.sh trains {expected!r} -- the capture "
+                "would record one model's output under another's manifest"
+            )
+
+    def test_the_summary_does_not_assume_an_encoder(self):
+        """
+        The scores table extracts the topology from
+        `exp/<model>-<topo>/dec_*`, and the pattern was written when
+        `rnnp` was the only encoder. Against `exp/conformer-ctc/...` it
+        matched nothing and left `topo` as the whole path -- a summary
+        that is wrong rather than absent, which is this project's least
+        favourite kind of failure.
+        """
+        for job_name in ("train", "decode"):
+            for candidate in job(job_name)["steps"]:
+                body = candidate.get("run") or ""
+                if "topology | decoder | WER" not in body:
+                    continue
+                assert (
+                    "exp/rnnp-" not in body
+                ), f"{job_name}'s scores summary assumes the rnnp encoder"
+                assert "exp/[^/]+-" in body, (
+                    f"{job_name}'s scores summary does not extract a topology "
+                    "for any encoder"
+                )

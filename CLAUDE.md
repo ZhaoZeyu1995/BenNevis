@@ -2015,9 +2015,47 @@ which found the warmup unreachable from every recipe.
 
 So the transformer's 95.71% is now doubly superseded: it was a reading
 of a different model, *and* the architecture it stood in for scores
-31.77% once given a warmup. What this does not yet license is making
-the conformer the default -- that wants a second reading and a ledger
-re-anchor, in the order this file prescribes.
+31.77% once given a warmup.
+
+**And it is the default now, on a second reading of 30.35%.** A
+100-epoch run of the same configuration, decoded with `tgmed` in CI run
+47586225689, scores **30.35%** against the `rnnp`'s 33.95% on the same
+grammar -- 3.60 points, where the 60-epoch run gave 3.45 on `tgsmall`.
+**The two agree on the size of the win to 0.15 points while sharing no
+decode and no grammar**, which is what made this a re-anchoring rather
+than a third experiment. `measured_wer` is 30.35, `model` is
+`conformer`, and `max_wer` tightens 36.9 to 33.3.
+
+| | rnnp, tgmed | conformer, tgmed |
+| --- | --- | --- |
+| WER | 33.95% | **30.35%** |
+| sub / del / ins | 4,329 / 2,257 / 250 | **4,196** / **1,579** / 337 |
+| `decode-faster`, same posteriors | 36.6% | 30.9% |
+| our margin over it | 2.65 points | **0.55 points** |
+
+**That narrowing margin is the finding, and it revises a claim this file
+has made eight times.** Every comparison here where our search beats
+`decode-faster` beats it *by deleting less*, and on the `rnnp` that was
+worth 2.24 to 2.68 points. On the conformer it is 0.55, with the
+deletion gap down from 2.9 points to 1.3 -- because the advantage was
+always "we delete less", and a well-calibrated model deletes less
+anyway. **So part of what read as a property of the search was a
+property of a blank-dominant model.** The search is still ahead on the
+eighth checkpoint running, and the honest statement of its advantage is
+now *largest where the acoustic model is worst*, which is the opposite
+of a reason to keep it.
+Note also the conformer improves **substitutions** as well, 4,329 to
+4,196, where at `tgsmall` they were level. This is the first change in
+the project's record to move both columns.
+
+**60 epochs is nearly as good as 100, in loss.** The checkpoint is
+epoch 80 of 100 at 2.2800, against the 60-epoch run's 2.3030 at epoch
+58: forty extra epochs for 0.023 nats, with the curve oscillating
+without trend from about epoch 65. At ~2.0 minutes an epoch that is
+80 minutes for nothing measurable -- but it is a statement about the
+*loss*, and this corpus has twice shown a configuration's validation
+loss moving opposite to its WER, so the cheaper schedule wants its own
+reading before it is adopted.
 Four things in it are decisions, and two of them were found by writing the
 code rather than by reading the paper.
 **The relative-position shift is gated against a naive `O(T^2)` gather.**
@@ -2122,7 +2160,8 @@ even where it is not on the method:
 | --- | --- | --- |
 | Kaldi `mono` | 49.18% | 9,903 |
 | **BenNevis `ctc` + rnnp, tuned** | **35.22%** | **7,092** |
-| the same, `tgmed` -- **the recipe's default now** | **33.95%** | **6,836** |
+| the same, `tgmed` | **33.95%** | **6,836** |
+| **the conformer**, `tgmed` -- **the default now** | **30.35%** | **6,112** |
 | Kaldi `tri3b`, LDA+MLLT+SAT with fMLLR | 18.10% | 3,645 |
 | Kaldi `chain` TDNN 1j/1k | 10.6 to 10.8% | ~2,160 |
 | Kaldi `chain` TDNN 1k, `tglarge` | 7.17% | -- |
