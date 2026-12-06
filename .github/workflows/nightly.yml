@@ -1031,6 +1031,36 @@ jobs:
               --recipe "${RECIPE}" \
             2>&1 | tee artefacts/feature-comparison.log
 
+      # Runs while **both** language directories still exist, which is
+      # the only window in which this can be measured: it is the reading
+      # that licenses pointing stage 10 at stage 3's directory and
+      # deleting Kaldi's decoding lane. See the script's header for why
+      # the construction is not evidence on its own -- the two
+      # `prepare_topo.sh` invocations pass different lexicon flags.
+      - name: Compare the language tables the decode reads
+        if: always() && env.RECIPE == 'egs/mini_librispeech/asr'
+        run: |
+          set -eo pipefail
+          # Every topology the recipe built, discovered by the script
+          # rather than looped over here: a topology list in YAML would
+          # be a second copy of the recipe's `topos`, and this file's
+          # own history is a catalogue of shell details deciding whether
+          # a check meant anything. The script fails when it finds no
+          # pair, so a stage 4 that did not run cannot read as a pass.
+          #
+          # The comment sits above the command, not inside it: a line
+          # ending in a backslash continued by a comment is what broke
+          # the nightly in #151.
+          docker run --rm \
+            -v "$PWD:/workspace" \
+            -w /workspace \
+            -e HOME=/tmp \
+            -e PYTHONPATH=/workspace \
+            "$IMAGE" \
+            python3 BenNevis/run/compare_lang_tables.py \
+              --recipe "${RECIPE}" --lm "${LM:-tgmed}" \
+              2>&1 | tee artefacts/lang-tables.log
+
       - name: Compare the Python graphs against Kaldi's
         if: always() && env.RECIPE == 'egs/mini_librispeech/asr'
         run: |
