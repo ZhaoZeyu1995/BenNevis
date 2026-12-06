@@ -881,3 +881,106 @@ class TestTheKernelDecodesWithTheRecipesGrammar:
             and id(node) not in docstrings
         ]
         assert not offenders, offenders
+
+
+class TestItRefusesASessionWithoutTheGpuItAskedFor:
+    """
+    **Kaggle hands out a CPU session when the GPU quota is spent, and
+    nothing about it announces itself.**
+
+    `ranks()` returns `NGPU` whatever is present -- deliberately, so a
+    CPU session still runs a smoke test -- and for a *training* dispatch
+    that is the wrong kindness. A conformer costs about 2.0 minutes an
+    epoch on a T4 and 20 to 70 on four CPU cores, so a 60-epoch run
+    cannot finish inside Kaggle's 12-hour session limit: it would be
+    killed partway, having spent a session and produced no checkpoint
+    and no reading, with the only evidence a slow epoch line nobody was
+    watching. That is the wrong-rather-than-broken shape, sitting in
+    front of a campaign of eight dispatches.
+
+    The rule mirrors `BenNevis.utils.platform`'s, which this project
+    already settled: an *explicitly requested* device that is
+    unavailable raises instead of downgrading silently, because a run
+    that asked for CUDA and quietly got the CPU wastes hours before
+    anyone notices. `NGPU = 0` asks for nothing in particular and is
+    left alone.
+    """
+
+    @staticmethod
+    def with_devices(kernel, monkeypatch, count):
+        """Make `torch.cuda.device_count()` report `count`."""
+        import types
+
+        fake = types.ModuleType("torch")
+        fake.cuda = types.SimpleNamespace(device_count=lambda: count)
+        monkeypatch.setitem(__import__("sys").modules, "torch", fake)
+        return kernel
+
+    def test_it_refuses_when_the_session_has_no_gpu(self, kernel, monkeypatch):
+        monkeypatch.setattr(kernel, "NGPU", 1)
+        self.with_devices(kernel, monkeypatch, 0)
+        assert kernel.refuse_a_cpu_session() is False
+
+    def test_it_refuses_when_the_session_has_too_few(self, kernel, monkeypatch):
+        # A two-rank dispatch on a one-GPU session is the same mistake
+        # with a smaller shortfall: DDP would launch two ranks onto one
+        # device and the loss curve would not be the one asked for.
+        monkeypatch.setattr(kernel, "NGPU", 2)
+        self.with_devices(kernel, monkeypatch, 1)
+        assert kernel.refuse_a_cpu_session() is False
+
+    def test_it_proceeds_when_the_gpus_are_there(self, kernel, monkeypatch):
+        # Paired with the refusals, so a guard that refused every
+        # session could not pass.
+        monkeypatch.setattr(kernel, "NGPU", 1)
+        self.with_devices(kernel, monkeypatch, 2)
+        assert kernel.refuse_a_cpu_session() is True
+
+    def test_asking_for_every_device_asks_for_nothing(self, kernel, monkeypatch):
+        """
+        `NGPU = 0` means "whatever is visible", which is what keeps a
+        local or Colab CPU run working -- and it must not consult torch
+        at all, since a session without torch importable would otherwise
+        be refused for the wrong reason.
+        """
+        monkeypatch.setattr(kernel, "NGPU", 0)
+        self.with_devices(kernel, monkeypatch, 0)
+        assert kernel.refuse_a_cpu_session() is True
+
+    def test_a_torch_that_will_not_import_is_a_refusal(self, kernel, monkeypatch):
+        monkeypatch.setattr(kernel, "NGPU", 1)
+        monkeypatch.setitem(__import__("sys").modules, "torch", None)
+        assert kernel.refuse_a_cpu_session() is False
+
+    def test_main_checks_before_it_spends_anything(self, kernel):
+        """
+        **The call site, and its position matters as much as its
+        presence.** The guard is worth seconds only if it runs before k2,
+        the dependencies and a 458MB corpus download -- otherwise a
+        session with no GPU still costs the twenty minutes of
+        preparation that precede the first epoch.
+
+        Checked structurally: `main`'s statements are walked in order and
+        the guard must appear before the first call to `install_k2`.
+        """
+        import ast
+        from pathlib import Path
+
+        tree = ast.parse(Path(kernel.__file__).read_text(encoding="utf-8"))
+        main = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "main"
+        )
+        order = [
+            node.func.id
+            for node in ast.walk(main)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        ]
+        assert "refuse_a_cpu_session" in order, "main never checks for a GPU"
+        assert "install_k2" in order, "the k2 install moved; re-read this test"
+        positions = {name: i for i, name in enumerate(reversed(order))}
+        assert positions["refuse_a_cpu_session"] > positions["install_k2"], (
+            "the GPU check runs after the k2 install, so a session without "
+            "one still pays for the preparation"
+        )
