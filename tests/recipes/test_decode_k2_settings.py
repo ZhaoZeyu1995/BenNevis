@@ -359,7 +359,14 @@ class TestItReadsTheLanguageDirectoryStageThreeWrote:
         for path in sorted((REPO_ROOT / "egs").glob("*/*/run.sh")):
             text = path.read_text(encoding="utf-8")
             if "decode_k2.py" in text:
-                found.append((str(path.parent.relative_to(REPO_ROOT)), text))
+                # **`as_posix()`, never `str()`.** `relative_to` yields
+                # the platform separator, so on Windows this produced
+                # `egs\mini_librispeech\asr` and compared false against
+                # the forward-slash names in `SWITCHED` -- tier 1 red on
+                # one platform and green on the others. CLAUDE.md
+                # records this breaking Windows three times before; this
+                # was the fourth, and the rule was already written down.
+                found.append((path.parent.relative_to(REPO_ROOT).as_posix(), text))
         return found
 
     def test_some_recipe_has_a_k2_decode(self):
