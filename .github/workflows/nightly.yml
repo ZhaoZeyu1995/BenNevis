@@ -1038,7 +1038,14 @@ jobs:
       # the construction is not evidence on its own -- the two
       # `prepare_topo.sh` invocations pass different lexicon flags.
       - name: Compare the language tables the decode reads
-        if: always() && env.RECIPE == 'egs/mini_librispeech/asr'
+        # **Both recipes, not mini-librispeech alone**, because the
+        # switch it licenses is taken per corpus: stage 10 reads stage
+        # 3's directory on mini-librispeech now and still reads stage
+        # 4's on yesno, and yesno's reading arrives on its own
+        # scheduled run rather than needing a dispatch. The script
+        # fails when it finds no pair, so a recipe that builds no
+        # stage 4 directory cannot read as a pass.
+        if: always()
         run: |
           set -eo pipefail
           # Every topology the recipe built, discovered by the script

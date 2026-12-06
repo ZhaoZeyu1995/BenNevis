@@ -402,8 +402,26 @@ if [ ${stage} -le 10 ] && [ ${stop_stage} -ge 10 ]; then
                     fi
                     out="exp/${model}-${topo}/dec_k2_${x}${cb_tag}${as_tag}"
                     echo "$0: stage 10: k2 decode, closure beam ${cb}, acoustic scale ${as}"
+                    # **Stage 3's language directory, not stage 4's, and
+                    # that is goal 2 rather than tidiness.** This read
+                    # `data/lang_test_${lm}_${topo}`, which stage 4
+                    # builds with OpenFST -- so our own decode depended
+                    # on Kaldi's lane for four symbol tables it could
+                    # have had from stage 3. `tools/kaggle/train.py` has
+                    # always passed `data/lang_${topo}` and decoded
+                    # perfectly well; the conformer's 31.77% came that
+                    # way.
+                    #
+                    # Measured rather than argued, in run 47593176849:
+                    # `compare_lang_tables.py` reports all four tables
+                    # the decode reads -- words.txt, phones.txt,
+                    # k2/tokens.txt and k2/phones.txt -- byte-identical
+                    # between the two directories, so this cannot move a
+                    # WER. The construction alone was not evidence: the
+                    # two `prepare_topo.sh` invocations pass different
+                    # lexicon flags.
                     python3 run/decode_k2.py \
-                        data/${x} data/lang_test_${lm}_${topo} \
+                        data/${x} data/lang_${topo} \
                         exp/${model}-${topo}/pred_${x} "${out}" \
                         --lexicon data/local/dict_nosp/lexicon.txt \
                         --arpa data/local/lm/lm_${lm}.arpa.gz \
