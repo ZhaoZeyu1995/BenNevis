@@ -48,9 +48,25 @@ def run_sh(recipe: str) -> str:
 
 
 def stage_ten(text: str) -> str:
-    """The body of stage 10, or an empty string if the recipe has none."""
+    """
+    The **commands** of stage 10, or an empty string if there are none.
+
+    Comment lines are stripped, and that is not cosmetic: a scan for a
+    command name must look at the commands. `test_it_moved_rather_than_
+    vanished` passed for a stage that no longer ran the thing it
+    asserted, because it matched `local/format_lms.sh` inside the
+    comment explaining why that script is no longer called -- and the
+    test below found its own explanatory comment naming
+    `data/lang_test_${lm}_${topo}` as evidence that stage 10 still read
+    it. Same family as `"G.fst" in name` matching `LG.fst.txt` and
+    `--compile-fsts` reading as a binary called `fsts`.
+    """
     match = re.search(r"if \[ \$\{stage\} -le 10 \].*?\n(.*?)\nfi\n", text, re.DOTALL)
-    return match.group(1) if match else ""
+    if not match:
+        return ""
+    return "\n".join(
+        line for line in match.group(1).splitlines() if not line.strip().startswith("#")
+    )
 
 
 def prepare_lang_call(text: str) -> str:
@@ -302,3 +318,99 @@ class TestTheMinimisationFlagIsForwarded:
         index = source.index('"--minimise-lg"')
         window = source[index : index + 400]
         assert "default=False" in window, window[:200]
+
+
+class TestItReadsTheLanguageDirectoryStageThreeWrote:
+    """
+    **Goal 2's last dependency, pinned as an absence.**
+
+    Stage 10 used to read `data/lang_test_${lm}_${topo}`, which stage 4
+    builds with OpenFST -- so BenNevis's own decode depended on Kaldi's
+    decoding lane for four symbol tables stage 3 already writes.
+    `tools/kaggle/train.py` has always passed `data/lang_${topo}` and
+    decoded perfectly well; the conformer's 31.77% came that way.
+
+    The switch was taken on a measurement rather than on the
+    construction, because the construction is not evidence: both
+    directories are written by `prepare_topo.sh`, but stage 3's call
+    passes `--sil-prob 0.5 --position-dependent-phones true` and
+    `prepare_graph.sh`'s passes neither. Run 47593176849 reported all
+    four tables byte-identical, and the WER reproduced at 30.35% with
+    the same substitution, deletion and insertion counts.
+
+    So this pins the property that cannot be re-derived from a diff:
+    the k2 decode must not name a directory stage 4 produces, because
+    the whole point is that stage 4 can be deleted.
+    """
+
+    #: The recipes switched so far, and this is a list rather than a
+    #: discovery **because the switch needs a measurement per corpus**.
+    #: `compare_lang_tables.py` ran on mini-librispeech in run
+    #: 47593176849 and reported four tables identical; yesno's reading
+    #: comes from its own scheduled nightly, the comparison step being
+    #: conditioned on the recipe it runs. Converting a recipe without
+    #: adding it here fails the membership test below -- the pattern
+    #: `test_lexicon_settings.py` already uses for the same reason.
+    SWITCHED = ("egs/mini_librispeech/asr",)
+
+    @staticmethod
+    def recipes():
+        found = []
+        for path in sorted((REPO_ROOT / "egs").glob("*/*/run.sh")):
+            text = path.read_text(encoding="utf-8")
+            if "decode_k2.py" in text:
+                found.append((str(path.parent.relative_to(REPO_ROOT)), text))
+        return found
+
+    def test_some_recipe_has_a_k2_decode(self):
+        # The glob is two wildcards; one that matched nothing would make
+        # every test below vacuous.
+        assert self.recipes(), "no recipe invokes decode_k2.py"
+
+    def test_the_switched_list_matches_what_is_on_disc(self):
+        """
+        Both directions. A recipe switched and not listed would go
+        unchecked; a recipe listed and not switched would make the
+        assertion below pass against nothing.
+        """
+        on_disc = {
+            name
+            for name, text in self.recipes()
+            if "data/lang_${topo}" in stage_ten(text)
+        }
+        assert on_disc == set(self.SWITCHED), (
+            f"switched on disc: {sorted(on_disc)}; listed: " f"{sorted(self.SWITCHED)}"
+        )
+
+    def test_a_switched_recipe_reads_no_stage_four_directory(self):
+        for name, text in self.recipes():
+            if name not in self.SWITCHED:
+                continue
+            call = stage_ten(text)
+            assert "lang_test_" not in call, (
+                f"{name}'s k2 decode reads a stage 4 language directory, so "
+                "it still depends on OpenFST having run"
+            )
+
+    def test_it_reads_the_one_stage_three_writes(self):
+        """
+        And the same variable, not a literal: a topology spelled out here
+        would decode one topology's acoustics against another's tables,
+        which is the wrong-rather-than-broken shape.
+        """
+        import re
+
+        for name, text in self.recipes():
+            if name not in self.SWITCHED:
+                continue
+            call = stage_ten(text)
+            assert (
+                "data/lang_${topo}" in call
+            ), f"{name}'s k2 decode does not read data/lang_${{topo}}"
+            written = re.search(
+                r"prepare_topo\.sh[^|]*?data/lang_\$\{topo\}", text, re.S
+            )
+            assert written, (
+                f"{name} does not write data/lang_${{topo}} in stage 3, so "
+                "stage 10 reads a directory nothing produces"
+            )

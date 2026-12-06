@@ -228,14 +228,42 @@
     "note": "**Re-anchored to the conformer, which is the recipe's default encoder now.** The anchor had been `rnnp` at 33.95%; the conformer scores 30.35% on the same corpus, the same grammar and the same decoder, so the 3.60 points are the encoder. It is the second conformer reading rather than the first -- a sibling 60-epoch run of the same configuration scored 31.77% at `tgsmall` against the `rnnp`'s 35.22%, which is 3.45 points on a different grammar, so the two agree on the size of the win to 0.15 points while sharing no decode. **And it is cheaper to train**: ~2.0 minutes an epoch on one T4 against the BLSTM's ~3.7, because attention is parallel over time where a BLSTM is sequential, so every argument for keeping `rnnp` on cost grounds is void. The checkpoint is epoch 80 of 100; the 60-epoch sibling reached 2.3030 where this reached 2.2800, so forty extra epochs bought 0.023 nats and 60 epochs is nearly as good for 40% of the cost -- which is a statement about the loss, and this corpus has twice shown a configuration's validation loss moving opposite to its WER. **What narrowed is our margin over `decode-faster`**: 0.55 points here against 2.65 on the `rnnp`, and the deletion gap with it from 2.9 points to 1.3. That advantage was always 'we delete less', and a well-calibrated model deletes less anyway -- so part of what read as a search property was a property of a blank-dominant model. The search is still ahead on the eighth checkpoint running.",
     "lm": "tgmed"
   },
-  "other_runs": [],
+  "other_runs": [
+    {
+      "topology": "ctc",
+      "wer": 30.35,
+      "errors": 6112,
+      "breakdown": {
+        "substitutions": 4196,
+        "deletions": 1579,
+        "insertions": 337
+      },
+      "kaldi_wer": 30.9,
+      "kaldi_breakdown": {
+        "correct": 70.6,
+        "substitutions": 20.2,
+        "deletions": 9.1,
+        "insertions": 1.5,
+        "sentence_error": 92.4
+      },
+      "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/47593176849",
+      "date": "2026-12-06",
+      "image": "ghcr.io/zhaozeyu1995/bennevis-kaldi@sha256:2966c80fb4122ebf5f43b6d2bccbf0586a7af3dcedd2124520b48a0ec8382c1a",
+      "runner": "AMD EPYC 7763, 4 cores, 16GiB",
+      "decode_only": true,
+      "checkpoint": "https://github.com/ZhaoZeyu1995/BenNevis/releases/download/models/mini-librispeech-conformer-ctc-ep80/mini-librispeech-conformer-ctc-ep80.pt",
+      "lm": "tgmed",
+      "note": "**The second decode of the anchor's checkpoint, and it reproduces to the word.** 30.35% with 4,196 substitutions, 1,579 deletions and 337 insertions, every figure identical to the anchor's. Dispatched for a different purpose: it is the run that reported all four language tables byte-identical between stage 3's directory and stage 4's, which is what licensed pointing stage 10 at the former. The WER came free with it. **It carries no `valid_loss`** because it is a decode of a published checkpoint rather than a training run, which the schema requires of a `decode_only` entry -- an entry that copied the checkpoint's curve would read as this run's own measurement."
+    }
+  ],
   "spread": {
-    "runs": 1,
+    "runs": 2,
     "wer": [
+      30.35,
       30.35
     ],
     "points": 0.0,
-    "note": "**One reading of this configuration, so there is no spread yet and this field says so rather than implying stability.** The 31.77% sibling is not in it: that run decoded with `tgsmall` and this one with `tgmed`, so their difference would measure the grammar rather than run-to-run variation -- the same reason the dropout-on readings went to `superseded_runs` instead of here. `max_wer` is the anchor plus 2.95, just under the three-point cap `test_ledger.py` enforces and deliberately off the boundary; it tightens 36.9 to 33.3, bought by a better anchor rather than by a narrower band. Note `test_the_gate_covers_the_spread_it_recorded` is satisfied trivially while the spread is 0.00, so it is not protecting the gate at present."
+    "note": "**Two decode-only readings of one checkpoint, agreeing exactly, so 0.00 is now a statement rather than an absence.** It says the decode repeats -- which this project once assumed, then measured false, then fixed: before the dropout defect was found, two runs of one checkpoint on the same processor model differed on 766 of 1,089 utterances. What it is **not** is a measurement of training variation, which remains unmeasured on the conformer: both readings decode the same `best.pt`. Two end-to-end runs are what would measure that, and what could then tighten `max_wer` below its present 2.95 points."
   },
   "features": {
     "measured_at": "fbank, 80 dimensions",
