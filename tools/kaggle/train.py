@@ -355,6 +355,54 @@ def checkout_commit() -> bool:
     return True
 
 
+def refuse_a_cpu_session() -> bool:
+    """
+    Whether this session has the accelerator the dispatch asked for.
+
+    **A session without a GPU is the failure this exists to make
+    loud.** Kaggle hands out a CPU session when the weekly GPU quota is
+    spent, and nothing about it announces itself: `ranks()` returns
+    `NGPU` whatever is present, deliberately, so that a CPU session
+    still runs a smoke test. For a *training* dispatch that is the wrong
+    kindness. A conformer costs about 2.0 minutes an epoch on a T4 and
+    20 to 70 on four CPU cores, so a 60-epoch run cannot finish inside
+    Kaggle's 12-hour session limit -- it would be killed partway, having
+    spent a session and produced no checkpoint and no reading, with the
+    only evidence a slow epoch line nobody was watching.
+
+    **It refuses rather than falling back to one epoch or to the CPU**,
+    for the reason `BenNevis.utils.platform` already gives about an
+    explicitly requested device: a run that asked for CUDA and quietly
+    got the CPU would waste hours before anyone noticed. `NGPU = 0`
+    means "every visible device" and so asks for nothing in particular;
+    it is left alone, which is what keeps a local or Colab CPU run
+    working.
+
+    Returns
+    -------
+    bool
+        True when the dispatch may proceed.
+    """
+    if NGPU <= 0:
+        return True
+    try:
+        import torch
+
+        count = torch.cuda.device_count()
+    except Exception as error:  # noqa: BLE001 -- treat any failure as none
+        report("FAIL", f"could not count the GPUs: {error}")
+        return False
+    if count >= NGPU:
+        return True
+    report(
+        "FAIL",
+        f"NGPU={NGPU} but this session has {count} CUDA device(s) -- "
+        "the GPU quota is probably spent. Refusing rather than training "
+        "on the CPU, which cannot finish inside a 12-hour session.",
+    )
+    return False
+
+
 def describe_host() -> None:
     """What the kernel was given, the way the nightly's host.log does."""
     print("=" * 72, flush=True)
@@ -1331,6 +1379,12 @@ def score_full(recipe: str, environment: dict, world: int) -> int:
 
 def main() -> int:
     describe_host()
+
+    # Before k2, the dependencies and a 458MB corpus: a session without
+    # the accelerator the dispatch asked for should cost seconds, not
+    # the twenty minutes of preparation that precede the first epoch.
+    if not refuse_a_cpu_session():
+        return 1
 
     if not install_k2():
         return 1
