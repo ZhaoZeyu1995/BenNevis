@@ -488,17 +488,56 @@ class TestTheModelNameReachesBothTheRecipeAndThePaths:
     def test_no_literal_rnnp_path_is_left_in_the_kernel(self):
         """
         The eleven places, asserted as an absence so that one
-        reintroduced later fails here rather than in a scored run. The
-        constant's own default is excluded: that is a default, not a
+        reintroduced later fails here rather than in a scored run.
+
+        **Read with `ast` rather than by lines, because the line scan
+        flagged a docstring explaining the defect.** A filter over text
+        cannot tell `rnnp` used as a path from `rnnp` named in prose
+        about why it must not be -- the "a filter over names wants the
+        whole name" family, which has now cost this project a `G.fst`
+        gate matching `LG.fst.txt`, a `--compile-fsts` flag reading as a
+        binary called `fsts`, and a `--model` scan matching its own
+        comment. Docstrings are prose; every other string constant is a
+        value, and `MODEL`'s own default is a default rather than a
         path.
         """
-        text = (REPO_ROOT / "tools" / "kaggle" / "train.py").read_text(encoding="utf-8")
+        import ast
+
+        source = (REPO_ROOT / "tools" / "kaggle" / "train.py").read_text(
+            encoding="utf-8"
+        )
+        tree = ast.parse(source)
+        docstrings = set()
+        for node in ast.walk(tree):
+            if isinstance(
+                node,
+                (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef),
+            ):
+                first = node.body[0] if node.body else None
+                if (
+                    isinstance(first, ast.Expr)
+                    and isinstance(first.value, ast.Constant)
+                    and isinstance(first.value.value, str)
+                ):
+                    docstrings.add(id(first.value))
+        default = {
+            id(node.value)
+            for node in tree.body
+            if isinstance(node, ast.Assign)
+            and isinstance(node.value, ast.Constant)
+            and any(
+                isinstance(target, ast.Name) and target.id == "MODEL"
+                for target in node.targets
+            )
+        }
         offenders = [
-            line.strip()
-            for line in text.splitlines()
-            if "rnnp" in line
-            and not line.strip().startswith("#")
-            and 'MODEL = "rnnp"' not in line
+            node.value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Constant)
+            and isinstance(node.value, str)
+            and "rnnp" in node.value
+            and id(node) not in docstrings
+            and id(node) not in default
         ]
         assert not offenders, offenders
 
@@ -984,3 +1023,124 @@ class TestItRefusesASessionWithoutTheGpuItAskedFor:
             "the GPU check runs after the k2 install, so a session without "
             "one still pays for the preparation"
         )
+
+
+class TestTheTopologyReachesEveryInvocation:
+    """
+    **`--topos` reached one of the two `run.sh` calls, which confined
+    this kernel to `ctc`.**
+
+    `training_command` passed `--topos ${TOPOS}` and
+    `preparation_command` passed none, so stage 3 -- `prepare_topo.sh`,
+    which writes `data/lang_<topo>` -- built whatever `run.sh` defaults
+    to. On mini-librispeech that is `ctc`, so the two coincided for one
+    value of `TOPOS` and for no other: a dispatch of `2state` would have
+    prepared `data/lang_ctc` and trained against `data/lang_2state`.
+
+    That is run 47208675051's defect exactly, which `CLAUDE.md` records
+    as "a recipe flag reaching one call" -- and it is the same shape the
+    sibling class was written for after `--lm` did it. The lesson the
+    two share is that a flag is not wired until **every** invocation has
+    it, and that the way to check is to ask the module for its
+    invocations rather than to list them.
+    """
+
+    @staticmethod
+    def invocations(kernel):
+        return {
+            "preparation": kernel.preparation_command(),
+            "training": kernel.training_command(1),
+        }
+
+    def test_both_calls_are_found(self, kernel):
+        found = self.invocations(kernel)
+        assert len(found) == 2
+        for name, command in found.items():
+            assert command[0] == "./run.sh", name
+
+    def test_every_call_names_a_topology(self, kernel, monkeypatch):
+        monkeypatch.setattr(kernel, "TOPOLOGIES", ())
+        monkeypatch.setattr(kernel, "TOPOS", "2state")
+        for name, command in self.invocations(kernel).items():
+            assert "--topos" in command, f"{name} names no topology"
+            named = command[command.index("--topos") + 1].split()
+            assert "2state" in named, f"{name} prepares {named} instead"
+
+    def test_the_preparation_builds_every_topology_of_a_campaign(
+        self, kernel, monkeypatch
+    ):
+        """
+        The language directories are built once and read by each
+        training call in turn, so the preparation must name all of them
+        -- and the training calls must name exactly one each, or
+        `exp/<model>-<topo>` would hold a model trained on several.
+        """
+        planned = ("ctc", "2state", "mmictc-1")
+        monkeypatch.setattr(kernel, "TOPOLOGIES", planned)
+        prepared = kernel.preparation_command()
+        named = prepared[prepared.index("--topos") + 1].split()
+        assert sorted(named) == sorted(planned), named
+        for topo in planned:
+            monkeypatch.setattr(kernel, "TOPOS", topo)
+            command = kernel.training_command(1)
+            assert command[command.index("--topos") + 1] == topo
+
+    def test_a_single_topology_dispatch_is_unchanged(self, kernel, monkeypatch):
+        # `TOPOLOGIES` empty must behave exactly as before it existed,
+        # since every dispatch on record did.
+        monkeypatch.setattr(kernel, "TOPOLOGIES", ())
+        monkeypatch.setattr(kernel, "TOPOS", "ctc")
+        assert kernel.topologies() == ("ctc",)
+        prepared = kernel.preparation_command()
+        assert prepared[prepared.index("--topos") + 1] == "ctc"
+
+    def test_the_campaign_wins_over_the_single_value(self, kernel, monkeypatch):
+        monkeypatch.setattr(kernel, "TOPOS", "ctc")
+        monkeypatch.setattr(kernel, "TOPOLOGIES", ("2state", "mmictc"))
+        assert kernel.topologies() == ("2state", "mmictc")
+
+    def test_recipe_options_still_reach_both(self, kernel, monkeypatch):
+        # The sibling class's property, re-checked here because
+        # `preparation_command` was rewritten: `*RECIPE_OPTS` must still
+        # be spread into it, and `--topos` must not have displaced it.
+        monkeypatch.setattr(kernel, "RECIPE_OPTS", ("--speed_perturb", "true"))
+        for name, command in self.invocations(kernel).items():
+            assert "--speed_perturb" in command, name
+            assert command[command.index("--speed_perturb") + 1] == "true"
+
+    def test_main_loops_and_does_not_stop_on_one_failure(self, kernel):
+        """
+        Structural, because the loop lives in `main` -- several hundred
+        lines that install k2 and train a recipe, with no seam to call.
+
+        Two properties: `main` iterates `topologies()` and calls
+        `train_predict_score` inside that loop, and it does **not**
+        return early on a nonzero outcome. A campaign that abandoned the
+        remaining topologies on one failure would turn a single bad
+        topology into seven missing measurements, and the session is the
+        scarce thing.
+        """
+        import ast
+        from pathlib import Path
+
+        tree = ast.parse(Path(kernel.__file__).read_text(encoding="utf-8"))
+        main = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "main"
+        )
+        loops = [node for node in ast.walk(main) if isinstance(node, ast.For)]
+        campaign = [
+            loop
+            for loop in loops
+            if any(
+                isinstance(call, ast.Call)
+                and isinstance(call.func, ast.Name)
+                and call.func.id == "train_predict_score"
+                for call in ast.walk(loop)
+            )
+        ]
+        assert campaign, "main does not call train_predict_score in a loop"
+        assert not any(
+            isinstance(node, ast.Return) for node in ast.walk(campaign[0])
+        ), "the campaign loop returns early, so one failure loses the rest"

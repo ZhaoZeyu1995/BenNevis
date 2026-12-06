@@ -82,6 +82,27 @@ PINNED_TORCH = "2.11.0"
 REPOSITORY = "https://github.com/ZhaoZeyu1995/BenNevis"
 RECIPE = "egs/yesno/asr"
 TOPOS = "ctc"
+
+#: Every topology this dispatch should train, in order. Empty means
+#: `TOPOS` alone, which is what every dispatch so far has done.
+#:
+#: **This exists because the topology zoo is the project's distinctive
+#: contribution and seven of its eight members have never been measured
+#: on mini-librispeech.** `CLAUDE.md` records the reason -- "at 36
+#: minutes an epoch the other seven topologies have never been trained
+#: on this corpus" -- and a conformer costs about 2.0 minutes an epoch
+#: on a T4, so the cost argument is gone and the measurement is a
+#: campaign rather than a research project.
+#:
+#: One session, not one per topology: Kaggle has no cache, so each
+#: dispatch re-downloads a 458MB corpus and rebuilds the language
+#: directories. The preparation is shared and the per-topology work is
+#: sequential, so a session killed at its 12-hour limit has **complete**
+#: results for the topologies it finished -- the same reason the
+#: determinisation probe writes each row as it lands rather than at the
+#: end, three measurements in this project having already been lost to a
+#: job that died with its results only in a log.
+TOPOLOGIES: Tuple[str, ...] = ()
 MAX_EPOCHS = 20
 
 #: Which set to predict and decode, when `PREDICT` is on. Named rather
@@ -418,6 +439,17 @@ def describe_host() -> None:
     print("=" * 72, flush=True)
 
 
+def topologies() -> Tuple[str, ...]:
+    """
+    The topologies this dispatch runs, in order.
+
+    `TOPOLOGIES` when it is set and `(TOPOS,)` otherwise, so a dispatch
+    that names one topology behaves exactly as it did before this
+    existed.
+    """
+    return TOPOLOGIES or (TOPOS,)
+
+
 def training_command(world: int) -> List[str]:
     """
     How stage 5 is invoked, as an argument list.
@@ -468,12 +500,30 @@ def preparation_command() -> List[str]:
     perturbation acts in -- and giving `RECIPE_OPTS` to the training call
     alone would perturb nothing while training as though it had.
 
+    **It passes `--topos` too, and not passing it was a defect that
+    confined this kernel to `ctc`.** Stage 3 is `prepare_topo.sh`, which
+    writes `data/lang_<topo>`; with no flag it built whatever `run.sh`
+    defaults to -- `ctc` on mini-librispeech -- while
+    `training_command` asked for `data/lang_${TOPOS}`. Those coincide
+    for `ctc` alone, so `TOPOS` was a setting that silently worked for
+    one value: exactly run 47208675051's shape, a recipe flag reaching
+    one invocation of two. It passes **every** topology of the campaign,
+    because the language directories are built once and reused by each
+    training call in turn.
+
     Returns
     -------
     List[str]
         The argument list, never a shell string.
     """
-    return ["./run.sh", "--stop_stage", "3", *RECIPE_OPTS]
+    return [
+        "./run.sh",
+        "--stop_stage",
+        "3",
+        "--topos",
+        " ".join(topologies()),
+        *RECIPE_OPTS,
+    ]
 
 
 def predict_command(world: int) -> List[str]:
@@ -1377,6 +1427,103 @@ def score_full(recipe: str, environment: dict, world: int) -> int:
     return 1
 
 
+def train_predict_score(recipe: str, environment: dict, world: int) -> int:
+    """
+    Train one topology, then predict, decode and score it.
+
+    **One topology, and the loop is outside**, so a campaign publishes
+    each result as it lands. A session killed at Kaggle's 12-hour limit
+    then has complete readings for the topologies it finished rather
+    than a log full of eight half-measurements -- the rule the
+    determinisation probe already follows, three measurements in this
+    project having been lost to a job that died with its results only in
+    a log.
+
+    It reads the module-level `TOPOS`, which `main` sets per iteration.
+    That is a mutable global and it is the smaller risk: the paths this
+    kernel builds are derived from `TOPOS` in two dozen places, and
+    threading a parameter through all of them is the refactor whose
+    mistakes look like `exp/<model>-<one topology>` holding another's
+    WER -- the defect `CLAUDE.md` records from the eleven hardcoded
+    `rnnp` paths, where "a WER that looks like a result belongs to
+    another model".
+
+    Arguments
+    ---------
+    recipe: str
+        The recipe directory inside the checkout.
+    environment: dict
+        The environment the recipe runs under.
+    world: int
+        How many ranks to train with.
+
+    Returns
+    -------
+    int
+        Nonzero when this topology failed or missed its gate.
+    """
+    started = time.time()
+    world = ranks()
+    report(
+        "ranks",
+        f"{world} -- the recipes default to one because no CI tier has a "
+        f"GPU"
+        + (
+            "; with more than one the effective batch grows and the steps "
+            "an epoch fall, so this curve is not comparable with the "
+            "single-rank CI run's"
+            if world > 1
+            else ""
+        ),
+    )
+    status = run(
+        training_command(world),
+        cwd=recipe,
+        env=environment,
+    )
+    elapsed = time.time() - started
+    if status:
+        report("FAIL", f"training failed after {elapsed:.0f}s")
+        return 1
+    report(
+        "OK",
+        f"trained {TOPOS} for {MAX_EPOCHS} epochs in {elapsed:.0f}s "
+        f"({elapsed / MAX_EPOCHS:.1f}s an epoch)",
+    )
+
+    # The loss curve, which is the thing worth reading: it says the model
+    # learned rather than merely that the process exited zero.
+    log = os.path.join(recipe, "exp", f"{MODEL}-{TOPOS}", "train.log")
+    if os.path.isfile(log):
+        with open(log, "r", encoding="utf-8", errors="replace") as handle:
+            epochs = [line.strip() for line in handle if "valid loss" in line]
+        print("\n".join(epochs[-25:]), flush=True)
+        report("epochs logged", str(len(epochs)))
+    else:
+        report("NOTE", f"no training log at {log}")
+
+    keep_checkpoint(recipe)
+
+    if not PREDICT:
+        return 0
+    if not predict(recipe, environment):
+        return 1
+
+    # The WER first and the sweep second, deliberately. The sweep decodes
+    # 64 utterances four times to measure shard scaling; the score decodes
+    # all of them once to produce the number. If the session is cut short
+    # -- Kaggle's limit, or a lost GPU -- the thing worth having is the
+    # WER, and three measurements in this project have been lost to a job
+    # that died with its results still ahead of it.
+
+    status = 0
+    if SCORE:
+        status = score_full(recipe, environment, world)
+    if not SWEEP_NJ:
+        return status
+    return sweep(recipe, environment) or status
+
+
 def main() -> int:
     describe_host()
 
@@ -1443,7 +1590,6 @@ def main() -> int:
         return 1
     report("OK", f"stages 0 to 3 in {time.time() - started:.0f}s, with no Kaldi")
 
-    started = time.time()
     world = ranks()
     report(
         "ranks",
@@ -1457,51 +1603,27 @@ def main() -> int:
             else ""
         ),
     )
-    status = run(
-        training_command(world),
-        cwd=recipe,
-        env=environment,
-    )
-    elapsed = time.time() - started
-    if status:
-        report("FAIL", f"training failed after {elapsed:.0f}s")
-        return 1
-    report(
-        "OK",
-        f"trained {TOPOS} for {MAX_EPOCHS} epochs in {elapsed:.0f}s "
-        f"({elapsed / MAX_EPOCHS:.1f}s an epoch)",
-    )
 
-    # The loss curve, which is the thing worth reading: it says the model
-    # learned rather than merely that the process exited zero.
-    log = os.path.join(recipe, "exp", f"{MODEL}-{TOPOS}", "train.log")
-    if os.path.isfile(log):
-        with open(log, "r", encoding="utf-8", errors="replace") as handle:
-            epochs = [line.strip() for line in handle if "valid loss" in line]
-        print("\n".join(epochs[-25:]), flush=True)
-        report("epochs logged", str(len(epochs)))
-    else:
-        report("NOTE", f"no training log at {log}")
-
-    keep_checkpoint(recipe)
-
-    if not PREDICT:
-        return 0
-    if not predict(recipe, environment):
-        return 1
-
-    # The WER first and the sweep second, deliberately. The sweep decodes
-    # 64 utterances four times to measure shard scaling; the score decodes
-    # all of them once to produce the number. If the session is cut short
-    # -- Kaggle's limit, or a lost GPU -- the thing worth having is the
-    # WER, and three measurements in this project have been lost to a job
-    # that died with its results still ahead of it.
-    status = 0
-    if SCORE:
-        status = score_full(recipe, environment, world)
-    if not SWEEP_NJ:
-        return status
-    return sweep(recipe, environment) or status
+    # One topology at a time, each published before the next begins.
+    # `TOPOS` is rebound rather than passed because two dozen paths are
+    # derived from it; see `train_predict_score`.
+    global TOPOS
+    planned = topologies()
+    if len(planned) > 1:
+        report("campaign", " ".join(planned))
+    worst = 0
+    for index, topo in enumerate(planned, start=1):
+        TOPOS = topo
+        if len(planned) > 1:
+            report("topology", f"{index} of {len(planned)}: {topo}")
+        outcome = train_predict_score(recipe, environment, world)
+        if outcome:
+            worst = outcome
+            # A topology that fails does not stop the campaign: the
+            # others are independent measurements and the session is the
+            # scarce thing.
+            report("NOTE", f"{topo} returned {outcome}; continuing")
+    return worst
 
 
 if __name__ == "__main__":
