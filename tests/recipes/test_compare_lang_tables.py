@@ -59,6 +59,11 @@ DEFAULTS = {
     # `TABLES` grew -- a fixture that omits an input makes a code path
     # untestable, and this project has paid for that three times.
     "k2/phones.txt": "AH0 0\nSIL 1\n",
+    # Alignment's two. `L.fst` is binary in a real directory; bytes are
+    # bytes to a digest, so a short stand-in is honest here and the
+    # nightly compares the real 33MB one.
+    "k2/topo.yaml": "tokens:\n  - <blk>\n  - AH0\n",
+    "L.fst": "0\t1\t1\t1\n1\n",
 }
 
 
@@ -90,7 +95,14 @@ class TestItCanFail:
     def test_a_differing_table_is_reported(self, tool, tmp_path, table):
         ours = lang(tmp_path, "lang_ctc", **DEFAULTS)
         changed = dict(DEFAULTS)
-        changed[table] = DEFAULTS[table].replace(" 1\n", " 2\n")
+        # **Appended rather than substituted.** This was
+        # `.replace(" 1\n", " 2\n")`, which silently did nothing for
+        # `k2/topo.yaml` and `L.fst` -- neither contains that text -- so
+        # the parametrised case compared two identical directories and
+        # asserted a difference. A mutation that depends on the
+        # fixture's content stops being a mutation the moment the
+        # fixture grows.
+        changed[table] = DEFAULTS[table] + "EXTRA\n"
         theirs = lang(tmp_path, "lang_test_tgmed_ctc", **changed)
         problems = tool.compare(ours, theirs)
         assert len(problems) == 1, problems
@@ -142,67 +154,87 @@ class TestItCanFail:
 
 
 class TestWhatItCompares:
-    def test_it_compares_what_a_k2_decode_reads(self, tool):
-        # Exactly the three files `decode_k2.py` takes from a language
-        # directory. Comparing more would fail on `G.fst`, which is
-        # Kaldi's and which our lane never reads; comparing fewer would
-        # license the switch on less than the decode depends on.
-        assert set(tool.TABLES) == {
-            "words.txt",
-            "phones.txt",
-            "k2/tokens.txt",
-            "k2/phones.txt",
-        }
+    #: Alignment's two, which the decode does not read. `bin/align.py`
+    #: builds `Lang(..., load_topo=True, load_lexicon=True)`:
+    #: `load_topo` expands `k2/topo.yaml`, and the lexicon is reached
+    #: through `L.fst` -- the one file both directories hold, which is
+    #: what makes the comparison possible at all.
+    ALIGNMENT = ("k2/topo.yaml", "L.fst")
 
-    def test_it_covers_every_file_the_decode_reads(self, tool):
+    def test_the_decodes_reads_are_all_covered(self, tool):
         """
-                **The premise, read off the code rather than restated.**
+        Every file `decode_k2.py` takes from the language directory must
+        be compared, or the switch #187 took rests on less than the
+        decode depends on. A subset rather than equality now, because
+        `TABLES` also carries alignment's inputs.
+        """
+        assert self.decode_reads() <= set(tool.TABLES), (
+            f"the decode reads {sorted(self.decode_reads() - set(tool.TABLES))} "
+            "which the comparison does not cover"
+        )
 
-                The first version of this asserted `"Lang" in source` with an
-                `or` beside it, which is not far off a tautology -- and it
-                failed, because `decode_k2.py` does not go through `Lang` at
-                all. Worth recording: a test written to confirm an assumption
-                found the assumption wrong, and would have passed either way
-                had the `or` been satisfied.
+    def test_alignments_reads_are_covered(self, tool):
+        """
+        **Why these two and not the other three.** `Lang` reaches the
+        lexicon by one of three routes -- the `k2/L_inv.pt` cache, then
+        `k2/L.fst.txt` in pure Python, then `fstprint L.fst` with a
+        warning. `k2/L_inv.pt` is a cache this project writes, and
+        `k2/L.fst.txt` exists in stage 3's directory and **not** in
+        stage 4's, whose `prepare_topo.sh` call passes no `--lexicon`.
+        So neither can be compared byte for byte across the two, and
+        `L.fst` -- which both hold, copied from stage 1 -- is what makes
+        the two routes provably one lexicon.
+        """
+        assert set(self.ALIGNMENT) <= set(tool.TABLES)
 
-        What the decode really reads is `lang_dir / "words.txt"` and,
-                through `build_graph`, `phones.txt`, `k2/tokens.txt` and
-                `k2/phones.txt`. **This test found the fourth**: the comparator
-                listed three, and `k2/phones.txt` -- the k2 variant's output
-                side -- was missing, because `lang_dir / "k2" / "phones.txt"`
-                is a two-part path that a naive scan reads as the directory
-                `k2`. A comparison covering three files of four would have
-                licensed deleting Kaldi's lane on less than the decode
-                depends on.
+    def test_no_table_is_compared_that_nothing_reads(self, tool):
+        """
+        The other direction, so `TABLES` cannot grow an entry no
+        consumer wants -- which would fail a comparison for a file
+        BenNevis does not care about and teach everyone to loosen the
+        gate.
+        """
+        extra = set(tool.TABLES) - self.decode_reads() - set(self.ALIGNMENT)
+        assert not extra, f"compared but read by nothing: {sorted(extra)}"
+
+    def test_alignment_goes_through_lang_with_both_loads(self):
+        """
+        The premise of `ALIGNMENT`, read off the code. If `align.py`
+        stops loading the topology or the lexicon, or starts reading a
+        file directly, these two entries are no longer what it needs.
+        """
+        source = (REPO_ROOT / "BenNevis" / "bin" / "align.py").read_text(
+            encoding="utf-8"
+        )
+        assert "load_topo=True" in source, "align.py no longer loads a topology"
+        assert "load_lexicon=True" in source, "align.py no longer loads a lexicon"
+
+    @staticmethod
+    def decode_reads():
+        """
+        Every language-directory file `decode_k2.py` and `pipeline.py`
+        read, found with `re` over their source.
+
+        Two-part paths first, so `lang_dir / "k2" / "phones.txt"` is one
+        name rather than the directory `k2` -- which is how the first
+        version of this missed `k2/phones.txt` and found the comparator
+        incomplete.
         """
         import re
 
         names = set()
         for module in ("run/decode_k2.py", "decode/pipeline.py"):
             source = (REPO_ROOT / "BenNevis" / module).read_text(encoding="utf-8")
-            # Two-part paths first, so `lang_dir / "k2" / "phones.txt"`
-            # is read as one name rather than as the directory `k2` --
-            # which is how the first version of this test missed
-            # `k2/phones.txt` and found the comparator incomplete.
             pairs = re.findall(r'lang_dir / "([^"]+)" / "([^"]+)"', source)
             names |= {"/".join(pair) for pair in pairs}
             singles = set(re.findall(r'lang_dir / "([^"]+)"', source))
             names |= {
                 name for name in singles if not any(name == pair[0] for pair in pairs)
             }
-            # `lang_dir / args.variant / "tokens.txt"` -- the variant is
-            # `k2` by default and is what `TABLES` records.
             if re.search(r'lang_dir / args\.variant / "tokens\.txt"', source):
                 names.add("k2/tokens.txt")
         assert names, "no language-directory reads found; re-read this test"
-        # `tool.TABLES` imported rather than scraped: the first version
-        # regexed the comparator's source and picked up a path quoted
-        # inside a *comment* -- the fourth prose-for-value collision in
-        # this session. Do not regex what you can import.
-        assert names == set(tool.TABLES), (
-            f"the decode reads {sorted(names)} but the comparison covers "
-            f"{sorted(tool.TABLES)}"
-        )
+        return names
 
 
 class TestDiscovery:
