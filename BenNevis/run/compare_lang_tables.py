@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """
-Check that two language directories agree on the tables a decode reads.
+Check that two language directories agree on what BenNevis reads.
 
 **This exists to license deleting Kaldi's decoding lane, and it is a
 measurement rather than an argument.**
 
-`run/decode_k2.py` reads four files from the language directory it is
-given -- `words.txt`, `phones.txt`, `k2/tokens.txt` and `k2/phones.txt`
--- and builds
-everything else itself from the lexicon and the ARPA. The recipe hands
-it `data/lang_test_<lm>_<topo>`, which **stage 4 builds with OpenFST**,
-while `tools/kaggle/train.py` hands it `data/lang_<topo>` from stage 3
-and decodes perfectly well. So our lane's only dependency on Kaldi's
-lane is one argument, and severing it is the last thing between the
-recipe and a Kaldi-free decode.
+Two consumers read a language directory, and between them they take six
+files. `run/decode_k2.py` takes four -- `words.txt`, `phones.txt`,
+`k2/tokens.txt` and `k2/phones.txt` -- and builds everything else
+itself from the lexicon and the ARPA. `bin/align.py` takes
+`k2/topo.yaml` and the lexicon, which it reaches through `L.fst`.
+
+Both are handed `data/lang_test_<lm>_<topo>`, which **stage 4 builds
+with OpenFST**, while `tools/kaggle/train.py` hands the decode
+`data/lang_<topo>` from stage 3 and it works -- the conformer's 31.77%
+came that way. Stage 10 moved to stage 3's directory in #187 on this
+comparison's own reading; **stages 8 and 9 have not**, and they are now
+the only reason stage 4 cannot be made optional.
 
 The construction says the two agree: `prepare_graph.sh` runs stage 3's
 own `prepare_topo.sh` into its destination, from
@@ -35,8 +38,8 @@ nightly runs this while **both** directories still exist, and the
 switch is taken on a reading.
 
 It compares bytes, not contents parsed and re-serialised: these are
-symbol tables, every byte of them is an integer a checkpoint is only
-valid against, and a difference of any kind is a real difference.
+symbol tables and FSTs, every byte of them an integer a checkpoint is
+only valid against, and a difference of any kind is a real difference.
 
 Authors:
     * Zeyu Zhao (The University of Edinburgh) 2026
@@ -64,6 +67,29 @@ TABLES: Tuple[str, ...] = (
     # Kaldi's lane has to cover every file the decode reads, and three
     # of four is the shape of gate this project keeps having to fix.
     "k2/phones.txt",
+    # **Alignment's input, not the decode's.** `bin/align.py` builds
+    # `Lang(..., load_topo=True, load_lexicon=True)`, and `load_topo`
+    # expands this rather than reading `k2/T.fst` -- which is what lets
+    # the training path manage without OpenFST. Stages 8 and 9 read
+    # `data/lang_test_<lm>_<topo>` today, so they are the reason stage
+    # 4 cannot yet be made optional, and this is one of the two things
+    # that must agree before they can be moved.
+    "k2/topo.yaml",
+    # And `L.fst` itself, which is the other. Both directories hold a
+    # copy of stage 1's: `prepare_topo.sh` copies its source, and
+    # stage 4's source is `format_lm.sh`'s copy of `data/lang_nosp`.
+    # It matters because `Lang` reads the lexicon by one of three
+    # routes -- the `k2/L_inv.pt` cache, then `k2/L.fst.txt` in pure
+    # Python, then `fstprint L.fst` with a warning -- and **stage 4's
+    # directory has no `k2/L.fst.txt`**, its `prepare_topo.sh` call
+    # passing no `--lexicon`. So alignment there takes the third route
+    # and needs OpenFST, which `prepare_topo.sh` announces in every
+    # run: "no --lexicon, so data/lang_test_tgmed_ctc/k2/L.fst.txt was
+    # not written and training will read L.fst through fstprint once".
+    # Identical `L.fst` bytes are what make the two routes read one
+    # lexicon, and so what licenses moving alignment to the directory
+    # that has the Python one.
+    "L.fst",
 )
 
 
