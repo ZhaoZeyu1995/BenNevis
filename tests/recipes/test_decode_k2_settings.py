@@ -399,6 +399,49 @@ class TestItReadsTheLanguageDirectoryStageThreeWrote:
                 "it still depends on OpenFST having run"
             )
 
+    @staticmethod
+    def align_calls(text):
+        """
+        Every `run/align.sh` invocation and its language directory.
+
+        Comments are stripped for the reason `stage_ten` strips them: a
+        scan for a command must look at the commands, and the comment
+        explaining this very switch names the directory being left
+        behind. That mistake has now been made five times in this piece
+        of work.
+        """
+        import re
+
+        commands = "\n".join(
+            line for line in text.splitlines() if not line.strip().startswith("#")
+        )
+        return re.findall(r"run/align\.sh[^\n]*?(data/lang\S*)", commands)
+
+    def test_alignment_reads_no_stage_four_directory(self):
+        """
+        **Alignment was the last thing needing OpenFST on a decode**, and
+        not through a graph: `Lang` falls back to `fstprint L.fst` when
+        `k2/L.fst.txt` is absent, and stage 4's directory has no
+        `k2/L.fst.txt` because its `prepare_topo.sh` call passes no
+        `--lexicon`. Stage 3's has one.
+
+        Licensed by run 47787009421, which reported all six files either
+        consumer reads byte-identical between the two directories --
+        `L.fst` included, which is the one that makes the Python route
+        and the `fstprint` route provably one lexicon.
+        """
+        for name, text in self.recipes():
+            if name not in self.SWITCHED:
+                continue
+            calls = self.align_calls(text)
+            assert calls, f"{name} invokes no alignment; re-read this test"
+            for directory in calls:
+                assert "lang_test_" not in directory, (
+                    f"{name} aligns against {directory}, a stage 4 directory, "
+                    "so alignment still needs OpenFST for its lexicon"
+                )
+                assert directory == "data/lang_${topo}", directory
+
     def test_it_reads_the_one_stage_three_writes(self):
         """
         And the same variable, not a literal: a topology spelled out here
