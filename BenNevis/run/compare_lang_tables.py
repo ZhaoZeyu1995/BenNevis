@@ -5,11 +5,15 @@ Check that two language directories agree on what BenNevis reads.
 **This exists to license deleting Kaldi's decoding lane, and it is a
 measurement rather than an argument.**
 
-Two consumers read a language directory, and between them they take six
-files. `run/decode_k2.py` takes four -- `words.txt`, `phones.txt`,
-`k2/tokens.txt` and `k2/phones.txt` -- and builds everything else
-itself from the lexicon and the ARPA. `bin/align.py` takes
-`k2/topo.yaml` and the lexicon, which it reaches through `L.fst`.
+Three consumers read a language directory, and between them they take
+seven files. `run/decode_k2.py` takes four -- `words.txt`,
+`phones.txt`, `k2/tokens.txt` and `k2/phones.txt` -- and builds
+everything else itself from the lexicon and the ARPA. `bin/align.py`
+adds `k2/topo.yaml` and the lexicon, which it reaches through `L.fst`.
+And **anything that builds a `Lang` at all** -- prediction and training
+included -- reads `phones/align_lexicon.int`, because
+`load_align_lexicon()` runs in `__init__` whatever `load_topo` and
+`load_lexicon` say.
 
 Both are handed `data/lang_test_<lm>_<topo>`, which **stage 4 builds
 with OpenFST**, while `tools/kaggle/train.py` hands the decode
@@ -90,6 +94,19 @@ TABLES: Tuple[str, ...] = (
     # lexicon, and so what licenses moving alignment to the directory
     # that has the Python one.
     "L.fst",
+    # **`Lang.__init__` reads this unconditionally, and the first
+    # version of this list missed it.** `load_align_lexicon()` is
+    # called for every `Lang`, whatever `load_topo` and `load_lexicon`
+    # are -- so prediction, alignment and training all read it, and
+    # #189 switched alignment to stage 3's directory on a comparison
+    # that did not cover it.
+    #
+    # CLAUDE.md already names this file as the under-gated one: "the
+    # one file the *training* path reads is ungated on the one corpus
+    # that could gate it", because mini-librispeech's capture records
+    # the dictionary and not this. So covering it here closes a gap the
+    # capture could not, as well as correcting an omission of mine.
+    "phones/align_lexicon.int",
 )
 
 
