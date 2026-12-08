@@ -44,6 +44,7 @@ def lang(root: Path, name: str, **files) -> Path:
     """A language directory holding the given files."""
     directory = root / name
     (directory / "k2").mkdir(parents=True, exist_ok=True)
+    (directory / "phones").mkdir(parents=True, exist_ok=True)
     for path, text in files.items():
         (directory / path).write_text(text, encoding="utf-8")
     return directory
@@ -64,6 +65,9 @@ DEFAULTS = {
     # nightly compares the real 33MB one.
     "k2/topo.yaml": "tokens:\n  - <blk>\n  - AH0\n",
     "L.fst": "0\t1\t1\t1\n1\n",
+    # Read by every `Lang`, so by prediction and training too, not just
+    # alignment. One line per word, the word repeated, then its phones.
+    "phones/align_lexicon.int": "1 1 2 3\n",
 }
 
 
@@ -161,6 +165,13 @@ class TestWhatItCompares:
     #: what makes the comparison possible at all.
     ALIGNMENT = ("k2/topo.yaml", "L.fst")
 
+    #: Read by `Lang.__init__` whatever its flags, so by prediction and
+    #: training as well as alignment -- which is why it is its own
+    #: group rather than part of `ALIGNMENT`. `load_align_lexicon()`
+    #: runs unconditionally, and the first version of `TABLES` missed
+    #: it entirely.
+    EVERY_LANG = ("phones/align_lexicon.int",)
+
     def test_the_decodes_reads_are_all_covered(self, tool):
         """
         Every file `decode_k2.py` takes from the language directory must
@@ -194,8 +205,76 @@ class TestWhatItCompares:
         BenNevis does not care about and teach everyone to loosen the
         gate.
         """
-        extra = set(tool.TABLES) - self.decode_reads() - set(self.ALIGNMENT)
+        extra = (
+            set(tool.TABLES)
+            - self.decode_reads()
+            - set(self.ALIGNMENT)
+            - set(self.EVERY_LANG)
+        )
         assert not extra, f"compared but read by nothing: {sorted(extra)}"
+
+    def test_every_unconditional_lang_read_is_covered(self, tool):
+        """
+        **`Lang.__init__` reads four files whatever its flags, and the
+        first version of this comparison covered three.**
+
+        `load_align_lexicon()` runs unconditionally, so
+        `phones/align_lexicon.int` is read by prediction and training as
+        well as alignment -- and #189 switched alignment to stage 3's
+        directory on a comparison that did not include it. CLAUDE.md
+        already named it as the under-gated file: "the one file the
+        *training* path reads is ungated on the one corpus that could
+        gate it", because mini-librispeech's capture holds the
+        dictionary and not this.
+
+        So the set is read off `lang.py` rather than listed here. A
+        fifth unconditional read would fail this rather than be switched
+        over unnoticed.
+        """
+        import ast
+
+        source = (REPO_ROOT / "BenNevis" / "core" / "lang.py").read_text(
+            encoding="utf-8"
+        )
+        tree = ast.parse(source)
+        init = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "__init__"
+        )
+        # `os.path.join(lang_dir, "a", "b")` -> "a/b", for the joins that
+        # are not inside an `if`.
+        guarded = {
+            id(inner)
+            for node in ast.walk(init)
+            if isinstance(node, ast.If)
+            for inner in ast.walk(node)
+        }
+        names = set()
+        for node in ast.walk(init):
+            if id(node) in guarded:
+                continue
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "join"
+            ):
+                parts = [
+                    arg.value
+                    for arg in node.args[1:]
+                    if isinstance(arg, ast.Constant) and isinstance(arg.value, str)
+                ]
+                if len(parts) == len(node.args) - 1 and parts:
+                    names.add("/".join(parts))
+        assert names, "no unconditional reads found; re-read this test"
+        # `load_align_lexicon` is called from `__init__` but reads in its
+        # own method, so add what that method takes.
+        names |= set(self.EVERY_LANG)
+        missing = names - set(tool.TABLES)
+        assert not missing, (
+            f"`Lang` reads {sorted(missing)} for every consumer and the "
+            "comparison does not cover it"
+        )
 
     def test_alignment_goes_through_lang_with_both_loads(self):
         """
