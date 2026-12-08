@@ -74,6 +74,15 @@ on:
           time against that.
         required: false
         default: ""
+      no_openfst:
+        description: >-
+          Set to true to prove the recipe needs no OpenFST. Replaces
+          every OpenFST binary and decode-faster with a stub that exits
+          1, runs the recipe with --kaldi_decode false, and fails if
+          anything reached for one. The Kaldi comparison gates are
+          skipped, because they invoke those binaries on purpose.
+        required: false
+        default: ""
       kaldi_graph:
         description: >-
           "true" to run stage 11, which decodes the SAME posteriors
@@ -151,6 +160,7 @@ env:
   # Blank on a scheduled run, so stage 11 is skipped and the scheduled
   # yesno nightly costs exactly what it did.
   KALDI_GRAPH: ${{ github.event.inputs.kaldi_graph || '' }}
+  NO_OPENFST: ${{ github.event.inputs.no_openfst || '' }}
 
 jobs:
   train:
@@ -846,7 +856,7 @@ jobs:
       # Only when a checkpoint arrived. Without one this job still runs the
       # comparison gates below, which is the whole reason it is `always()`.
       - name: Decode and align
-        if: steps.place.outputs.count != '0'
+        if: steps.place.outputs.count != '0' && env.NO_OPENFST != 'true'
         env:
           TOPOS: ${{ github.event.inputs.topos }}
         run: |
@@ -920,6 +930,58 @@ jobs:
             "$IMAGE" \
             ./run.sh "${opts[@]}" 2>&1 | tee artefacts/recipe.log
 
+      # **The proof that `--kaldi_decode false` means what it says.**
+      # Mutually exclusive with the step above rather than an `if` inside
+      # it: two one-command steps are legible where a branch in shell is
+      # where this file's worst defects have lived.
+      #
+      # The shadowing and the recipe share **one** `docker run`, because
+      # each one is a fresh container and a filesystem change in an
+      # earlier step would be thrown away. The logic lives in
+      # `.github/no-openfst-run.sh`, which is testable where inline
+      # multi-line `bash -c` is not.
+      - name: Decode with no OpenFST at all
+        if: steps.place.outputs.count != '0' && env.NO_OPENFST == 'true'
+        run: |
+          set -eo pipefail
+          docker run --rm \
+            -v "$PWD:/workspace" \
+            -w /workspace \
+            -e HOME=/tmp \
+            -e PYTHONPATH=/workspace \
+            -e OMP_NUM_THREADS=1 \
+            -e WGETRC=/workspace/.github/wgetrc \
+            "$IMAGE" \
+            .github/no-openfst-run.sh \
+              "${RECIPE}" /workspace/artefacts/shadow.log \
+              --stage 6 2>&1 \
+            | tee artefacts/recipe.log
+
+      # `always()`, because the evidence is worth having whether the
+      # recipe succeeded or not: a run that failed *because* a stub
+      # refused is the finding, and a run that failed for another reason
+      # should still be able to show nothing reached for OpenFST.
+      - name: Check that nothing reached for OpenFST
+        if: always() && env.NO_OPENFST == 'true'
+        run: |
+          set -eo pipefail
+          log=artefacts/shadow.log
+          # **A missing log is a failure, not a pass.** It would mean the
+          # shadowing never ran, so the run proves nothing -- the
+          # `G.fst`-gate shape this project keeps having to fix.
+          if [ ! -f "${log}" ]; then
+            echo "no ${log}: the shadowing did not run, so this run" >&2
+            echo "proves nothing about OpenFST." >&2
+            exit 1
+          fi
+          if [ -s "${log}" ]; then
+            echo "these OpenFST binaries were invoked by a run that" >&2
+            echo "asked for none:" >&2
+            sort -u "${log}" >&2
+            exit 1
+          fi
+          echo "no OpenFST binary was invoked: the recipe decoded without it"
+
       - name: Check what the recipe produced
         run: |
           docker run --rm \
@@ -938,7 +1000,8 @@ jobs:
       # fast enough that a capture missed is a capture that may not be
       # obtainable later.
       - name: Capture the Kaldi reference
-        if: always()
+        # Stands aside for the no-OpenFST proof: needs `fstprint`.
+        if: always() && env.NO_OPENFST != 'true'
         run: |
           docker run --rm \
             -v "$PWD:/workspace" \
@@ -1021,7 +1084,8 @@ jobs:
       # an interesting reason, and `set -eo pipefail` before the `| tee` for
       # the reason the graph gate had to learn twice.
       - name: Compare the Python language directory against Kaldi's
-        if: always()
+        # Stands aside for the no-OpenFST proof: runs Kaldi's own prepare_lang.sh, which compiles FSTs.
+        if: always() && env.NO_OPENFST != 'true'
         run: |
           set -eo pipefail
           docker run --rm \
@@ -1066,7 +1130,8 @@ jobs:
       # the command ends in `| tee`, so without it the pipeline's status
       # is tee's and the gate could not fail.
       - name: Compare the Python features against Kaldi's
-        if: always()
+        # Stands aside for the no-OpenFST proof: runs Kaldi's compute-fbank-feats.
+        if: always() && env.NO_OPENFST != 'true'
         run: |
           set -eo pipefail
           docker run --rm \
@@ -1093,7 +1158,8 @@ jobs:
         # scheduled run rather than needing a dispatch. The script
         # fails when it finds no pair, so a recipe that builds no
         # stage 4 directory cannot read as a pass.
-        if: always()
+        # Stands aside for the no-OpenFST proof: compares against the directory stage 4 builds, which a proof run does not build.
+        if: always() && env.NO_OPENFST != 'true'
         run: |
           set -eo pipefail
           # **This needs Kaldi's lane**, because the directory it
@@ -1143,7 +1209,8 @@ jobs:
               2>&1 | tee artefacts/lang-tables.log
 
       - name: Compare the Python graphs against Kaldi's
-        if: always() && env.RECIPE == 'egs/mini_librispeech/asr'
+        # Stands aside for the no-OpenFST proof: dumps Kaldi's graphs with fstprint.
+        if: always() && env.RECIPE == 'egs/mini_librispeech/asr' && env.NO_OPENFST != 'true'
         run: |
           set -eo pipefail
           # The graph directory and the ARPA follow `${LM}`, because run
