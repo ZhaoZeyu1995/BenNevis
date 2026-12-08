@@ -466,6 +466,94 @@ class TestItReadsTheLanguageDirectoryStageThreeWrote:
             )
 
 
+class TestOnlyKaldisOwnLaneReadsStageFour:
+    """
+    **The precondition for making Kaldi's lane optional, pinned as an
+    absence.**
+
+    `data/lang_test_<lm>_<topo>` is stage 4's, built with OpenFST. Four
+    BenNevis stages read it once: stage 6 (predict), stage 8 and 9
+    (align) and stage 10 (the k2 decode). Each has been moved to stage
+    3's `data/lang_<topo>` on a measurement, and what is left reading
+    stage 4 is stage 4 itself, stage 7's `decode_faster.sh` and stage
+    11's `fstprint` -- Kaldi's own lane, which is the thing being
+    retired.
+
+    So this test is what stops a BenNevis stage drifting back onto it.
+    It names the stages allowed to read stage 4 rather than counting
+    references, because a count goes stale and says nothing about
+    which.
+    """
+
+    #: The stages that may read stage 4's directory: stage 4, which
+    #: writes it, and the two that are Kaldi's lane.
+    KALDI_STAGES = (4, 7, 11)
+
+    @staticmethod
+    def stage_bodies(text):
+        """Every stage's commands, keyed by number, comments stripped."""
+        import re
+
+        bodies = {}
+        for match in re.finditer(
+            r"if \[ \$\{stage\} -le (\d+) \].*?\n(.*?)\nfi\n", text, re.DOTALL
+        ):
+            bodies[int(match.group(1))] = "\n".join(
+                line
+                for line in match.group(2).splitlines()
+                if not line.strip().startswith("#")
+            )
+        return bodies
+
+    def test_the_stages_are_found(self):
+        bodies = self.stage_bodies(
+            (REPO_ROOT / "egs" / "mini_librispeech" / "asr" / "run.sh").read_text(
+                encoding="utf-8"
+            )
+        )
+        # A regex that matched nothing would make the test below vacuous.
+        assert len(bodies) >= 10, sorted(bodies)
+        for stage in self.KALDI_STAGES:
+            assert stage in bodies, stage
+
+    def test_no_bennevis_stage_reads_stage_fours_directory(self):
+        bodies = self.stage_bodies(
+            (REPO_ROOT / "egs" / "mini_librispeech" / "asr" / "run.sh").read_text(
+                encoding="utf-8"
+            )
+        )
+        offenders = {
+            stage
+            for stage, body in bodies.items()
+            if "lang_test_" in body and stage not in self.KALDI_STAGES
+        }
+        assert not offenders, (
+            f"stage(s) {sorted(offenders)} read data/lang_test_<lm>_<topo>, "
+            "which stage 4 builds with OpenFST -- so Kaldi's lane cannot be "
+            "made optional without taking them with it"
+        )
+
+    def test_kaldis_own_stages_still_do(self):
+        """
+        Paired, so the test above cannot pass by the recipe having
+        stopped building the graphs at all -- which would be a different
+        change, and one this test must not silently accept.
+        """
+        bodies = self.stage_bodies(
+            (REPO_ROOT / "egs" / "mini_librispeech" / "asr" / "run.sh").read_text(
+                encoding="utf-8"
+            )
+        )
+        reading = {
+            stage for stage in self.KALDI_STAGES if "lang_test_" in bodies[stage]
+        }
+        assert reading == set(self.KALDI_STAGES), (
+            f"only stage(s) {sorted(reading)} of {sorted(self.KALDI_STAGES)} "
+            "still read stage 4's directory; if the lane has been retired, "
+            "this test should go with it"
+        )
+
+
 class TestStageNineAlignsOurOwnDecode:
     """
     **Stage 9 aligned Kaldi's hypothesis, which is not the one this
