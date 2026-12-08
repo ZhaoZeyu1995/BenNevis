@@ -1055,9 +1055,26 @@ jobs:
           # a check meant anything. The script fails when it finds no
           # pair, so a stage 4 that did not run cannot read as a pass.
           #
+          # **The grammar suffix is per recipe, and assuming otherwise
+          # broke three scheduled nightlies.** This passed
+          # `${LM:-tgmed}` whatever the recipe, and yesno's graph
+          # directories are `data/lang_test_tg_<topo>` -- suffix `tg`,
+          # hardcoded, with no `lm` option at all. So discovery looked
+          # for `data/lang_test_tgmed_*`, found none, and refused, as it
+          # is meant to. That is mini-librispeech's default used as
+          # though it were universal, which is exactly what #183 fixed
+          # for `--model` and this did not learn from.
+          #
           # The comment sits above the command, not inside it: a line
           # ending in a backslash continued by a comment is what broke
           # the nightly in #151.
+          case "${RECIPE}" in
+            egs/yesno/asr)            suffix=tg ;;
+            egs/mini_librispeech/asr) suffix="${LM:-tgmed}" ;;
+            *)
+              echo "no graph suffix known for ${RECIPE}" >&2; exit 1 ;;
+          esac
+          echo "comparing against the ${suffix} graphs"
           docker run --rm \
             -v "$PWD:/workspace" \
             -w /workspace \
@@ -1065,7 +1082,7 @@ jobs:
             -e PYTHONPATH=/workspace \
             "$IMAGE" \
             python3 BenNevis/run/compare_lang_tables.py \
-              --recipe "${RECIPE}" --lm "${LM:-tgmed}" \
+              --recipe "${RECIPE}" --lm "${suffix}" \
               2>&1 | tee artefacts/lang-tables.log
 
       - name: Compare the Python graphs against Kaldi's
