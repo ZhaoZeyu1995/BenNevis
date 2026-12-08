@@ -303,8 +303,31 @@ if [ ${stage} -le 6 ] && [ ${stop_stage} -ge 6 ]; then
     echo "$0: stage 6: predict"
     for topo in ${topos}; do
         for x in ${recog_sets}; do
+            # **Stage 3's language directory, as the GPU lane has
+            # always done.** `tools/kaggle/train.py` passes
+            # `data/lang_${topo}` here and says why: "nothing in
+            # prediction reads the grammar, and
+            # `data/lang_test_tgsmall_<topo>` is stage 4's, which needs
+            # OpenFST the image has not got". The recipe simply never
+            # followed, so prediction -- which is ours -- depended on
+            # Kaldi's lane for four symbol tables stage 3 writes.
+            #
+            # `Dataset` builds a plain `Lang(lang_dir)`, which reads
+            # `words.txt`, `phones.txt`, `k2/tokens.txt` and
+            # `phones/align_lexicon.int` -- the last unconditionally,
+            # through `load_align_lexicon()`, which is the one the
+            # comparison missed until #192.
+            #
+            # **The two routes have already been compared on one
+            # checkpoint and agree to the word.** Run 47186493386
+            # predicted from stage 4's directory and scored 35.22% with
+            # 4,502 substitutions, 2,335 deletions and 255 insertions;
+            # the Kaggle session that trained
+            # `mini-librispeech-ctc-tuned-ep47` predicted from stage
+            # 3's and reported the same four numbers. Every Kaggle
+            # reading in this project was produced this way.
             ./run/predict.sh --ngpu ${ngpu} \
-                data/${x} data/lang_test_${lm}_${topo} \
+                data/${x} data/lang_${topo} \
                 exp/${model}-${topo}/checkpoints/best.pt \
                 exp/${model}-${topo}/pred_${x} || exit 1;
         done
