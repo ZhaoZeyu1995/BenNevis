@@ -308,20 +308,30 @@ class TestTheWorkflowPassesItOn:
             for name, job in jobs.items()
             if "decode" in name or "decode" in str(job.get("name", "")).lower()
         )
+        # **The step, not the line.** This looked for `LM` or `opts` in
+        # the `./run.sh` line itself, which was true while the flag was
+        # interpolated there -- and stopped being true when `--lm`
+        # became recipe-conditional and arrived through an array built
+        # a few lines above. The property was intact and the match was
+        # not, so the fix is to read the step. Renaming the array to
+        # contain "opts" would have satisfied the old check by choosing
+        # an identifier, which is this file's own stale-assertion shape.
         invocations = []
         for step in decode["steps"]:
             run = step.get("run", "")
-            for line in run.splitlines():
-                if "./run.sh" in line and not line.strip().startswith("#"):
-                    invocations.append((step.get("name", "?"), line.strip()))
+            if any(
+                "./run.sh" in line and not line.strip().startswith("#")
+                for line in run.splitlines()
+            ):
+                invocations.append((step.get("name", "?"), run))
         assert len(invocations) >= 2, (
             f"expected the decode job to invoke the recipe at least "
-            f"twice; found {invocations}"
+            f"twice; found {[name for name, _ in invocations]}"
         )
         missing = [
-            (name, line)
-            for name, line in invocations
-            if "LM" not in line and "opts" not in line
+            (name, "no language model reaches this invocation")
+            for name, body in invocations
+            if "LM" not in body and "lm_opt" not in body
         ]
         assert not missing, (
             "these recipe invocations in the decode job do not receive "
