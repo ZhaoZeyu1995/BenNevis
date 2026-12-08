@@ -354,17 +354,27 @@ if [ ${stage} -le 9 ] && [ ${stop_stage} -ge 9 ]; then
     echo "$0: stage 9: align against the decoding output"
     # Stage 3's directory, for the reason stage 8 gives.
     #
-    # **What this stage still depends on is stage 7's output**, not its
-    # language directory: `dec_${x}/aw_1.0-ma_5000-bm_32` is
-    # `decode_faster.sh`'s. So making Kaldi's lane optional has to
-    # decide what this aligns against -- our own `dec_k2_${x}` or
-    # nothing -- and that is a choice about which hypothesis to align
-    # rather than about OpenFST, so it is not taken here.
+    # **And our own decode's output, not `decode_faster.sh`'s.** This
+    # read `dec_${x}/aw_1.0-ma_5000-bm_32`, which stage 7 writes, so
+    # the alignment of a hypothesis was an alignment of *Kaldi's*
+    # hypothesis -- and it made this stage depend on stage 7, which is
+    # what stood between the recipe and a Kaldi-free run. `dec_k2_${x}`
+    # is stage 10's, from the search this project keeps.
+    #
+    # The author chose it: the decode we keep is the one worth having a
+    # CTM for, and the two searches agree to 0.02 points on an
+    # identical graph anyway, so nothing is lost by aligning ours.
+    #
+    # `aw_1.0` is `run/decode_k2.py`'s own default acoustic scale, as
+    # the Kaldi line above hardcoded its own. The two are coupled by a
+    # test rather than by hope: a change to that default fails in tier
+    # 1 instead of leaving this stage pointing at a directory stage 10
+    # no longer writes.
     for topo in ${topos}; do
         for x in ${recog_sets}; do
             run/align.sh --nj ${nj} data/${x} data/lang_${topo} \
                 exp/${model}-${topo}/pred_${x} \
-                exp/${model}-${topo}/dec_${x}/aw_1.0-ma_5000-bm_32 || exit 1;
+                exp/${model}-${topo}/dec_k2_${x}/aw_1.0 || exit 1;
         done
     done
 fi
