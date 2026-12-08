@@ -325,9 +325,26 @@ fi
 
 if [ ${stage} -le 8 ] && [ ${stop_stage} -ge 8 ]; then
     echo "$0: stage 8: align against the reference"
+    # **Stage 3's language directory, which takes OpenFST out of
+    # alignment.** `bin/align.py` builds
+    # `Lang(..., load_topo=True, load_lexicon=True)`, and `Lang` reaches
+    # the lexicon by one of three routes: the `k2/L_inv.pt` cache, then
+    # `k2/L.fst.txt` in pure Python, then `fstprint L.fst` with a
+    # warning. Stage 4's directory has **no** `k2/L.fst.txt` -- its
+    # `prepare_topo.sh` call passes no `--lexicon`, which the recipe
+    # announces every run -- so alignment took the third route and
+    # needed OpenFST. Stage 3's directory has the Python one.
+    #
+    # Safe because the two directories agree on every file either
+    # consumer reads, measured in run 47787009421: six tables
+    # identical, `L.fst` among them. That one matters most here --
+    # it reaches stage 4's directory through three copies, so it is
+    # where a chain of `cp` would have shown a difference, and it is
+    # what makes `k2/L.fst.txt` and `fstprint L.fst` provably one
+    # lexicon rather than two routes anybody hoped agreed.
     for topo in ${topos}; do
         for x in ${recog_sets}; do
-            run/align.sh --nj ${nj} data/${x} data/lang_test_${lm}_${topo} \
+            run/align.sh --nj ${nj} data/${x} data/lang_${topo} \
                 exp/${model}-${topo}/pred_${x} || exit 1;
         done
     done
@@ -335,9 +352,17 @@ fi
 
 if [ ${stage} -le 9 ] && [ ${stop_stage} -ge 9 ]; then
     echo "$0: stage 9: align against the decoding output"
+    # Stage 3's directory, for the reason stage 8 gives.
+    #
+    # **What this stage still depends on is stage 7's output**, not its
+    # language directory: `dec_${x}/aw_1.0-ma_5000-bm_32` is
+    # `decode_faster.sh`'s. So making Kaldi's lane optional has to
+    # decide what this aligns against -- our own `dec_k2_${x}` or
+    # nothing -- and that is a choice about which hypothesis to align
+    # rather than about OpenFST, so it is not taken here.
     for topo in ${topos}; do
         for x in ${recog_sets}; do
-            run/align.sh --nj ${nj} data/${x} data/lang_test_${lm}_${topo} \
+            run/align.sh --nj ${nj} data/${x} data/lang_${topo} \
                 exp/${model}-${topo}/pred_${x} \
                 exp/${model}-${topo}/dec_${x}/aw_1.0-ma_5000-bm_32 || exit 1;
         done
