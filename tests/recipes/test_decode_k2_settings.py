@@ -464,3 +464,107 @@ class TestItReadsTheLanguageDirectoryStageThreeWrote:
                 f"{name} does not write data/lang_${{topo}} in stage 3, so "
                 "stage 10 reads a directory nothing produces"
             )
+
+
+class TestStageNineAlignsOurOwnDecode:
+    """
+    **Stage 9 aligned Kaldi's hypothesis, which is not the one this
+    project keeps.**
+
+    It read `dec_${x}/aw_1.0-ma_5000-bm_32`, written by
+    `decode_faster.sh` in stage 7 -- so "align against the decoding
+    output" meant *`decode-faster`'s* output, and the stage depended on
+    Kaldi's lane having run. That dependency is what stood between the
+    recipe and a run with no OpenFST: stage 4's remaining consumers are
+    now stage 7 and stage 11 alone, both Kaldi's own.
+
+    Taken on the author's instruction. Nothing is lost by it either:
+    the two searches agree to 0.02 points on an identical graph, and
+    the decode worth having a CTM for is the one that ships.
+
+    The `aw_` subdirectory is the part that can drift. `decode_k2.py`
+    writes `aw_{acoustic_scale}` and defaults that to 1.0, so the
+    recipe names `aw_1.0` exactly as the Kaldi line it replaces named
+    its own settings. **Coupled by a test rather than by hope**: a
+    change to the decoder's default would otherwise leave this stage
+    pointing at a directory stage 10 no longer writes, and nothing
+    would say so until a nightly reached stage 9.
+    """
+
+    @staticmethod
+    def stage_nine(text):
+        """Stage 9's commands, comments stripped."""
+        import re
+
+        match = re.search(
+            r"if \[ \$\{stage\} -le 9 \].*?\n(.*?)\nfi\n", text, re.DOTALL
+        )
+        if not match:
+            return ""
+        return "\n".join(
+            line
+            for line in match.group(1).splitlines()
+            if not line.strip().startswith("#")
+        )
+
+    @staticmethod
+    def decoder_default_scale():
+        """`run/decode_k2.py`'s own default for `--acoustic_scale`."""
+        import re
+
+        source = (REPO_ROOT / "BenNevis" / "run" / "decode_k2.py").read_text(
+            encoding="utf-8"
+        )
+        match = re.search(
+            r'add_argument\(\s*"--acoustic_scale"[^)]*default=([0-9.]+)', source
+        )
+        assert match, "decode_k2.py no longer declares a default scale"
+        return match.group(1)
+
+    def test_it_aligns_our_decode_and_not_kaldis(self):
+        body = self.stage_nine(
+            (REPO_ROOT / "egs" / "mini_librispeech" / "asr" / "run.sh").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert body, "stage 9 not found; re-read this test"
+        assert "dec_k2_${x}" in body, "stage 9 does not align our own decode's output"
+        assert (
+            "-ma_" not in body and "-bm_" not in body
+        ), "stage 9 still aligns decode_faster.sh's output directory"
+
+    def test_the_acoustic_weight_matches_the_decoders_default(self):
+        """
+        The coupling. `decode_k2.py` writes `aw_{acoustic_scale}`, so the
+        directory stage 9 names has to be the one stage 10 produces at
+        the recipe's default scale.
+        """
+        body = self.stage_nine(
+            (REPO_ROOT / "egs" / "mini_librispeech" / "asr" / "run.sh").read_text(
+                encoding="utf-8"
+            )
+        )
+        default = self.decoder_default_scale()
+        assert f"aw_{default}" in body, (
+            f"stage 9 aligns aw_* against a scale that is not the "
+            f"decoder's default of {default}"
+        )
+
+    def test_stage_nine_no_longer_depends_on_stage_seven(self):
+        """
+        The point of the change, stated as an absence: no path stage 7
+        writes may appear in stage 9, or Kaldi's lane cannot be made
+        optional without taking alignment with it.
+        """
+        body = self.stage_nine(
+            (REPO_ROOT / "egs" / "mini_librispeech" / "asr" / "run.sh").read_text(
+                encoding="utf-8"
+            )
+        )
+        # `dec_${x}` is stage 7's; `dec_k2_${x}` is stage 10's. The
+        # first is a prefix of the second, so match the boundary.
+        import re
+
+        assert not re.search(r"dec_\$\{x\}", body), (
+            "stage 9 reads decode_faster.sh's output, so it still " "depends on stage 7"
+        )
