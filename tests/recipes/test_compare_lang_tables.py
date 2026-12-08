@@ -315,3 +315,99 @@ class TestDiscovery:
         ours = lang(tmp_path, "lang_ctc", **DEFAULTS)
         with pytest.raises(SystemExit):
             tool.main([str(ours)])
+
+
+class TestTheNightlyUsesEachRecipesSuffix:
+    """
+    **Three scheduled nightlies failed because this was one literal.**
+
+    The step passed `--lm ${LM:-tgmed}` whatever the recipe, and
+    yesno's graph directories are `data/lang_test_tg_<topo>` -- suffix
+    `tg`, hardcoded in its `run.sh`, with no `lm` option at all. So
+    discovery looked for `data/lang_test_tgmed_*` under
+    `egs/yesno/asr`, found none, and refused, which is what it is for:
+
+        no data/lang_test_tgmed_* under egs/yesno/asr -- stage 4 has
+        not run, so there is nothing to compare and that is a failure
+        rather than a pass
+
+    The comparison was right and the argument it was given was wrong.
+    This is mini-librispeech's default used as though it were universal
+    -- the defect #183 fixed for `--model`, where yesno trains `rnnp`
+    and mini-librispeech `conformer`, and which this step did not learn
+    from one commit later.
+
+    So the suffix is per recipe, and these tests read each recipe's own
+    `run.sh` for it rather than restating either value.
+    """
+
+    WORKFLOW = REPO_ROOT / ".github" / "workflows" / "nightly.yml"
+
+    @staticmethod
+    def recipe_suffix(recipe):
+        """
+        The grammar suffix a recipe's stage 4 builds its graphs under.
+
+        Read from an `lm=` default where the recipe has one, and from
+        the `data/lang_test_<suffix>_${topo}` paths where it does not --
+        yesno hardcodes `tg`, so there is no variable to read.
+        """
+        import re
+
+        text = (REPO_ROOT / recipe / "run.sh").read_text(encoding="utf-8")
+        declared = re.search(r"^lm=(\S+)$", text, re.M)
+        if declared:
+            return declared.group(1)
+        literals = set(re.findall(r"data/lang_test_([A-Za-z0-9]+)_\$\{topo\}", text))
+        assert len(literals) == 1, (
+            f"{recipe} names {sorted(literals)} graph suffixes; the "
+            "comparison cannot be given one value"
+        )
+        return literals.pop()
+
+    @classmethod
+    def step_body(cls):
+        """The language-tables step's shell, from either job."""
+        import yaml
+
+        workflow = yaml.safe_load(cls.WORKFLOW.read_text(encoding="utf-8"))
+        for job in workflow["jobs"].values():
+            for step in job["steps"]:
+                if "language tables" in (step.get("name") or ""):
+                    return step["run"]
+        raise AssertionError("no language-tables step found")
+
+    @classmethod
+    def step_suffixes(cls):
+        """What the step's `case` block assigns per recipe."""
+        import re
+
+        return dict(
+            re.findall(r"(egs/[\w/]+)\)\s*suffix=\"?([^\";\s]+)", cls.step_body())
+        )
+
+    def test_the_step_names_both_recipes(self):
+        found = self.step_suffixes()
+        assert set(found) == {"egs/yesno/asr", "egs/mini_librispeech/asr"}, found
+
+    def test_each_suffix_is_that_recipes_own(self):
+        for recipe, assigned in sorted(self.step_suffixes().items()):
+            expected = self.recipe_suffix(recipe)
+            # mini-librispeech's is overridable, so the step may name the
+            # variable with that default rather than the bare value.
+            acceptable = {expected, "${LM:-" + expected + "}"}
+            assert assigned in acceptable, (
+                f"the comparison gives {recipe} the suffix {assigned!r} "
+                f"while its run.sh builds graphs under {expected!r}"
+            )
+
+    def test_an_unknown_recipe_is_refused(self):
+        """
+        A third recipe must fail loudly rather than inherit a suffix: the
+        wrong one finds no pair, and this step is blocking, so it would
+        fail anyway -- with a message about a missing directory instead
+        of about a missing case.
+        """
+        body = self.step_body()
+        assert "no graph suffix known" in body
+        assert "exit 1" in body
