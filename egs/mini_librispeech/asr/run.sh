@@ -92,9 +92,30 @@ acoustic_scales="default"
 # download: a less pruned 3-gram makes a larger `TLG`, and ours is
 # already 43,263,880 arcs at `tgsmall`.
 lm=tgmed
+# **Whether to run Kaldi's decoding lane at all, and it is off now.**
+# Stage 4's `format_lm.sh` and `prepare_graph.sh` build `G.fst` and
+# `TLG.fst` with OpenFST, and stage 7's `decode_faster.sh` is Kaldi's
+# decoder reading them. Nothing of BenNevis's reads any of it: the k2
+# decode, prediction and alignment were each moved to stage 3's
+# `data/lang_${topo}` on a measurement -- see #187, #189, #191 and #193
+# -- so with this off **the recipe needs no OpenFST and no Kaldi on the
+# decoding path either**, which is goal 2's milestone.
+#
+# What turning it off gives up is the independent cross-check. Every WER
+# in this project has had a second implementation beside it, and
+# `decode-faster`'s number is what the ledger records as `kaldi_wer`.
+# **So the nightly passes `--kaldi_decode true`**, keeping the
+# comparison live where it costs nothing, while a plain `./run.sh` needs
+# none of it. That is the arrangement `CLAUDE.md` prescribes for
+# retiring an equivalence gate: per stage, deliberately, and recorded --
+# not by deleting the gate the moment it becomes inconvenient.
+kaldi_decode=false
 # Whether stage 11 decodes against Kaldi's own TLG as well, which is how
 # the search is measured with the graph held identical. Off by default: it
 # is a second full decode of the same posteriors, and it needs OpenFST.
+# **It requires `kaldi_decode`**, since the graph it reads is the one
+# stage 4 builds -- asking for one without the other is refused below
+# rather than left to fail inside `fstprint`.
 kaldi_graph=false
 
 # **Three-fold speed perturbation of the training set, and it is off by
@@ -159,6 +180,18 @@ stop_stage=100
 #
 # Anything derived from an option belongs below this line.
 test_lang=data/lang_nosp_test_${lm}
+
+# **Stage 11 reads the graph stage 4 builds, so asking for one without
+# the other is incoherent and is refused here.** Left to run it would
+# die inside `fstprint` on a missing `TLG.fst`, which says nothing about
+# the flags -- the same shape as the stage-10 settings trap, where a
+# mismatch produced a plausible-looking failure four stages from its
+# cause.
+if [ "${kaldi_graph}" = "true" ] && [ "${kaldi_decode}" != "true" ]; then
+    echo "$0: --kaldi_graph true needs --kaldi_decode true: stage 11" >&2
+    echo "$0: reads the TLG.fst that stage 4 builds with OpenFST." >&2
+    exit 1
+fi
 
 # The training directory stage 5 reads, which is the perturbed copy when
 # there is one. Derived here rather than written out at each use, so that
@@ -253,6 +286,10 @@ fi
 
 if [ ${stage} -le 4 ] && [ ${stop_stage} -ge 4 ]; then
     echo "$0: stage 4: the language model and the decoding graphs"
+    if [ "${kaldi_decode}" != "true" ]; then
+        echo "$0: stage 4 is Kaldi's decoding lane and is off; pass"
+        echo "$0: --kaldi_decode true to build G.fst and TLG.fst."
+    else
     # The LM formatting used to run in stage 1, which made stage 1 need
     # Kaldi and OpenFST for an artefact only decoding reads. It belongs
     # here, beside the graphs it feeds, so that everything training needs
@@ -269,6 +306,7 @@ if [ ${stage} -le 4 ] && [ ${stop_stage} -ge 4 ]; then
             data/local/lang_${lm}_${topo}_tmp \
             data/lang_test_${lm}_${topo} || exit 1;
     done
+    fi
 fi
 
 if [ ${stage} -le 5 ] && [ ${stop_stage} -ge 5 ]; then
@@ -336,6 +374,10 @@ fi
 
 if [ ${stage} -le 7 ] && [ ${stop_stage} -ge 7 ]; then
     echo "$0: stage 7: decode"
+    if [ "${kaldi_decode}" != "true" ]; then
+        echo "$0: stage 7 is Kaldi's decode_faster and is off; pass"
+        echo "$0: --kaldi_decode true to run it. Stage 10 is ours."
+    else
     for topo in ${topos}; do
         for x in ${recog_sets}; do
             ./run/decode_faster.sh --nj ${nj} \
@@ -344,6 +386,7 @@ if [ ${stage} -le 7 ] && [ ${stop_stage} -ge 7 ]; then
                 exp/${model}-${topo}/dec_${x} || exit 1;
         done
     done
+    fi
 fi
 
 if [ ${stage} -le 8 ] && [ ${stop_stage} -ge 8 ]; then

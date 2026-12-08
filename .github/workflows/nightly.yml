@@ -859,6 +859,16 @@ jobs:
           if [ -n "${LM}" ]; then
             opts+=(--lm "${LM}")
           fi
+          # **The nightly runs Kaldi's lane even though the recipe no
+          # longer defaults to it.** Turning it off is what makes a
+          # plain `./run.sh` need no OpenFST; turning it on *here* is
+          # what keeps the cross-checks alive, and they are the reason
+          # this job exists. Without it the `decode-faster` comparison
+          # and the ledger's `kaldi_wer` would vanish silently, which is
+          # how an equivalence gate stops meaning anything -- `CLAUDE.md`
+          # is explicit that retirement is per stage, deliberate and
+          # recorded, never by a default drifting out from under a gate.
+          opts+=(--kaldi_decode true)
           if [ -n "${KALDI_GRAPH}" ]; then
             opts+=(--kaldi_graph "${KALDI_GRAPH}")
           fi
@@ -1048,6 +1058,15 @@ jobs:
         if: always()
         run: |
           set -eo pipefail
+          # **This needs Kaldi's lane**, because the directory it
+          # compares *against* is the one stage 4 builds with OpenFST.
+          # The decode job passes `--kaldi_decode true`, so it runs; a
+          # dispatch that turned the lane off would find no pair and the
+          # script would refuse -- correctly, a comparison that compared
+          # nothing must not pass, and that is the one case where the
+          # step should be skipped rather than failed, the thing being
+          # compared not existing.
+          #
           # Every topology the recipe built, discovered by the script
           # rather than looped over here: a topology list in YAML would
           # be a second copy of the recipe's `topos`, and this file's
