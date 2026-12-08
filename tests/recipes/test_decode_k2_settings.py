@@ -656,3 +656,106 @@ class TestStageNineAlignsOurOwnDecode:
         assert not re.search(r"dec_\$\{x\}", body), (
             "stage 9 reads decode_faster.sh's output, so it still " "depends on stage 7"
         )
+
+
+class TestKaldisLaneIsOptional:
+    """
+    **Goal 2's milestone: a recipe that decodes with no OpenFST.**
+
+    Stage 4's `format_lm.sh` and `prepare_graph.sh` build `G.fst` and
+    `TLG.fst` with OpenFST, and stage 7's `decode_faster.sh` is Kaldi's
+    decoder reading them. Nothing of BenNevis's reads any of it any
+    more -- the k2 decode, prediction and alignment were each moved to
+    stage 3's `data/lang_${topo}` on a measurement -- so the lane is a
+    flag now, off by default.
+
+    What the default gives up is the independent cross-check, and every
+    WER in this project has had one. So the **nightly turns it on**,
+    where it costs nothing and keeps `decode-faster`'s number and the
+    ledger's `kaldi_wer` alive. That split is the whole design, and
+    these tests pin both halves: a default that needed OpenFST would
+    defeat the point, and a nightly that did not run the lane would
+    retire an equivalence gate by accident rather than by decision.
+    """
+
+    RECIPE = REPO_ROOT / "egs" / "mini_librispeech" / "asr" / "run.sh"
+    WORKFLOW = REPO_ROOT / ".github" / "workflows" / "nightly.yml"
+
+    def test_the_lane_is_off_by_default(self):
+        import re
+
+        text = self.RECIPE.read_text(encoding="utf-8")
+        match = re.search(r"^kaldi_decode=(\S+)$", text, re.M)
+        assert match, "the recipe has no kaldi_decode option"
+        assert match.group(1) == "false", (
+            "Kaldi's lane is on by default, so a plain ./run.sh still " "needs OpenFST"
+        )
+
+    def test_both_kaldi_stages_are_gated(self):
+        """
+        Stage 4 and stage 7, by the one flag. A stage left ungated would
+        reach for OpenFST in a run that asked for none.
+        """
+        text = self.RECIPE.read_text(encoding="utf-8")
+        bodies = TestOnlyKaldisOwnLaneReadsStageFour.stage_bodies(text)
+        for stage in (4, 7):
+            assert (
+                'if [ "${kaldi_decode}" != "true" ]' in bodies[stage]
+            ), f"stage {stage} is not gated on kaldi_decode"
+
+    def test_stage_eleven_requires_the_lane(self):
+        """
+        `--kaldi_graph true --kaldi_decode false` is incoherent: stage 11
+        reads the `TLG.fst` stage 4 builds. Refused at the top rather
+        than left to fail inside `fstprint`, which would say nothing
+        about the flags -- the stage-10 settings trap's shape, a
+        plausible failure four stages from its cause.
+        """
+        text = self.RECIPE.read_text(encoding="utf-8")
+        assert "--kaldi_graph true needs --kaldi_decode true" in text
+        # Before any stage runs, so the refusal is immediate.
+        guard = text.index("--kaldi_graph true needs")
+        first_stage = text.index("-le 0 ]")
+        assert guard < first_stage, "the refusal comes after a stage has already run"
+
+    def test_the_nightly_turns_the_lane_on(self):
+        """
+        **The half that is easy to forget.** With the recipe defaulting
+        off, a nightly that passed nothing would stop running
+        `decode-faster` and the ledger's `kaldi_wer` would quietly have
+        no source -- an equivalence gate retired by a default drifting,
+        which is exactly what `CLAUDE.md` says must never happen.
+        """
+        import yaml
+
+        workflow = yaml.safe_load(self.WORKFLOW.read_text(encoding="utf-8"))
+        bodies = [
+            step.get("run") or ""
+            for job in workflow["jobs"].values()
+            for step in job["steps"]
+        ]
+        assert any("opts+=(--kaldi_decode true)" in body for body in bodies), (
+            "the nightly does not run Kaldi's lane, so it no longer "
+            "cross-checks our decode against decode-faster"
+        )
+
+    def test_the_comparison_says_it_needs_the_lane(self):
+        """
+        The language-table comparison compares *against* stage 4's
+        directory, so it can only run when stage 4 ran. The step says so
+        where a reader meets it, because a future dispatch with the lane
+        off will skip it -- and that is the one case where skipping is
+        right, the thing being compared not existing.
+        """
+        import yaml
+
+        workflow = yaml.safe_load(self.WORKFLOW.read_text(encoding="utf-8"))
+        step = next(
+            step
+            for job in workflow["jobs"].values()
+            for step in job["steps"]
+            if "language tables" in (step.get("name") or "")
+        )
+        assert (
+            "kaldi_decode" in step["run"]
+        ), "the comparison does not record that it needs Kaldi's lane"

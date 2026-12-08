@@ -806,6 +806,20 @@ jobs:
       # features training saw -- see the comment on the `train` job.
       - name: Rebuild the recipe's inputs
         run: |
+          # **`--lm` only where the recipe declares it.** yesno has no
+          # `lm` option -- its graphs are `data/lang_test_tg_*`, the
+          # suffix hardcoded -- and `run/parse_options.sh` makes an
+          # unknown option fatal, so a dispatch of
+          # `-f recipe=egs/yesno/asr -f lm=tgmed` would kill the run.
+          # It was masked only by `${LM:+...}` being empty on a
+          # scheduled run, which is luck rather than a guard.
+          lm_opt=()
+          case "${RECIPE}" in
+            egs/mini_librispeech/asr)
+              if [ -n "${LM}" ]; then
+                lm_opt=(--lm "${LM}")
+              fi ;;
+          esac
           set -euo pipefail
           .github/sample-memory.sh > artefacts/memory-prepare.log 2>&1 &
           sampler=$!
@@ -826,7 +840,7 @@ jobs:
             -e OMP_NUM_THREADS=1 \
             -e WGETRC=/workspace/.github/wgetrc \
             "$IMAGE" \
-            ./run.sh --stop_stage 4 ${LM:+--lm "${LM}"} 2>&1 \
+            ./run.sh --stop_stage 4 "${lm_opt[@]}" 2>&1 \
               | tee artefacts/prepare.log
 
       # Only when a checkpoint arrived. Without one this job still runs the
@@ -856,9 +870,43 @@ jobs:
           if [ -n "${ACOUSTIC_SCALES}" ]; then
             opts+=(--acoustic_scales "${ACOUSTIC_SCALES}")
           fi
-          if [ -n "${LM}" ]; then
-            opts+=(--lm "${LM}")
-          fi
+          # Only where the recipe declares it, for the reason the
+          # rebuild step gives: yesno has no `lm` option and an unknown
+          # option is fatal.
+          case "${RECIPE}" in
+            egs/mini_librispeech/asr)
+              if [ -n "${LM}" ]; then
+                opts+=(--lm "${LM}")
+              fi ;;
+          esac
+          # **The nightly runs Kaldi's lane even though the recipe no
+          # longer defaults to it.** Turning it off is what makes a
+          # plain `./run.sh` need no OpenFST; turning it on *here* is
+          # what keeps the cross-checks alive, and they are the reason
+          # this job exists. Without it the `decode-faster` comparison
+          # and the ledger's `kaldi_wer` would vanish silently, which is
+          # how an equivalence gate stops meaning anything -- `CLAUDE.md`
+          # is explicit that retirement is per stage, deliberate and
+          # recorded, never by a default drifting out from under a gate.
+          # **Only where the recipe has the option**, and proving that
+          # matters: `run/parse_options.sh` makes an unknown option
+          # fatal -- deliberately, so `--stop_stge 4` cannot quietly run
+          # every stage -- so passing this to yesno gives
+          # `unknown option '--kaldi_decode'` and kills the run. yesno
+          # is the *scheduled* recipe, so an unconditional flag here
+          # would have broken the nightly on the first merge.
+          #
+          # The lane is optional per recipe because the switches off
+          # Kaldi's language directory were: mini-librispeech's decode,
+          # prediction and alignment have moved and yesno's have not, so
+          # yesno cannot yet run with the lane off and does not carry the
+          # flag. This is the third flag today that belonged to one
+          # recipe and was reached for by all -- `--model` in #183,
+          # `--lm` in #190 -- so `test_every_flag_is_declared_by_the_recipe`
+          # now checks the general property rather than this instance.
+          case "${RECIPE}" in
+            egs/mini_librispeech/asr) opts+=(--kaldi_decode true) ;;
+          esac
           if [ -n "${KALDI_GRAPH}" ]; then
             opts+=(--kaldi_graph "${KALDI_GRAPH}")
           fi
@@ -1048,6 +1096,15 @@ jobs:
         if: always()
         run: |
           set -eo pipefail
+          # **This needs Kaldi's lane**, because the directory it
+          # compares *against* is the one stage 4 builds with OpenFST.
+          # The decode job passes `--kaldi_decode true`, so it runs; a
+          # dispatch that turned the lane off would find no pair and the
+          # script would refuse -- correctly, a comparison that compared
+          # nothing must not pass, and that is the one case where the
+          # step should be skipped rather than failed, the thing being
+          # compared not existing.
+          #
           # Every topology the recipe built, discovered by the script
           # rather than looped over here: a topology list in YAML would
           # be a second copy of the recipe's `topos`, and this file's
