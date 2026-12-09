@@ -192,6 +192,47 @@ def write_trn(
     path.write_text(format_trn(hypotheses, utt2spk), encoding="utf-8")
 
 
+def write_hyp_text(
+    hypotheses: Iterable[Tuple[str, Sequence[str]]],
+    path: Path,
+) -> None:
+    """
+    Write hypotheses as Kaldi's `hyp.wrd.txt`: one utterance a line,
+    the id then its words.
+
+    **This exists because our decode's output could not be aligned.**
+    `run/align.sh` reads `<decode_dir>/hyp.wrd.txt`, and
+    `decode_faster.sh` writes exactly that and derives its `.trn` from
+    it -- while `decode_k2.py` wrote the `.trn` alone. So the only
+    hypothesis the aligner could ever read was *Kaldi's*, which is why
+    stage 9 pointed there and why pointing it at ours failed on a
+    missing file. The no-OpenFST proof run surfaced it: the decode
+    reported 30.35% and the alignment beside it could not start.
+
+    An empty hypothesis is written as the id and nothing else, which is
+    the shape `read_trn` and Kaldi's own awk both produce. Worth being
+    deliberate about: `decode_faster.sh` once stripped the id with
+    `substr($0, index($0, $2))`, which returns the **whole line** when
+    the decoder emits nothing, so a file name was scored as a
+    transcription. The error count happened to match and the
+    transcription was a lie.
+
+    Arguments
+    ---------
+    hypotheses: Iterable[Tuple[str, Sequence[str]]]
+        Utterance id and its decoded words.
+    path: Path
+        Where to write.
+    """
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lines = []
+    for utterance, words in hypotheses:
+        text = " ".join(words)
+        lines.append(f"{utterance} {text}".rstrip() + "\n")
+    path.write_text("".join(lines), encoding="utf-8")
+
+
 def build_graph(
     lang_dir: Path,
     lexicon: Path,

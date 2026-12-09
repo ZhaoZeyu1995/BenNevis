@@ -349,6 +349,7 @@ def main(argv=None) -> int:
         build_graph,
         read_symbol_table,
         read_utt2spk,
+        write_hyp_text,
         write_trn,
     )
     from BenNevis.utils.scoring import read_trn, score
@@ -494,6 +495,13 @@ def main(argv=None) -> int:
     order = {uttid: position for position, (uttid, _) in enumerate(entries)}
     hypotheses = sorted(hypotheses, key=lambda pair: order.get(pair[0], len(order)))
     write_trn(hypotheses, utt2spk, output / "hyp.wrd.trn")
+    # **And Kaldi's own form, because that is what the aligner reads.**
+    # `run/align.sh` takes `<decode_dir>/hyp.wrd.txt`, so writing only
+    # the `.trn` left this decode's output unalignable -- the reason
+    # stage 9 could align Kaldi's hypothesis and not ours. Found by the
+    # no-OpenFST proof run, which decoded to 30.35% and then could not
+    # align what it had just produced.
+    write_hyp_text(hypotheses, output / "hyp.wrd.txt")
 
     reference = predict_dir / "ref.wrd.trn"
     if reference.is_file():
