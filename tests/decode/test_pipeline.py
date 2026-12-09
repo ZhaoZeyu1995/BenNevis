@@ -21,6 +21,7 @@ from BenNevis.decode.pipeline import (
     read_symbol_table,
     read_symbol_table_or_list,
     read_utt2spk,
+    write_hyp_text,
     write_trn,
 )
 
@@ -438,3 +439,82 @@ class TestSymbolTableOrList:
         path = tmp_path / "tokens.txt"
         path.write_text("<blk>\n\nY\n")
         assert read_symbol_table_or_list(path) == {"<blk>": 0, "Y": 1}
+
+
+class TestWriteHypText:
+    """
+    Kaldi's `hyp.wrd.txt`: one utterance a line, the id then its words.
+
+    **Our decode's output could not be aligned until this existed.**
+    `run/align.sh` reads `<decode_dir>/hyp.wrd.txt`, and
+    `decode_faster.sh` writes exactly that and derives its `.trn` from
+    it -- while `decode_k2.py` wrote the `.trn` alone. So the only
+    hypothesis the aligner could ever read was *Kaldi's*, which is why
+    stage 9 pointed there, and why pointing it at ours failed on a
+    missing file.
+
+    It was found by the no-OpenFST proof run, which decoded to 30.35%
+    and then could not align what it had just produced -- a gap no test
+    had, because every test of the recipe reads shell as text and
+    nothing in the text says which files a stage consumes.
+    """
+
+    def test_the_format_is_the_id_then_the_words(self, tmp_path):
+        path = tmp_path / "hyp.wrd.txt"
+        write_hyp_text([("u1", ["THE", "CAT"]), ("u2", ["A"])], path)
+        assert path.read_text(encoding="utf-8") == "u1 THE CAT\nu2 A\n"
+
+    def test_an_empty_hypothesis_is_the_id_alone(self, tmp_path):
+        """
+        **Not the whole line**, which is the shape of a defect this
+        project has already paid for: `decode_faster.sh` stripped the id
+        with `substr($0, index($0, $2))`, and with nothing decoded `$2`
+        is unset, `index($0, "")` is 0 and `substr($0, 0)` returns the
+        entire line -- so a file name was scored as a transcription. The
+        error count matched either way and the transcription was a lie.
+        """
+        path = tmp_path / "hyp.wrd.txt"
+        write_hyp_text([("u1", [])], path)
+        assert path.read_text(encoding="utf-8") == "u1\n"
+
+    def test_it_creates_the_directory(self, tmp_path):
+        path = tmp_path / "deep" / "deeper" / "hyp.wrd.txt"
+        write_hyp_text([("u1", ["A"])], path)
+        assert path.is_file()
+
+    def test_the_order_given_is_the_order_written(self, tmp_path):
+        """
+        `decode_k2.py` sorts by the scp's order before writing, so that
+        `--nj` cannot change the bytes. This must not re-sort.
+        """
+        path = tmp_path / "hyp.wrd.txt"
+        write_hyp_text([("u9", ["Z"]), ("u1", ["A"])], path)
+        assert path.read_text(encoding="utf-8") == "u9 Z\nu1 A\n"
+
+
+class TestTheAlignerCanReadOurDecode:
+    """
+    The coupling that was broken: the file `align.sh` reads is the file
+    `decode_k2.py` writes.
+
+    Asserted across the two rather than within either, because each was
+    internally consistent -- the shell read a name nothing produced, and
+    the Python produced a name nothing read.
+    """
+
+    def test_align_sh_and_decode_k2_agree_on_the_name(self):
+        import re
+        from pathlib import Path as _Path
+
+        root = _Path(__file__).resolve().parent.parent.parent
+        shell = (root / "BenNevis" / "run" / "align.sh").read_text(encoding="utf-8")
+        wanted = set(re.findall(r"\$decode_dir/(hyp\.\S+)", shell))
+        assert wanted, "align.sh no longer names a hypothesis file"
+        decode = (root / "BenNevis" / "run" / "decode_k2.py").read_text(
+            encoding="utf-8"
+        )
+        written = set(re.findall(r'output / "(hyp\.\S+?)"', decode))
+        assert wanted <= written, (
+            f"align.sh reads {sorted(wanted - written)} which "
+            "decode_k2.py does not write, so our decode cannot be aligned"
+        )
