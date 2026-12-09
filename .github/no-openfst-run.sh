@@ -44,5 +44,20 @@ fi
 # the default.** The point of the run is to prove the lane is skippable,
 # and a default that had silently changed would make this pass for the
 # wrong reason.
+#
+# **What this proves is the decoding path, stages 6 to 10, and the
+# boundary is deliberate.** Stages 1 and 3 take `prepare_topo.sh`'s and
+# `prepare-lang`'s `--compile-fsts auto`, which decides by
+# `shutil.which`: a *stub* on PATH reads as "OpenFST is available", so
+# `auto` would try to compile and the stub would refuse. That failure
+# would be the detection working, not the recipe needing OpenFST, and a
+# proof that failed for a reason other than its claim is worse than no
+# proof. Stages 0 to 4 are covered differently and already: the kernel
+# runs them with no Kaldi checkout at all, which `CLAUDE.md` records as
+# verified by doing it.
+#
+# So the claim here is exactly the one `kaldi_decode` gates -- that the
+# **decode** needs no OpenFST -- and the stages before it are somebody
+# else's evidence.
 cd "/workspace/${recipe}"
 ./run.sh --kaldi_decode false "$@"

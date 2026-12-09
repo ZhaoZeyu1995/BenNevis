@@ -222,3 +222,66 @@ class TestTheWorkflowWiring:
         assert out.stdout.strip(), "the scripts are not tracked"
         for line in out.stdout.strip().splitlines():
             assert line.startswith("100755"), line
+
+
+class TestTheClaimIsBounded:
+    """
+    **What the proof covers, and why it is not the whole recipe.**
+
+    Stages 1 and 3 take `--compile-fsts auto`, which decides by
+    `shutil.which` -- so a *stub* on PATH reads as "OpenFST is
+    available", `auto` tries to compile, and the stub refuses. That
+    failure would be the detection working rather than the recipe
+    needing OpenFST, and **a proof that fails for a reason other than
+    its claim is worse than no proof**: it would be read as the claim
+    being false.
+
+    So the run covers stages 6 to 10, which is exactly what
+    `kaldi_decode` gates, and the stages before it are covered by the
+    GPU lane running them with no Kaldi checkout at all. These tests
+    pin the boundary so nobody widens it without meeting the reason.
+    """
+
+    def test_the_proof_starts_at_the_decode(self):
+        body = step("Decode with no OpenFST")["run"]
+        assert "--stage 6" in body, (
+            "the proof run no longer starts at stage 6; if it now covers "
+            "the preparation, read the note in no-openfst-run.sh about "
+            "--compile-fsts auto first"
+        )
+
+    def test_auto_detection_is_by_which(self):
+        """
+        The premise, read off the code. If `auto` ever stops deciding by
+        `shutil.which` -- say it tries and tolerates failure -- then a
+        stub would no longer be mistaken for the real thing and the
+        proof could widen.
+        """
+        source = (REPO_ROOT / "BenNevis" / "utils" / "openfst.py").read_text(
+            encoding="utf-8"
+        )
+        assert "shutil.which" in source, (
+            "OpenFST availability is no longer decided by which(); the "
+            "proof's boundary may be able to move"
+        )
+
+    def test_the_recipe_leaves_compile_fsts_at_auto(self):
+        """
+        The other half of the premise: the recipe passes no
+        `--compile-fsts` in stages 1 and 3, so the default applies. If a
+        stage ever passed `false`, a stub could not be mistaken for the
+        real thing there either.
+        """
+        import re
+
+        text = (REPO_ROOT / "egs" / "mini_librispeech" / "asr" / "run.sh").read_text(
+            encoding="utf-8"
+        )
+        commands = "\n".join(
+            line for line in text.splitlines() if not line.strip().startswith("#")
+        )
+        passed = re.findall(r"--compile-fsts\s+(\S+)", commands)
+        assert "false" not in passed, (
+            f"a stage now passes --compile-fsts {passed}; the proof's "
+            "boundary may be able to move"
+        )
