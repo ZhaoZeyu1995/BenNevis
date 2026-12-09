@@ -1113,7 +1113,18 @@ def recipe_lm() -> str:
         if index + 1 < len(options):
             return options[index + 1]
         raise SystemExit("RECIPE_OPTS ends in --lm with no value")
-    path = os.path.join(RECIPE, "run.sh")
+    # **`CHECKOUT`, not a relative path.** This kernel's cwd is
+    # `/kaggle/working`, and the clone is at `CHECKOUT` -- so a
+    # relative `RECIPE/run.sh` resolves against a directory that holds
+    # no checkout and raises `FileNotFoundError` two hours into a run,
+    # in the scoring decode, after the training has been paid for. It
+    # has done so **twice**: once on the `rnnp` three-mask run, which
+    # CLAUDE.md records as "died in its scoring decode on #178's
+    # defect", and once on the conformer three-mask run, because the
+    # first time it was worked around by decoding the checkpoint in CI
+    # rather than fixed. `read_ledger` already joins `CHECKOUT`; this
+    # was the one reader that did not.
+    path = os.path.join(CHECKOUT, RECIPE, "run.sh")
     with open(path, "r", encoding="utf-8") as handle:
         match = re.search(r"^lm=(\S+)$", handle.read(), re.M)
     if match is None:

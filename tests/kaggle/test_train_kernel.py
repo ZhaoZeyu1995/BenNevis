@@ -825,6 +825,77 @@ class TestTheKernelDecodesWithTheRecipesGrammar:
         assert kernel.arpa_path() == f"data/local/lm/lm_{expected}.arpa.gz"
         assert Path(REPO_ROOT / self.RECIPE / "run.sh").exists()
 
+    def test_it_reads_the_recipe_from_the_clone_not_the_cwd(
+        self, kernel, monkeypatch, tmp_path
+    ):
+        """
+        **The test that was missing, and the defect cost two runs
+        without it.**
+
+        `recipe_lm` joined `RECIPE` to nothing, so the path resolved
+        against the process's cwd. In the kernel that cwd is
+        `/kaggle/working` and the clone is at `CHECKOUT`, so it raised
+        `FileNotFoundError` in the scoring decode -- **two hours in,
+        after the training was paid for**. It did so on the `rnnp`
+        three-mask run, was worked around by decoding that checkpoint
+        in CI rather than fixed, and then did it again to the conformer
+        three-mask run.
+
+        Every other test here passed throughout, because **pytest runs
+        from the repository root**, where the relative path happens to
+        resolve. So did a hand check run from the same directory an
+        hour before the second failure. The only cwd in which this
+        function can be exercised honestly is one that is *not* the
+        checkout, which is what this test establishes -- and it is the
+        shape of the lesson rather than of the bug: a path bug is
+        invisible from the directory that makes it work.
+        """
+        checkout = tmp_path / "clone"
+        recipe = checkout / self.RECIPE
+        recipe.mkdir(parents=True)
+        (recipe / "run.sh").write_text("lm=tgmed\n", encoding="utf-8")
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        monkeypatch.setattr(kernel, "CHECKOUT", str(checkout))
+        monkeypatch.setattr(kernel, "RECIPE", self.RECIPE)
+        monkeypatch.setattr(kernel, "RECIPE_OPTS", ())
+        monkeypatch.chdir(elsewhere)
+        assert kernel.recipe_lm() == "tgmed"
+        assert kernel.arpa_path() == "data/local/lm/lm_tgmed.arpa.gz"
+
+    def test_every_reader_of_the_clone_joins_the_checkout(self):
+        """
+        The general form, since one reader having drifted means
+        another can. Any `open` of a repository path in this kernel
+        must resolve against `CHECKOUT`, because the cwd is not it.
+        """
+        import ast
+
+        source = (REPO_ROOT / "tools" / "kaggle" / "train.py").read_text(
+            encoding="utf-8"
+        )
+        tree = ast.parse(source)
+        offenders = []
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            name = getattr(node.func, "id", None)
+            if name != "open":
+                continue
+            if not node.args:
+                continue
+            target = node.args[0]
+            # A name is traced by the assignment that built it, which is
+            # beyond a scan; what is checkable is a join written inline.
+            if isinstance(target, ast.Call):
+                parts = ast.dump(target)
+                if "RECIPE" in parts and "CHECKOUT" not in parts:
+                    offenders.append(node.lineno)
+        assert not offenders, (
+            "these open a recipe path without joining CHECKOUT, so they "
+            f"resolve against the kernel's cwd: lines {offenders}"
+        )
+
     def test_a_recipe_option_overrides_the_default(self, kernel, monkeypatch):
         """
         `RECIPE_OPTS` reaches every `run.sh` invocation, so `--lm X`

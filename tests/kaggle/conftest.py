@@ -42,3 +42,25 @@ def kernel():
     source = TRAIN.read_text(encoding="utf-8")
     exec(compile(source, str(TRAIN), "exec"), module.__dict__)  # noqa: S102
     return module
+
+
+@pytest.fixture(autouse=True)
+def checkout_is_the_repository(kernel, monkeypatch):
+    """
+    Point the kernel's `CHECKOUT` at this repository.
+
+    **In a session the kernel clones into `CHECKOUT` and runs with its
+    cwd elsewhere; in a test the clone is the repository itself**, so
+    every test that reads a real recipe needs `CHECKOUT` to say so.
+
+    It is autouse because the alternative was eleven tests each
+    repeating it, and a twelfth written later forgetting to. It does
+    **not** paper over the defect this fixture was added alongside:
+    that was a *missing* `CHECKOUT` join, so the path resolved against
+    the cwd whatever `CHECKOUT` held, and
+    `test_it_reads_the_recipe_from_the_clone_not_the_cwd` overrides
+    this fixture with a `CHECKOUT` that is deliberately **not** the cwd
+    -- which is the only arrangement in which the join can be seen to
+    exist.
+    """
+    monkeypatch.setattr(kernel, "CHECKOUT", str(REPO_ROOT))
