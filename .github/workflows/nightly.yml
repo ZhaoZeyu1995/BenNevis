@@ -815,6 +815,10 @@ jobs:
       # the graphs. Deterministic given --dither=0, so these are the
       # features training saw -- see the comment on the `train` job.
       - name: Rebuild the recipe's inputs
+        # Stands aside for the no-OpenFST proof, which runs the
+        # preparation itself under the shadowed binaries rather than
+        # letting it happen here with the real ones.
+        if: env.NO_OPENFST != 'true'
         run: |
           # **`--lm` only where the recipe declares it.** yesno has no
           # `lm` option -- its graphs are `data/lang_test_tg_*`, the
@@ -953,8 +957,7 @@ jobs:
             -e WGETRC=/workspace/.github/wgetrc \
             "$IMAGE" \
             .github/no-openfst-run.sh \
-              "${RECIPE}" /workspace/artefacts/shadow.log \
-              --stage 6 2>&1 \
+              "${RECIPE}" /workspace/artefacts/shadow.log 2>&1 \
             | tee artefacts/recipe.log
 
       # `always()`, because the evidence is worth having whether the

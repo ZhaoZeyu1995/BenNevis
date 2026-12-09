@@ -45,19 +45,19 @@ fi
 # and a default that had silently changed would make this pass for the
 # wrong reason.
 #
-# **What this proves is the decoding path, stages 6 to 10, and the
-# boundary is deliberate.** Stages 1 and 3 take `prepare_topo.sh`'s and
-# `prepare-lang`'s `--compile-fsts auto`, which decides by
-# `shutil.which`: a *stub* on PATH reads as "OpenFST is available", so
-# `auto` would try to compile and the stub would refuse. That failure
-# would be the detection working, not the recipe needing OpenFST, and a
-# proof that failed for a reason other than its claim is worse than no
-# proof. Stages 0 to 4 are covered differently and already: the kernel
-# runs them with no Kaldi checkout at all, which `CLAUDE.md` records as
-# verified by doing it.
+# **Every stage, in two invocations, because stage 5 is training.**
+# `--stage`/`--stop_stage` is a range, so the only way to skip the
+# middle is to run 0 to 4 and then 6 onwards. Together they are the
+# whole recipe bar the training that produced the checkpoint being
+# decoded.
 #
-# So the claim here is exactly the one `kaldi_decode` gates -- that the
-# **decode** needs no OpenFST -- and the stages before it are somebody
-# else's evidence.
+# This used to cover stages 6 to 10 alone, because stages 1 and 3 took
+# `--compile-fsts auto`, which decides by `shutil.which` -- a *stub*
+# reads as "OpenFST is available", so `auto` would try to compile and
+# the stub would refuse, failing the run on the detection rather than
+# on the claim. The recipe now derives `compile_fsts` from
+# `kaldi_decode`, so with the lane off it asks for no compiled FSTs at
+# all and the proof covers the preparation too.
 cd "/workspace/${recipe}"
-./run.sh --kaldi_decode false "$@"
+./run.sh --kaldi_decode false --stop_stage 4 "$@"
+./run.sh --kaldi_decode false --stage 6 "$@"
