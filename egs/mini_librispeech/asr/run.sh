@@ -418,31 +418,40 @@ fi
 
 if [ ${stage} -le 9 ] && [ ${stop_stage} -ge 9 ]; then
     echo "$0: stage 9: align against the decoding output"
+    if [ "${kaldi_decode}" != "true" ]; then
+        echo "$0: stage 9 aligns Kaldi's decode, which is off. Ours is"
+        echo "$0: aligned by stage 10, where the hypothesis exists."
+    else
     # Stage 3's directory, for the reason stage 8 gives.
     #
-    # **And our own decode's output, not `decode_faster.sh`'s.** This
-    # read `dec_${x}/aw_1.0-ma_5000-bm_32`, which stage 7 writes, so
-    # the alignment of a hypothesis was an alignment of *Kaldi's*
-    # hypothesis -- and it made this stage depend on stage 7, which is
-    # what stood between the recipe and a Kaldi-free run. `dec_k2_${x}`
-    # is stage 10's, from the search this project keeps.
+    # **This stage aligns Kaldi's decode, and ours is aligned by stage
+    # 10 -- because 9 comes before 10.**
     #
-    # The author chose it: the decode we keep is the one worth having a
-    # CTM for, and the two searches agree to 0.02 points on an
-    # identical graph anyway, so nothing is lost by aligning ours.
+    # #191 pointed this at `dec_k2_${x}`, the output of the search this
+    # project keeps, which is the right hypothesis to align. It is also
+    # written by **stage 10**, and this is stage 9: the no-OpenFST proof
+    # run died here on `Cannot find
+    # exp/conformer-ctc/dec_k2_dev_clean_2/aw_1.0/hyp.wrd.txt`. The
+    # ordering had been sound only while Kaldi's decode at stage 7 was
+    # the only one.
     #
-    # `aw_1.0` is `run/decode_k2.py`'s own default acoustic scale, as
-    # the Kaldi line above hardcoded its own. The two are coupled by a
-    # test rather than by hope: a change to that default fails in tier
-    # 1 instead of leaving this stage pointing at a directory stage 10
-    # no longer writes.
+    # No test could have caught it -- every one of them reads this file
+    # statically, and nothing in the text says which stage writes what.
+    # A run did, which is the third time a stage-order assumption in
+    # this recipe has been settled that way.
+    #
+    # So the alignment of our decode moved to stage 10, next to the
+    # decode that produces it, and this stage keeps Kaldi's and is
+    # gated on Kaldi's lane. Each hypothesis is aligned by the stage
+    # that made it, which is the arrangement that cannot go stale.
     for topo in ${topos}; do
         for x in ${recog_sets}; do
             run/align.sh --nj ${nj} data/${x} data/lang_${topo} \
                 exp/${model}-${topo}/pred_${x} \
-                exp/${model}-${topo}/dec_k2_${x}/aw_1.0 || exit 1;
+                exp/${model}-${topo}/dec_${x}/aw_1.0-ma_5000-bm_32 || exit 1;
         done
     done
+    fi
 fi
 
 # Beside stage 7 rather than in place of it, so one run decodes the same
@@ -497,9 +506,19 @@ if [ ${stage} -le 10 ] && [ ${stop_stage} -ge 10 ]; then
                 for as in ${acoustic_scales}; do
                     as_opt=""
                     as_tag=""
+                    # `decode_k2.py` writes its output under
+                    # `aw_<acoustic_scale>`, so the alignment below has
+                    # to name the same scale the decode used. With
+                    # `default` the recipe passes no flag and the
+                    # decoder's own default applies -- 1.0, which
+                    # `test_the_acoustic_weight_matches_the_decoders_default`
+                    # couples to `run/decode_k2.py` so this cannot drift
+                    # silently.
+                    as_dir="1.0"
                     if [ "${as}" != "default" ]; then
                         as_opt="--acoustic_scale ${as}"
                         as_tag="_as${as}"
+                        as_dir="${as}"
                     fi
                     out="exp/${model}-${topo}/dec_k2_${x}${cb_tag}${as_tag}"
                     echo "$0: stage 10: k2 decode, closure beam ${cb}, acoustic scale ${as}"
@@ -533,6 +552,24 @@ if [ ${stage} -le 10 ] && [ ${stop_stage} -ge 10 ]; then
                         ${cb_opt} \
                         ${as_opt} \
                         || { echo "$0: decode_k2.py failed for ${topo}/${x} at closure beam ${cb}, acoustic scale ${as}" >&2; exit 1; }
+                    # **The alignment of our own hypothesis, here rather
+                    # than in stage 9.** #191 put it in stage 9, which
+                    # runs *first*, so it looked for a directory this
+                    # stage had not written yet and the no-OpenFST proof
+                    # run died on the missing `hyp.wrd.txt`. Aligning a
+                    # decode in the stage that produced it is the
+                    # arrangement that cannot go stale, and it needs no
+                    # knowledge of which stage number comes first.
+                    #
+                    # `${out}` rather than a rebuilt path: the decode
+                    # was just told to write there, so there is nothing
+                    # to keep in step. `aw_1.0` and the sweep tags were
+                    # the part that could drift, and this does not
+                    # spell them.
+                    run/align.sh --nj ${nj} data/${x} data/lang_${topo} \
+                        exp/${model}-${topo}/pred_${x} \
+                        "${out}/aw_${as_dir}" \
+                        || { echo "$0: align.sh failed for ${topo}/${x}" >&2; exit 1; }
                 done
             done
         done
