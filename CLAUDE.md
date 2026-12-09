@@ -3175,6 +3175,43 @@ with the corpus is worse than no field, so the readings are recorded in
 the ledger's own comment and here instead, and extending the schema is a
 decision rather than something done in passing.
 
+**yesno has a fourth reading, it is the best on record, and it is the
+first one taken with dropout off.** Run 48401941273 scored **seven
+word errors of 1,856** against the three previous readings' eight,
+nine and eight, with all eight topologies inside their gates and both
+decoders agreeing. The four readings, in run order -- 46139958942,
+46155782177, 46750079044, 48401941273:
+
+| topology | | | | |
+| --- | --- | --- | --- | --- |
+| `2state` | 0.43 | 0.43 | 0.43 | 0.43 |
+| `2state-1` | 0.43 | 0.43 | 0.43 | 0.43 |
+| `3state-skip` | 0.00 | 0.43 | 0.00 | 0.00 |
+| `3state-skip-1` | 0.43 | 0.00 | 0.43 | 0.43 |
+| `3state-skip-2` | 0.86 | 0.86 | 0.86 | 0.86 |
+| `ctc` | 0.00 | 0.00 | 0.00 | 0.00 |
+| `mmictc` | 0.43 | 0.86 | 0.86 | **0.43** |
+| `mmictc-1` | 0.86 | 0.86 | 0.43 | **0.43** |
+
+**The dating is the point.** #161 -- dropout was on at decode time,
+`F.dropout`'s `training` defaulting to True and never consulting the
+module -- merged on 2 December, and all three earlier readings predate
+it. So yesno's ledger is still anchored to a quantity that no longer
+exists, exactly as mini-librispeech's was before it was re-anchored,
+and this is the first reading of the quantity the gates now describe.
+It improves, which is the direction the fix predicts: `mmictc` and
+`mmictc-1` each recover an error and nothing gets worse.
+**What has deliberately not been done is re-anchor it.** One reading
+cannot separate the fix from this corpus's own variation -- four
+topologies have moved by exactly one error in both directions across
+the three dropout-on runs -- and 232 reference words make one error
+0.43%, so this corpus cannot resolve anything finer than the movement
+it already shows. `measured_wer` stays where it is until a second
+dropout-off reading agrees, which is the rule this ledger already
+applies to tightening and the same restraint mini-librispeech's
+re-anchoring recorded when it set `spread` to 0.00 over two runs
+rather than claiming the gate could narrow.
+
 **There are two ledgers now, and they are discovered rather than listed.**
 `tests/recipes/test_ledger.py` had yesno's path as a module constant, which
 is the shape that left mini-librispeech's captured reference unread until
@@ -5171,6 +5208,60 @@ cannot be asserted in tier 1b and the failure modes can.
   including the two that would decode *nothing* and report success: a
   `continue-on-error` on the download, and a layout the placement step's
   `artefacts/checkpoints/*/best.pt` glob does not match.
+- **The recipe needs no OpenFST in any stage, and that is a run rather
+  than an argument.** Run 48415011492 decoded mini-librispeech with
+  **22 OpenFST binaries and `decode-faster` replaced by stubs that log
+  and exit 1**, at the paths `readlink -f` resolves inside the image,
+  and scored **30.35%** -- the ledger anchor to the digit, 4,196
+  substitutions, 1,579 deletions, 337 insertions -- then aligned all
+  1,089 utterances. `.github/shadow-openfst.sh` refuses if it shadowed
+  nothing, so a run that found no binaries cannot read as a pass, and
+  the verdict step fails on any stub's log line rather than on the
+  recipe's exit code.
+  **Two invocations cover every stage**: `--stop_stage 4` and
+  `--stage 6`, because the range cannot skip the training in the
+  middle. The rebuild step stands aside for a proof run, or the
+  preparation would have happened earlier with the real binaries and
+  the proof would have covered stages it had not run.
+  **`PATH` shadowing would have proved nothing, and that is measured.**
+  `path.sh` *prepends* `$KALDI_ROOT/tools/openfst/bin`, so a stub ahead
+  on `PATH` is overridden the moment a recipe sources it. Replacing the
+  files is therefore the only honest form. Two false starts are worth
+  recording because each showed the stub winning and would have been
+  read as "`PATH` is fine": `KALDI_ROOT` is assigned **unconditionally
+  inside** `path.sh`, so exporting it beforehand does nothing, and
+  without `tools/config/common_path.sh` the script takes its no-Kaldi
+  branch and never prepends at all. The test builds a tree satisfying
+  the real condition and sources the real file.
+  **What made the preparation reachable was ours rather than Kaldi's.**
+  Stages 1 and 3 took `--compile-fsts auto`, which decides by
+  `shutil.which` -- so a stub read as "OpenFST is available" and `auto`
+  would try to compile and be refused, failing the run on the detection
+  rather than on the claim. But `L.fst`, `L_disambig.fst` and `T.fst`
+  have **exactly one consumer**, `run/prepare_graph.sh`, which *is*
+  Kaldi's lane: training reads `k2/L.fst.txt`, the decode builds its
+  graph in k2, and `Lang`'s `fstprint` fallback is reached only when
+  `k2/L.fst.txt` is absent, which stage 3's `--lexicon` prevents. So
+  `auto` was compiling work nothing reads whenever the binaries
+  happened to be installed. `compile_fsts` follows `kaldi_decode` now.
+  **The proof found two defects before it found anything about
+  OpenFST, and neither was findable by a test.** Stage 9 aligned a
+  directory stage 10 writes, so it ran before its input existed; and
+  `decode_k2.py` wrote only `hyp.wrd.trn` while `run/align.sh` reads
+  `hyp.wrd.txt`, so **our decode's output had never been alignable** --
+  which is the real reason stage 9 pointed at Kaldi's hypothesis from
+  the start. Every test of this recipe reads shell as *text*, and the
+  text says neither which stage writes a directory nor which files a
+  stage consumes. Two runs were needed, one for each. That is the
+  argument for a proof that **runs** the recipe over one that reads it,
+  and it is the fourth time in this file that a new gate's first runs
+  tested the gate.
+  **What is left of Kaldi is its own lane, off by default**:
+  `prepare_graph.sh`, `decode_faster.sh`, and stages 4, 7 and 11, each
+  of which announces itself skipped. The one non-Python dependency on
+  the training path is the **`flac` binary**, because `wav.scp` holds
+  `flac -c -d -s ... |` as Kaldi wrote it.
+
 - **The nightly is two jobs now, and the reason is arithmetic rather than
   tidiness.** One job with a 350-minute ceiling covered data preparation,
   training, decoding and alignment, and that ceiling was reached or nearly
