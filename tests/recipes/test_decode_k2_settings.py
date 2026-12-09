@@ -554,50 +554,130 @@ class TestOnlyKaldisOwnLaneReadsStageFour:
         )
 
 
-class TestStageNineAlignsOurOwnDecode:
+class TestEachDecodeIsAlignedByTheStageThatMadeIt:
     """
-    **Stage 9 aligned Kaldi's hypothesis, which is not the one this
-    project keeps.**
+    **A stage must not align a hypothesis a later stage writes, and that
+    is a defect I shipped.**
 
-    It read `dec_${x}/aw_1.0-ma_5000-bm_32`, written by
-    `decode_faster.sh` in stage 7 -- so "align against the decoding
-    output" meant *`decode-faster`'s* output, and the stage depended on
-    Kaldi's lane having run. That dependency is what stood between the
-    recipe and a run with no OpenFST: stage 4's remaining consumers are
-    now stage 7 and stage 11 alone, both Kaldi's own.
+    #191 pointed stage 9 at `dec_k2_${x}`, which is the right hypothesis
+    to align -- the search this project keeps -- and is written by
+    **stage 10**. Stage 9 runs first. The no-OpenFST proof run died on
 
-    Taken on the author's instruction. Nothing is lost by it either:
-    the two searches agree to 0.02 points on an identical graph, and
-    the decode worth having a CTM for is the one that ships.
+        run/align.sh: Cannot find
+        exp/conformer-ctc/dec_k2_dev_clean_2/aw_1.0/hyp.wrd.txt!
 
-    The `aw_` subdirectory is the part that can drift. `decode_k2.py`
-    writes `aw_{acoustic_scale}` and defaults that to 1.0, so the
-    recipe names `aw_1.0` exactly as the Kaldi line it replaces named
-    its own settings. **Coupled by a test rather than by hope**: a
-    change to the decoder's default would otherwise leave this stage
-    pointing at a directory stage 10 no longer writes, and nothing
-    would say so until a nightly reached stage 9.
+    and the ordering had been sound only while Kaldi's decode at stage 7
+    was the only one there was.
+
+    **No test could have caught it, and that is the point of this
+    class.** Every test here reads `run.sh` as text, and nothing in the
+    text says which stage writes which directory. A run settled it, for
+    the third time in this recipe's history. So the mapping is written
+    down once, with the reason, and the ordering is asserted against it.
+
+    The fix is not a reordering but a relocation: each decode is aligned
+    inside the stage that produced it, which needs no knowledge of what
+    comes first and so cannot go stale.
     """
+
+    RECIPE = REPO_ROOT / "egs" / "mini_librispeech" / "asr" / "run.sh"
+
+    #: Which stage writes each decode directory. The only two there are,
+    #: and the reason this mapping exists rather than being inferred:
+    #: the recipe's text does not say, so an aligner pointed at the
+    #: wrong one fails at run time and nowhere earlier.
+    WRITTEN_BY = {"dec_k2_": 10, "dec_": 7}
+
+    @classmethod
+    def stages(cls):
+        """Every stage's commands, keyed by number, comments stripped."""
+        return TestOnlyKaldisOwnLaneReadsStageFour.stage_bodies(
+            cls.RECIPE.read_text(encoding="utf-8")
+        )
 
     @staticmethod
-    def stage_nine(text):
-        """Stage 9's commands, comments stripped."""
+    def aligned_paths(body):
+        """
+        Every directory handed to `run/align.sh` as a hypothesis.
+
+        **Two spellings, and missing the second cost a correction.** A
+        literal path reads `exp/<model>-<topo>/dec...`, while stage 10
+        passes `"${out}/aw_${as_dir}"` -- its own variable for the
+        directory it has just written. A pattern anchored on `exp/`
+        finds the first and not the second, so it reported stage 10 as
+        aligning nothing while it aligned exactly the right thing.
+        """
         import re
 
-        match = re.search(
-            r"if \[ \$\{stage\} -le 9 \].*?\n(.*?)\nfi\n", text, re.DOTALL
-        )
-        if not match:
-            return ""
-        return "\n".join(
-            line
-            for line in match.group(1).splitlines()
-            if not line.strip().startswith("#")
-        )
+        found = re.findall(r"run/align\.sh((?:[^|&\n]|\n)*)", body)
+        paths = []
+        for chunk in found:
+            paths += re.findall(r'(exp/\S*dec\S*|"\$\{out\}[^"]*")', chunk)
+        return paths
 
-    @staticmethod
-    def decoder_default_scale():
-        """`run/decode_k2.py`'s own default for `--acoustic_scale`."""
+    def test_some_stage_aligns_something(self):
+        # Finding none would make the assertion below vacuous.
+        found = {
+            stage: self.aligned_paths(body)
+            for stage, body in self.stages().items()
+            if self.aligned_paths(body)
+        }
+        assert found, "no stage aligns a decode's output"
+
+    def test_no_stage_aligns_a_decode_a_later_stage_writes(self):
+        """
+        The invariant, and the one that was violated. `${out}` is stage
+        10's own variable for the directory it has just written, so it
+        is exempt -- a stage aligning what it produced cannot be out of
+        order with itself.
+        """
+        for stage, body in sorted(self.stages().items()):
+            for path in self.aligned_paths(body):
+                if "${out}" in path:
+                    continue
+                for prefix, writer in sorted(
+                    self.WRITTEN_BY.items(), key=lambda kv: -len(kv[0])
+                ):
+                    if prefix in path:
+                        assert writer <= stage, (
+                            f"stage {stage} aligns {path}, which stage "
+                            f"{writer} writes -- so it runs before the "
+                            "hypothesis exists"
+                        )
+                        break
+
+    def test_stage_ten_aligns_its_own_output(self):
+        """
+        Our hypothesis is still aligned -- moving it must not have
+        dropped it -- and by the stage that wrote it.
+        """
+        body = self.stages()[10]
+        paths = self.aligned_paths(body)
+        assert paths, "stage 10 no longer aligns the decode it produced"
+        assert any("${out}" in path for path in paths), paths
+
+    def test_stage_nine_keeps_kaldis_and_is_gated_on_it(self):
+        """
+        Kaldi's decode is the only hypothesis that exists before stage
+        10, so stage 9 aligns that -- and must say so when the lane is
+        off rather than failing on a directory nobody built.
+        """
+        body = self.stages()[9]
+        assert 'if [ "${kaldi_decode}" != "true" ]' in body, (
+            "stage 9 aligns Kaldi's decode but does not check that the " "lane ran"
+        )
+        assert (
+            "dec_k2_" not in body
+        ), "stage 9 aligns our decode again, which stage 10 writes"
+
+    def test_the_acoustic_weight_matches_the_decoders_default(self):
+        """
+        `decode_k2.py` writes `aw_{acoustic_scale}`, so stage 10's
+        alignment has to name the scale the decode used. The recipe sets
+        `as_dir` to the decoder's own default when no scale is swept;
+        this couples the two so a change to that default fails in tier 1
+        rather than at stage 10 of a nightly.
+        """
         import re
 
         source = (REPO_ROOT / "BenNevis" / "run" / "decode_k2.py").read_text(
@@ -607,54 +687,9 @@ class TestStageNineAlignsOurOwnDecode:
             r'add_argument\(\s*"--acoustic_scale"[^)]*default=([0-9.]+)', source
         )
         assert match, "decode_k2.py no longer declares a default scale"
-        return match.group(1)
-
-    def test_it_aligns_our_decode_and_not_kaldis(self):
-        body = self.stage_nine(
-            (REPO_ROOT / "egs" / "mini_librispeech" / "asr" / "run.sh").read_text(
-                encoding="utf-8"
-            )
-        )
-        assert body, "stage 9 not found; re-read this test"
-        assert "dec_k2_${x}" in body, "stage 9 does not align our own decode's output"
-        assert (
-            "-ma_" not in body and "-bm_" not in body
-        ), "stage 9 still aligns decode_faster.sh's output directory"
-
-    def test_the_acoustic_weight_matches_the_decoders_default(self):
-        """
-        The coupling. `decode_k2.py` writes `aw_{acoustic_scale}`, so the
-        directory stage 9 names has to be the one stage 10 produces at
-        the recipe's default scale.
-        """
-        body = self.stage_nine(
-            (REPO_ROOT / "egs" / "mini_librispeech" / "asr" / "run.sh").read_text(
-                encoding="utf-8"
-            )
-        )
-        default = self.decoder_default_scale()
-        assert f"aw_{default}" in body, (
-            f"stage 9 aligns aw_* against a scale that is not the "
-            f"decoder's default of {default}"
-        )
-
-    def test_stage_nine_no_longer_depends_on_stage_seven(self):
-        """
-        The point of the change, stated as an absence: no path stage 7
-        writes may appear in stage 9, or Kaldi's lane cannot be made
-        optional without taking alignment with it.
-        """
-        body = self.stage_nine(
-            (REPO_ROOT / "egs" / "mini_librispeech" / "asr" / "run.sh").read_text(
-                encoding="utf-8"
-            )
-        )
-        # `dec_${x}` is stage 7's; `dec_k2_${x}` is stage 10's. The
-        # first is a prefix of the second, so match the boundary.
-        import re
-
-        assert not re.search(r"dec_\$\{x\}", body), (
-            "stage 9 reads decode_faster.sh's output, so it still " "depends on stage 7"
+        body = self.stages()[10]
+        assert f'as_dir="{match.group(1)}"' in body, (
+            f"stage 10 does not default as_dir to the decoder's " f"{match.group(1)}"
         )
 
 
