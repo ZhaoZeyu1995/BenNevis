@@ -181,6 +181,26 @@ stop_stage=100
 # Anything derived from an option belongs below this line.
 test_lang=data/lang_nosp_test_${lm}
 
+# **Whether stages 1 and 3 compile the binary FSTs, which follows from
+# whether Kaldi's lane will read them.** `prepare-lang` and
+# `prepare_topo.sh` default to `--compile-fsts auto`, which decides by
+# `shutil.which`: with OpenFST on PATH they write `L.fst`,
+# `L_disambig.fst` and `T.fst`, and the **only** consumer of those is
+# `run/prepare_graph.sh` -- Kaldi's lane. Nothing of BenNevis's reads a
+# compiled FST: training reads `k2/L.fst.txt`, the decode builds its
+# graph in k2, and `Lang`'s `fstprint` fallback is reached only when
+# `k2/L.fst.txt` is absent, which stage 3's `--lexicon` prevents.
+#
+# So with the lane off the recipe asks for none, and that is what makes
+# **every** stage free of OpenFST rather than only the decode. `auto`
+# would otherwise compile them whenever the binaries happened to be
+# installed -- work nothing reads, and enough to make a
+# no-OpenFST proof fail on the detection rather than on the claim.
+compile_fsts=false
+if [ "${kaldi_decode}" = "true" ]; then
+    compile_fsts=auto
+fi
+
 # **Stage 11 reads the graph stage 4 builds, so asking for one without
 # the other is incoherent and is refused here.** Left to run it would
 # die inside `fstprint` on a missing `TLG.fst`, which says nothing about
@@ -246,6 +266,7 @@ if [ ${stage} -le 1 ] && [ ${stop_stage} -ge 1 ]; then
     # mismatch builds a lexicon that is wrong rather than broken.
     python3 -m BenNevis.lm prepare-lang \
         --position-dependent-phones true --sil-prob 0.5 \
+        --compile-fsts ${compile_fsts} \
         data/local/dict_nosp "<UNK>" ${lang} || exit 1;
 fi
 
@@ -280,6 +301,7 @@ if [ ${stage} -le 3 ] && [ ${stop_stage} -ge 3 ]; then
     for topo in ${topos}; do
         run/prepare_topo.sh \
             --lexicon data/local/dict_nosp/lexicon.txt --sil-prob 0.5 --position-dependent-phones true \
+            --compile-fsts ${compile_fsts} \
             --topo ${topo} ${lang} data/lang_${topo} || exit 1;
     done
 fi
