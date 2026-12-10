@@ -29,6 +29,7 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2026
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -148,9 +149,23 @@ class TestTheHandover:
         download = step_of("decode", "Download the checkpoints")
         assert download.get("continue-on-error") is True
 
-    def test_decoding_is_skipped_when_no_checkpoint_arrived(self):
-        decode = step_of("decode", "Decode and align")
-        assert "steps.place.outputs.count" in str(decode["if"])
+    def test_the_range_depends_on_whether_a_checkpoint_arrived(self):
+        """
+        With one invocation doing both halves, "no checkpoint" is a
+        narrower range rather than a skipped step: the preparation must
+        still run, because the comparison gates read what stage 4
+        builds and are the whole reason this job is `always()`.
+        """
+        decode = step_of("decode", "Prepare, decode and align")
+        run = decode["run"]
+        assert "steps.place.outputs.count" in str(decode.get("env", {})), (
+            "the invocation cannot tell whether a checkpoint arrived, so "
+            "it either decodes nothing or decodes without one"
+        )
+        assert "--stop_stage 4" in run, (
+            "a run with no checkpoint no longer stops after the "
+            "preparation, so it would decode with no model"
+        )
 
 
 class TestTheStageBoundary:
@@ -178,23 +193,65 @@ class TestTheStageBoundary:
         run = step_of("train", "Run the recipe")["run"]
         assert '"${STAGE}" -gt 5' in run
 
-    def test_decoding_starts_at_stage_six(self):
-        run = step_of("decode", "Decode and align")["run"]
-        assert "--stage 6" in run
-
-    def test_the_decode_job_rebuilds_the_inputs_first(self):
+    def test_the_decode_job_takes_the_training_out_of_the_range(self):
         """
-        Cheaper than shipping them: stages 0 to 4 are about five minutes
-        against hundreds of megabytes of features and a 334MB graph.
-        """
-        run = step_of("decode", "Rebuild the recipe's inputs")["run"]
-        assert "--stop_stage 4" in run
+        It rebuilds stages 0 to 4 for itself -- cheaper than shipping
+        them, about five minutes against hundreds of megabytes of
+        features and a 334MB graph -- and then decodes from stage 6.
 
-    def test_the_rebuild_comes_before_the_decode(self):
-        names = [s.get("name") for s in steps_of("decode")]
-        assert names.index("Rebuild the recipe's inputs") < names.index(
-            "Decode and align"
+        **In one invocation, which is the point.** It was two,
+        `--stop_stage 4` and then `--stage 6`, because the range cannot
+        express "all but the training"; every flag therefore had to
+        reach both, and three did not. `--skip_stages 5` takes the
+        middle out of one range instead.
+        """
+        run = step_of("decode", "Prepare, decode and align")["run"]
+        assert "--skip_stages 5" in run
+        assert "--stage 6" not in run, (
+            "the decode job is back to starting at stage 6, which means "
+            "a second invocation prepared the inputs"
         )
+
+    def test_the_decode_job_invokes_the_recipe_exactly_once(self):
+        """
+        The structural guard that retires a whole defect class. A flag
+        cannot reach one invocation and not another when there is one;
+        `--lm`, `--kaldi_decode` and `--topos` each did, and each died
+        on a directory the other call was meant to have built.
+
+        The no-OpenFST proof runs the recipe through
+        `.github/no-openfst-run.sh`, which is mutually exclusive with
+        this step and itself invokes `run.sh` once.
+        """
+        invocations = [
+            step.get("name")
+            for step in steps_of("decode")
+            if "./run.sh" in str(step.get("run") or "")
+        ]
+        assert invocations == ["Prepare, decode and align"], invocations
+
+    def test_the_stage_it_skips_is_the_training_stage(self):
+        """
+        `--skip_stages 5` is a stage *number*, so it is only the
+        training while 5 is what the recipes number training. Both
+        announce their stages, which is what makes this checkable: a
+        renumbering that moved training would otherwise leave the
+        nightly skipping a preparation stage and training for hours.
+        """
+        run = step_of("decode", "Prepare, decode and align")["run"]
+        skipped = re.search(r"--skip_stages (\d+)", run)
+        assert skipped, run
+        number = skipped.group(1)
+        for recipe in ("yesno", "mini_librispeech"):
+            text = (REPO_ROOT / "egs" / recipe / "asr" / "run.sh").read_text(
+                encoding="utf-8"
+            )
+            label = re.search(rf'echo "\$0: stage {number}: ([^"]+)"', text)
+            assert label, f"{recipe} has no stage {number}"
+            assert "train" in label.group(1), (
+                f"{recipe}'s stage {number} is {label.group(1)!r}, not the "
+                "training, so the nightly skips the wrong stage"
+            )
 
 
 class TestTheSplitIsSound:

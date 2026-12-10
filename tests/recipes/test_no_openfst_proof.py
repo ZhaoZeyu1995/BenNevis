@@ -211,7 +211,7 @@ class TestTheWorkflowWiring:
         assert inputs["no_openfst"]["default"] == ""
 
     def test_the_two_decode_steps_are_mutually_exclusive(self):
-        ordinary = step("Decode and align")["if"]
+        ordinary = step("Prepare, decode and align")["if"]
         proof = step("Decode with no OpenFST")["if"]
         assert "env.NO_OPENFST != 'true'" in ordinary
         assert "env.NO_OPENFST == 'true'" in proof
@@ -302,23 +302,35 @@ class TestTheClaimCoversEveryStage:
 
     def test_the_proof_runs_the_preparation_and_the_decode(self):
         """
-        Two invocations, because `--stage`/`--stop_stage` is a range and
-        stage 5 is training: 0 to 4, then 6 onwards. Together that is
-        the whole recipe bar the training that produced the checkpoint.
+        One invocation of the whole range bar the training, which is
+        what `--skip_stages 5` is for: it was `--stop_stage 4` and then
+        `--stage 6`, two calls that every flag had to reach.
+
+        What this must pin is the *coverage* -- that the proof still
+        runs the preparation stages and not the decode alone, since a
+        stage of ours reading a compiled FST would surface there and
+        nowhere else. So it asserts the training is the only thing left
+        out: no `--stage` and no `--stop_stage` narrowing the range.
         """
         runner = RUNNER.read_text(encoding="utf-8")
+        invocation = runner[runner.index("./run.sh") :]
         assert (
-            "--stop_stage 4" in runner
-        ), "the proof no longer covers the preparation stages"
-        assert "--stage 6" in runner, "the proof no longer covers the decode stages"
+            "--skip_stages 5" in invocation
+        ), "the proof no longer runs the whole range bar the training"
+        for narrowing in ("--stage ", "--stop_stage "):
+            assert narrowing not in invocation, (
+                f"the proof narrows the range with {narrowing.strip()}, so "
+                "it no longer covers every stage it claims to"
+            )
 
-    def test_the_rebuild_step_stands_aside(self):
+    def test_the_ordinary_decode_step_stands_aside(self):
         """
         Otherwise the preparation would happen in an earlier step with
         the **real** binaries, and the proof would cover stages it had
-        not run.
+        not run. That step prepares and decodes in one invocation now,
+        so standing aside is one condition rather than two.
         """
-        assert "env.NO_OPENFST != 'true'" in step("Rebuild the recipe's inputs")["if"]
+        assert "env.NO_OPENFST != 'true'" in step("Prepare, decode and align")["if"]
 
     def test_the_recipe_asks_for_no_compiled_fsts_when_the_lane_is_off(self):
         """
@@ -364,7 +376,7 @@ class TestTheClaimCoversEveryStage:
         read would surface.
         """
         runner = RUNNER.read_text(encoding="utf-8")
-        assert "--stop_stage 4" in runner, (
+        assert "--skip_stages 5" in runner, (
             "the proof no longer runs the preparation, so a stage of ours "
             "reading a compiled FST would go unnoticed"
         )

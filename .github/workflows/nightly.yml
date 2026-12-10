@@ -816,89 +816,47 @@ jobs:
           echo "placed ${found} checkpoint(s)"
           echo "count=${found}" >> "$GITHUB_OUTPUT"
 
-      # Stages 0 to 4 again: data, the language directory, the features and
-      # the graphs. Deterministic given --dither=0, so these are the
-      # features training saw -- see the comment on the `train` job.
-      - name: Rebuild the recipe's inputs
-        # Stands aside for the no-OpenFST proof, which runs the
-        # preparation itself under the shadowed binaries rather than
-        # letting it happen here with the real ones.
+      # **One invocation, which is the whole point of the step.** It was
+      # two -- `--stop_stage 4` to rebuild the inputs and `--stage 6` to
+      # decode -- because `--stage`/`--stop_stage` is a range and stage 5
+      # is the training this job exists not to do. Every flag therefore
+      # had to reach both calls, and three times it did not: `--lm` built
+      # the tgsmall graph and the decode asked for the tgmed one (run
+      # 47206266867, dead on `data/lang_test_tgmed_ctc/words.txt`),
+      # `--kaldi_decode` gated stage 4 and reached the decode alone (dead
+      # on that directory's `TLG.fst`), and `--topos` gated stages 3 and
+      # 4 and reached the decode alone (runs 48484539289 and 48487050836,
+      # dead on `data/lang_mmictc/words.txt`). Each one landed past the
+      # comment the previous fix had left above the command.
+      #
+      # `--skip_stages 5` takes the training out of the middle of the
+      # range, so the flags are built once and cannot reach one call and
+      # not another. The range itself is the only thing that still
+      # branches, and on one condition: with no checkpoint this prepares
+      # stages 0 to 4 and stops, because the comparison gates below read
+      # what stage 4 builds and are the reason this job is `always()`.
+      #
+      # Stages 0 to 4 are rebuilt rather than carried from `train`:
+      # deterministic given `--dither=0`, so these are the features
+      # training saw -- see the comment on the `train` job.
+      - name: Prepare, decode and align
         if: env.NO_OPENFST != 'true'
+        env:
+          PLACED: ${{ steps.place.outputs.count }}
         run: |
-          # **`--topos` has to reach this invocation too**, and for the
-          # third time on this one step: it gates stages 3 and 4, which
-          # build `data/lang_<topo>` and `data/lang_test_<lm>_<topo>`,
-          # and the recipe's own default is `ctc` alone. So a dispatch
-          # of `-f topos=mmictc` prepared `ctc` here and then asked for
-          # `data/lang_mmictc/words.txt` in stage 6 -- runs 48484539289
-          # and 48487050836, while `ctc` passed in the same sweep
-          # because the default happened to be what it wanted. Unlike
-          # `--lm` and `--kaldi_decode` below, every recipe declares
-          # `topos`, so this needs no `case` block.
-          topo_opt=()
-          if [ -n "${TOPOS}" ]; then
-            topo_opt=(--topos "${TOPOS}")
+          set -euo pipefail
+          # The stage range, and the one thing that may differ by what
+          # arrived: see the comment above. `:-0` because an empty value
+          # means the placement step did not run, and "I do not know
+          # whether there is a checkpoint" must read as "there is none"
+          # -- the other way round decodes with no model and fails
+          # inside stage 6.
+          if [ "${PLACED:-0}" = "0" ]; then
+            echo "no checkpoint: preparing stages 0 to 4 for the gates"
+            opts=(--stop_stage 4)
+          else
+            opts=(--skip_stages 5)
           fi
-          # **`--lm` only where the recipe declares it.** yesno has no
-          # `lm` option -- its graphs are `data/lang_test_tg_*`, the
-          # suffix hardcoded -- and `run/parse_options.sh` makes an
-          # unknown option fatal, so a dispatch of
-          # `-f recipe=egs/yesno/asr -f lm=tgmed` would kill the run.
-          # It was masked only by `${LM:+...}` being empty on a
-          # scheduled run, which is luck rather than a guard.
-          lm_opt=()
-          case "${RECIPE}" in
-            egs/mini_librispeech/asr)
-              if [ -n "${LM}" ]; then
-                lm_opt=(--lm "${LM}")
-              fi
-              # **And Kaldi's lane, for the same reason one line down.**
-              # `--kaldi_decode` gates stages 4, 7 and 11, and *stage 4
-              # is built here* -- so the decode step passing it alone
-              # skipped the graph build and then demanded
-              # `data/lang_test_tgmed_ctc/TLG.fst`, which is the very
-              # failure the comment below records for `--lm`, on the
-              # same path, in the same step. #194 made the lane optional
-              # and added the flag to the decode call only; every
-              # mini-librispeech run between then and now passed
-              # `no_openfst=true`, which skips this step entirely, so
-              # nothing exercised the pair until a decode-only dispatch
-              # with the lane on.
-              lm_opt+=(--kaldi_decode true) ;;
-          esac
-          set -euo pipefail
-          .github/sample-memory.sh > artefacts/memory-prepare.log 2>&1 &
-          sampler=$!
-          trap 'kill "${sampler}" 2>/dev/null || true' EXIT
-          # `--lm` has to reach **this** invocation as well as the decode
-          # below, because this is the one that fetches the model and
-          # builds `data/lang_test_<lm>_<topo>`. Passing it to the decode
-          # alone built the tgsmall graph and then looked for the tgmed
-          # one, and run 47206266867 died on
-          # `data/lang_test_tgmed_ctc/words.txt` -- which is this
-          # repository's "built and never passed" shape, one level up,
-          # in a job that invokes the recipe twice.
-          docker run --rm \
-            -v "$PWD:/workspace" \
-            -w "/workspace/${RECIPE}" \
-            -e HOME=/tmp \
-            -e PYTHONPATH=/workspace \
-            -e OMP_NUM_THREADS=1 \
-            -e WGETRC=/workspace/.github/wgetrc \
-            "$IMAGE" \
-            ./run.sh --stop_stage 4 "${topo_opt[@]}" "${lm_opt[@]}" 2>&1 \
-              | tee artefacts/prepare.log
-
-      # Only when a checkpoint arrived. Without one this job still runs the
-      # comparison gates below, which is the whole reason it is `always()`.
-      - name: Decode and align
-        if: steps.place.outputs.count != '0' && env.NO_OPENFST != 'true'
-        run: |
-          set -euo pipefail
-          .github/sample-memory.sh > artefacts/memory.log 2>&1 &
-          sampler=$!
-          trap 'kill "${sampler}" 2>/dev/null || true' EXIT
-          opts=(--stage 6)
           if [ -n "${TOPOS}" ]; then
             opts+=(--topos "${TOPOS}")
           fi
@@ -914,46 +872,36 @@ jobs:
           if [ -n "${ACOUSTIC_SCALES}" ]; then
             opts+=(--acoustic_scales "${ACOUSTIC_SCALES}")
           fi
-          # Only where the recipe declares it, for the reason the
-          # rebuild step gives: yesno has no `lm` option and an unknown
-          # option is fatal.
+          if [ -n "${KALDI_GRAPH}" ]; then
+            opts+=(--kaldi_graph "${KALDI_GRAPH}")
+          fi
+          # **Only the flags the recipe declares.** yesno has no `lm`
+          # option -- its graphs are `data/lang_test_tg_*`, the suffix
+          # hardcoded -- and no `kaldi_decode`, because its decode,
+          # prediction and alignment have not moved off Kaldi's language
+          # directory while mini-librispeech's have. `parse_options.sh`
+          # makes an unknown option **fatal**, deliberately, so that
+          # `--stop_stge 4` cannot quietly run every stage: a flag handed
+          # to the wrong recipe kills the run rather than being ignored,
+          # and yesno is the *scheduled* recipe.
+          #
+          # `--kaldi_decode true` is what keeps the cross-checks alive.
+          # The recipe no longer defaults to Kaldi's lane -- that is what
+          # makes a plain `./run.sh` need no OpenFST -- and turning it on
+          # here is why this job still has a `decode-faster` comparison
+          # and a `kaldi_wer` in the ledger. CLAUDE.md is explicit that
+          # retiring an equivalence gate is per stage, deliberate and
+          # recorded, never a default drifting out from under it.
           case "${RECIPE}" in
             egs/mini_librispeech/asr)
               if [ -n "${LM}" ]; then
                 opts+=(--lm "${LM}")
-              fi ;;
+              fi
+              opts+=(--kaldi_decode true) ;;
           esac
-          # **The nightly runs Kaldi's lane even though the recipe no
-          # longer defaults to it.** Turning it off is what makes a
-          # plain `./run.sh` need no OpenFST; turning it on *here* is
-          # what keeps the cross-checks alive, and they are the reason
-          # this job exists. Without it the `decode-faster` comparison
-          # and the ledger's `kaldi_wer` would vanish silently, which is
-          # how an equivalence gate stops meaning anything -- `CLAUDE.md`
-          # is explicit that retirement is per stage, deliberate and
-          # recorded, never by a default drifting out from under a gate.
-          # **Only where the recipe has the option**, and proving that
-          # matters: `run/parse_options.sh` makes an unknown option
-          # fatal -- deliberately, so `--stop_stge 4` cannot quietly run
-          # every stage -- so passing this to yesno gives
-          # `unknown option '--kaldi_decode'` and kills the run. yesno
-          # is the *scheduled* recipe, so an unconditional flag here
-          # would have broken the nightly on the first merge.
-          #
-          # The lane is optional per recipe because the switches off
-          # Kaldi's language directory were: mini-librispeech's decode,
-          # prediction and alignment have moved and yesno's have not, so
-          # yesno cannot yet run with the lane off and does not carry the
-          # flag. This is the third flag today that belonged to one
-          # recipe and was reached for by all -- `--model` in #183,
-          # `--lm` in #190 -- so `test_every_flag_is_declared_by_the_recipe`
-          # now checks the general property rather than this instance.
-          case "${RECIPE}" in
-            egs/mini_librispeech/asr) opts+=(--kaldi_decode true) ;;
-          esac
-          if [ -n "${KALDI_GRAPH}" ]; then
-            opts+=(--kaldi_graph "${KALDI_GRAPH}")
-          fi
+          .github/sample-memory.sh > artefacts/memory.log 2>&1 &
+          sampler=$!
+          trap 'kill "${sampler}" 2>/dev/null || true' EXIT
           docker run --rm \
             -v "$PWD:/workspace" \
             -w "/workspace/${RECIPE}" \

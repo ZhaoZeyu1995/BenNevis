@@ -5428,11 +5428,13 @@ cannot be asserted in tier 1b and the failure modes can.
   nothing, so a run that found no binaries cannot read as a pass, and
   the verdict step fails on any stub's log line rather than on the
   recipe's exit code.
-  **Two invocations cover every stage**: `--stop_stage 4` and
-  `--stage 6`, because the range cannot skip the training in the
-  middle. The rebuild step stands aside for a proof run, or the
-  preparation would have happened earlier with the real binaries and
-  the proof would have covered stages it had not run.
+  **One invocation covers every stage**, `--skip_stages 5` taking the
+  training out of the middle; it was two, `--stop_stage 4` and
+  `--stage 6`, because a range cannot skip the middle -- see the
+  `--skip_stages` entry below. The ordinary decode step stands aside
+  for a proof run, or the preparation would have happened earlier with
+  the real binaries and the proof would have covered stages it had not
+  run.
   **`PATH` shadowing would have proved nothing, and that is measured.**
   `path.sh` *prepends* `$KALDI_ROOT/tools/openfst/bin`, so a stub ahead
   on `PATH` is overridden the moment a recipe sources it. Replacing the
@@ -5535,6 +5537,58 @@ cannot be asserted in tier 1b and the failure modes can.
   against the wrong Kaldi. The memory sampler *is* shared, as
   `.github/sample-memory.sh`, because both halves have been SIGKILLed and
   two inline copies is how the two come to record different things.
+
+- **And the `decode` job invokes the recipe once now, which retires a
+  defect class rather than another instance of it.** It invoked it
+  twice -- `--stop_stage 4` to prepare the data, the lexicon, the
+  language directories and Kaldi's graphs, then `--stage 6` to predict,
+  decode, align and score -- because `--stage`/`--stop_stage` is a
+  **range** and stage 5 is the training this job exists not to do. So
+  every flag had to reach both calls, and three did not, each one
+  landing past the comment the previous fix had left above the command:
+  `--lm` built the tgsmall graph while the decode asked for the tgmed
+  one (run 47206266867, dead on `data/lang_test_tgmed_ctc/words.txt`),
+  `--kaldi_decode` gates stage 4 and reached the decode alone (dead on
+  that directory's `TLG.fst`), and `--topos` gates stages 3 and 4 and
+  reached the decode alone (runs 48484539289 and 48487050836, dead on
+  `data/lang_mmictc/words.txt`).
+  **`BenNevis/run/stage.sh` is what makes one call possible**:
+  `--skip_stages`, a list taken out of the range, and `want_stage`, the
+  predicate every stage guard of the two converted recipes is written
+  against in place of the two comparisons. `--skip_stages 5` is then
+  "every stage but the training", which a range cannot say. It is
+  sourced rather than copied per recipe, because two implementations of
+  one selector is how the two come to disagree -- and the inverted-range
+  refusal moved into it with them.
+  Three decisions in it.
+  **An entry that would skip nothing is refused rather than ignored**,
+  because the failure to protect against is a typo: `--skip_stages 50`
+  for 5 skips nothing, and what it does not skip is hours of training.
+  Non-numeric is refused for the same reason, and a refusal runs no
+  stage at all.
+  **The one thing still allowed to branch is the range**, on one
+  condition: with no checkpoint the job passes `--stop_stage 4` and
+  stops, because the comparison gates read what stage 4 builds and are
+  the whole reason the job is `always()`. That is the branch the old
+  arrangement expressed by skipping its second step.
+  **And the derived test that caught the shape is gone, deliberately.**
+  It read each flag's gated stages out of `run.sh` and required a flag
+  gating stage 4 or earlier to reach both calls -- a good gate, and the
+  third instance went past it anyway, because its own exemption list
+  named `--topos`. What replaces it is structural: the decode job
+  invokes `run.sh` **exactly once**, asserted in two files, so the split
+  cannot come back silently. Retiring a gate because the structure it
+  checked is gone is this file's own rule; retiring one because it has
+  become inconvenient is the thing that rule forbids.
+  One coupling is worth the test it has:
+  `--skip_stages 5` is a stage *number*, so it is only the training
+  while 5 is what the recipes number training.
+  `test_the_stage_it_skips_is_the_training_stage` reads the number out
+  of the workflow and the label out of both recipes, because a
+  renumbering would otherwise leave the nightly skipping a preparation
+  stage and training for hours.
+  The same collapse applies to `.github/no-openfst-run.sh`, which had
+  the two calls for the same reason and now has one.
 
 - **The split nightly's first run worked, and the one failure was the
   feature gate's remaining premise.** Run 46199807254, yesno, two jobs:
