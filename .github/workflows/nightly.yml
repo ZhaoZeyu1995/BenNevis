@@ -819,7 +819,23 @@ jobs:
         # preparation itself under the shadowed binaries rather than
         # letting it happen here with the real ones.
         if: env.NO_OPENFST != 'true'
+        env:
+          TOPOS: ${{ github.event.inputs.topos }}
         run: |
+          # **`--topos` has to reach this invocation too**, and for the
+          # third time on this one step: it gates stages 3 and 4, which
+          # build `data/lang_<topo>` and `data/lang_test_<lm>_<topo>`,
+          # and the recipe's own default is `ctc` alone. So a dispatch
+          # of `-f topos=mmictc` prepared `ctc` here and then asked for
+          # `data/lang_mmictc/words.txt` in stage 6 -- runs 48484539289
+          # and 48487050836, while `ctc` passed in the same sweep
+          # because the default happened to be what it wanted. Unlike
+          # `--lm` and `--kaldi_decode` below, every recipe declares
+          # `topos`, so this needs no `case` block.
+          topo_opt=()
+          if [ -n "${TOPOS}" ]; then
+            topo_opt=(--topos "${TOPOS}")
+          fi
           # **`--lm` only where the recipe declares it.** yesno has no
           # `lm` option -- its graphs are `data/lang_test_tg_*`, the
           # suffix hardcoded -- and `run/parse_options.sh` makes an
@@ -867,7 +883,7 @@ jobs:
             -e OMP_NUM_THREADS=1 \
             -e WGETRC=/workspace/.github/wgetrc \
             "$IMAGE" \
-            ./run.sh --stop_stage 4 "${lm_opt[@]}" 2>&1 \
+            ./run.sh --stop_stage 4 "${topo_opt[@]}" "${lm_opt[@]}" 2>&1 \
               | tee artefacts/prepare.log
 
       # Only when a checkpoint arrived. Without one this job still runs the
