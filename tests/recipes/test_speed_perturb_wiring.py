@@ -70,7 +70,7 @@ def joined():
 def stage(number):
     """The commands of one stage, with comment lines stripped."""
     match = re.search(
-        rf"if \[ \$\{{stage\}} -le {number} \].*?\n(.*?)\nfi\n",
+        rf"if want_stage {number}; then\n(.*?)\nfi\n",
         joined(),
         re.DOTALL,
     )

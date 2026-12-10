@@ -82,7 +82,7 @@ def stage(recipe, number):
     the commands.
     """
     match = re.search(
-        rf"if \[ \$\{{stage\}} -le {number} \].*?\n(.*?)\nfi\n",
+        rf"if want_stage {number}; then\n(.*?)\nfi\n",
         joined(recipe),
         re.DOTALL,
     )

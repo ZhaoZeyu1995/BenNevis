@@ -407,9 +407,7 @@ class TestTheRecipeCallsIt:
         text = (RECIPE / "run.sh").read_text(encoding="utf-8").replace("\\\n", " ")
         import re
 
-        match = re.search(
-            r"if \[ \$\{stage\} -le 1 \].*?\n(.*?)\nfi\n", text, re.DOTALL
-        )
+        match = re.search(r"if want_stage 1; then\n(.*?)\nfi\n", text, re.DOTALL)
         assert match, "yesno has no stage 1"
         return match.group(1)
 

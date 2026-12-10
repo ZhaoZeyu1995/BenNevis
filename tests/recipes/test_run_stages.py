@@ -55,11 +55,26 @@ needs_bash = pytest.mark.skipif(
 
 # Negative stage numbers are part of the convention, not a mistake:
 # egs/librispeech/asr3 uses stage -1 for an optional data download.
+#
+# **Two forms, because the converted recipes went through a predicate.**
+# `--stage`/`--stop_stage` is a range and so cannot express "every stage
+# but the training", which is exactly what the nightly's decode job
+# wants -- it was two invocations of run.sh, and a flag reaching one and
+# not the other cost three runs. `run/stage.sh` adds `--skip_stages` and
+# `want_stage`, so a converted recipe's guard is one call rather than
+# two comparisons. The old form is still read because the unconverted
+# recipes still have it, and a recipe must be consistent in whichever it
+# uses.
 GUARD_RE = re.compile(
     r"^if \[ \$\{stage\} -le (?P<number>-?\d+) \] "
     r"&& \[ \$\{stop_stage\} -ge (?P<same>-?\d+) \]; then$",
     re.MULTILINE,
 )
+PREDICATE_RE = re.compile(r"^if want_stage (?P<number>-?\d+); then$", re.MULTILINE)
+
+#: The shipped selector, sourced by the tests that run the guards so the
+#: answers come from the code the recipes use rather than from a copy.
+STAGE_SH = REPO_ROOT / "BenNevis" / "run" / "stage.sh"
 LABEL_RE = re.compile(
     r'^\s*echo "\$0: stage (?P<number>-?\d+): (?P<label>[^"]+)"',
     re.MULTILINE | re.IGNORECASE,
@@ -84,6 +99,8 @@ def guards(run=None):
     """The stage guards in the script, in order, as (number, condition)."""
     text = (run or RUN).read_text()
     found = []
+    for match in PREDICATE_RE.finditer(text):
+        found.append((int(match.group("number")), match.group(0)))
     for match in GUARD_RE.finditer(text):
         assert match.group("number") == match.group("same"), (
             f"stage guard compares {match.group('number')} with "
@@ -91,28 +108,53 @@ def guards(run=None):
         )
         found.append((int(match.group("number")), match.group(0)))
     assert found, "no stage guards found; has run.sh been restructured?"
-    return found
+    assert len({"want_stage" in condition for _, condition in found}) == 1, (
+        f"{(run or RUN)} mixes the two guard forms; a recipe is either on "
+        "run/stage.sh's predicate or on the bare range"
+    )
+    return sorted(found)
 
 
-def select(stage, stop_stage):
+def run_guards(stage, stop_stage, skip_stages=""):
     """
-    Which stages run for a given pair, using the script's own conditions.
+    Which stages run for a given selection, and what the shell said.
 
-    Each guard is executed with its body replaced by an echo, so the answer
-    comes from the real expressions rather than from a copy of them.
+    Each guard is executed with its body replaced by an echo, so the
+    answer comes from the real expressions rather than from a copy of
+    them -- and `run/stage.sh` is **sourced** rather than reimplemented,
+    so `want_stage` is the one the recipes call.
+
+    `check` is deliberately off: the selector *exits* on an inverted
+    range and on a skip that skips nothing, which are two of the things
+    worth testing, and an exit before any guard runs selects nothing.
     """
-    lines = [f"stage={stage}", f"stop_stage={stop_stage}"]
+    lines = [
+        "set -eo pipefail",
+        f"stage={stage}",
+        f"stop_stage={stop_stage}",
+        f'skip_stages="{skip_stages}"',
+        f". {STAGE_SH}",
+    ]
     for number, condition in guards():
         lines.append(condition)
         lines.append(f'    echo "{number}"')
         lines.append("fi")
     completed = subprocess.run(
         ["bash", "-c", "\n".join(lines)],
-        check=True,
+        check=False,
         capture_output=True,
         text=True,
     )
-    return [int(line) for line in completed.stdout.split()]
+    return (
+        [int(line) for line in completed.stdout.split()],
+        completed.returncode,
+        completed.stderr,
+    )
+
+
+def select(stage, stop_stage, skip_stages=""):
+    """The stages that run, discarding the status and the message."""
+    return run_guards(stage, stop_stage, skip_stages)[0]
 
 
 @pytest.mark.parametrize(
@@ -157,13 +199,29 @@ class TestEveryStagedRecipe:
 
     def test_an_inverted_range_is_refused_where_the_recipe_does_so(self, run):
         """
-        Only the converted recipes do this; see CONVERTED.
+        Only the converted recipes do this; see CONVERTED. The refusal
+        itself lives in `run/stage.sh`, which they source, so what each
+        recipe owes is the sourcing -- one implementation rather than a
+        copy per recipe.
         """
         name = run.relative_to(EGS).parent.as_posix()
         if name not in CONVERTED:
             pytest.skip(f"{name} has not been converted")
+        assert ". ./run/stage.sh" in run.read_text()
+        assert "-gt ${stop_stage}" in STAGE_SH.read_text()
+
+    def test_the_skip_option_is_declared_where_converted(self, run):
+        """
+        `parse_options.sh` only accepts a flag whose variable already
+        exists, so `--skip_stages` has to be declared above the call --
+        and the nightly passes it to both converted recipes, where an
+        unknown option is fatal.
+        """
+        name = run.relative_to(EGS).parent.as_posix()
         text = run.read_text()
-        assert "-gt ${stop_stage}" in text
+        if name not in CONVERTED:
+            pytest.skip(f"{name} has not been converted")
+        assert text.index("\nskip_stages=") < text.index("parse_options.sh")
 
     def test_it_stops_on_a_failing_stage_where_converted(self, run):
         """
@@ -250,12 +308,75 @@ class TestSelection:
 
 
 class TestInvertedRangeIsRefused:
-    def test_the_script_rejects_a_stage_past_stop_stage(self):
+    def test_the_selector_rejects_a_stage_past_stop_stage(self):
         """
         Rather than exiting 0 having done nothing, which in CI is
         indistinguishable from success.
         """
-        text = RUN.read_text()
+        text = STAGE_SH.read_text()
         assert "-gt ${stop_stage}" in text
         guard = text[text.index("-gt ${stop_stage}") :]
         assert "exit 1" in guard[:400]
+
+    @needs_bash
+    def test_it_refuses_rather_than_doing_nothing(self):
+        stages, status, stderr = run_guards(5, 2)
+        assert stages == []
+        assert status == 1, stderr
+        assert "past --stop_stage" in stderr
+
+
+@needs_bash
+class TestSkippingAStage:
+    """
+    **`--skip_stages` exists for one caller and one defect class.** The
+    nightly's `decode` job prepares stages 0 to 4, loads a checkpoint
+    somebody else trained and decodes from stage 6 -- which a range
+    cannot express, so it was two invocations of `run.sh`. Every flag
+    had to reach both, and `--lm`, `--kaldi_decode` and `--topos` each
+    reached one of them, each dying on a directory the other call was
+    meant to have built. One invocation cannot have that defect.
+    """
+
+    def test_it_takes_the_stage_out_of_the_middle(self):
+        numbers = [number for number, _ in guards()]
+        assert select(0, 100, "5") == [n for n in numbers if n != 5]
+
+    def test_it_takes_several(self):
+        numbers = [number for number, _ in guards()]
+        assert select(0, 100, "5 6") == [n for n in numbers if n not in (5, 6)]
+
+    def test_commas_separate_as_well_as_spaces(self):
+        """
+        Because `--skip_stages 5,6` is the form a reader expects of a
+        list in one argument, and quoting a space inside a workflow's
+        shell is where this repository's worst defects live.
+        """
+        assert select(0, 100, "5,6") == select(0, 100, "5 6")
+
+    def test_skipping_nothing_is_the_default(self):
+        numbers = [number for number, _ in guards()]
+        assert select(0, 100) == numbers
+
+    def test_a_number_outside_the_range_is_refused(self):
+        """
+        It would skip nothing, and what it would not skip is hours of
+        training -- `--skip_stages 50` is a plausible typo for 5. A
+        refusal is the only form of this that is loud.
+        """
+        _stages, status, stderr = run_guards(0, 4, "5")
+        assert status == 1
+        assert "skips nothing" in stderr
+
+    def test_something_that_is_not_a_number_is_refused(self):
+        _stages, status, stderr = run_guards(0, 100, "five")
+        assert status == 1
+        assert "not a" in stderr
+
+    def test_a_refusal_runs_no_stage_at_all(self):
+        """
+        Paired with the two above: a selector that printed the message
+        and carried on would have trained anyway.
+        """
+        assert run_guards(0, 4, "5")[0] == []
+        assert run_guards(0, 100, "five")[0] == []

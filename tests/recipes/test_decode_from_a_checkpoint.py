@@ -311,7 +311,7 @@ class TestTheModelIsDispatchable:
     def test_both_jobs_forward_it_to_the_recipe(self):
         for job_name, fragment in (
             ("train", "Run the recipe"),
-            ("decode", "Decode and align"),
+            ("decode", "Prepare, decode and align"),
         ):
             found = step(job_name, fragment)
             # Declared at the workflow level, beside LM, because the

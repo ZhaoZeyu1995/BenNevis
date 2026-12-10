@@ -155,9 +155,7 @@ class TestItSamplesMemory:
             "starts it fails with Permission denied"
         )
 
-    @pytest.mark.parametrize(
-        "log", ("artefacts/memory.log", "artefacts/memory-prepare.log")
-    )
+    @pytest.mark.parametrize("log", ("artefacts/memory.log",))
     def test_the_sampler_writes_under_artefacts(self, log):
         assert any(
             log in str(s["run"]) for s in _sampler_callers()

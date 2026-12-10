@@ -288,10 +288,10 @@ class TestTheWorkflowPassesItOn:
 
     def test_every_recipe_invocation_in_the_decode_job_gets_it(self):
         """
-        **The decode job runs `run.sh` twice and this is what I got
-        wrong.** One invocation rebuilds stages 0 to 4 -- fetching the
+        **The decode job ran `run.sh` twice and this is what I got
+        wrong.** One invocation rebuilt stages 0 to 4 -- fetching the
         model and building `data/lang_test_<lm>_<topo>` -- and the other
-        decodes from stage 6. Passing `--lm` to the second alone built
+        decoded from stage 6. Passing `--lm` to the second alone built
         the tgsmall graph and then looked for the tgmed one, and run
         47206266867 died on `data/lang_test_tgmed_ctc/words.txt`.
 
@@ -300,6 +300,13 @@ class TestTheWorkflowPassesItOn:
         flag given to one of two callers. So the assertion is over
         **every** invocation rather than over the one I happened to
         edit, which is the only form that would have caught it.
+
+        The job invokes the recipe **once** now -- `--skip_stages 5`
+        takes the training out of one range -- so the defect this test
+        was written for cannot recur. The assertion is kept in the form
+        that would have caught it, over every invocation however many
+        there are, because a second one coming back is exactly when it
+        would be needed again.
         """
         workflow = self.workflow()
         jobs = workflow["jobs"]
@@ -324,10 +331,7 @@ class TestTheWorkflowPassesItOn:
                 for line in run.splitlines()
             ):
                 invocations.append((step.get("name", "?"), run))
-        assert len(invocations) >= 2, (
-            f"expected the decode job to invoke the recipe at least "
-            f"twice; found {[name for name, _ in invocations]}"
-        )
+        assert invocations, "the decode job invokes the recipe nowhere"
         missing = [
             (name, "no language model reaches this invocation")
             for name, body in invocations

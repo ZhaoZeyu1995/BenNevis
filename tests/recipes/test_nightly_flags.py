@@ -179,130 +179,87 @@ class TestEveryFlagIsDeclaredByTheRecipe:
             )
 
 
-class TestAFlagGatingPreparationReachesTheRebuild:
+class TestTheDecodeJobInvokesTheRecipeOnce:
     """
-    **A flag that gates a stage the rebuild step runs must be passed to
-    the rebuild step, not only to the decode.**
+    **The defect class this replaces, and why a structural guard
+    retires it.**
 
-    The `decode` job invokes `run.sh` twice: once as
-    `--stop_stage 4`, which prepares the data, the lexicon, the
-    language directories and Kaldi's graphs, and once as `--stage 6`,
-    which predicts, decodes, aligns and scores. A flag given to the
-    second alone is absent from the first, so whatever the first was
-    meant to build is missing when the second asks for it.
+    The `decode` job used to invoke `run.sh` twice: `--stop_stage 4` to
+    prepare the data, the lexicon, the language directories and Kaldi's
+    graphs, and `--stage 6` to predict, decode, align and score. A flag
+    given to the second alone was absent from the first, so whatever
+    the first was meant to build was missing when the second asked for
+    it -- and that happened three times, each one past the comment the
+    previous fix had left above the command:
 
-    This has now happened twice on the same path. `--lm` reached the
-    decode alone, built the `tgsmall` graph and then looked for the
-    `tgmed` one, and run 47206266867 died on
-    `data/lang_test_tgmed_ctc/words.txt`; the fix left a comment in the
-    rebuild step saying exactly that. Then #194 added
-    `--kaldi_decode`, which gates **stage 4**, to the decode call only,
-    and a decode-only dispatch died on
-    `data/lang_test_tgmed_ctc/TLG.fst` -- same directory, same step,
-    same shape, with the warning already written above the command.
+    - `--lm` reached the decode alone, built the tgsmall graph and died
+      on `data/lang_test_tgmed_ctc/words.txt` (run 47206266867).
+    - `--kaldi_decode`, which gates stage 4, reached the decode alone
+      and died on that directory's `TLG.fst`.
+    - `--topos`, which gates stages 3 and 4, reached the decode alone
+      and died on `data/lang_mmictc/words.txt` (runs 48484539289 and
+      48487050836) -- **past the test that replaced the comments**,
+      because that test's own exemption list named `--topos`.
 
-    **And then a third time, past this very test.** `--topos` gates
-    stages 3 and 4 -- it is the loop variable that builds
-    `data/lang_<topo>` -- and reaches the decode alone, so a dispatch
-    of `-f topos=mmictc` prepared the recipe's default `ctc` and died
-    on `data/lang_mmictc/words.txt`. The test did not catch it because
-    its own exemption list named `--topos`, on the claim that it was
-    "passed to both already where they matter". So the thing that went
-    stale was not the stage list, which is derived -- it was the list
-    of flags the derivation is allowed to skip.
+    The test that caught the shape derived the stages each flag gates
+    from `run.sh` and required a flag gating stage 4 or earlier to
+    reach both calls. It is gone, and not because it was inconvenient:
+    the job invokes the recipe **once** now, `--skip_stages 5` taking
+    the training out of a single range, so there is no second call for
+    a flag to miss. A derived check is still a check on a structure,
+    and the structure is what changed.
 
-    So the comment is not the guard; this is. It derives the stages each
-    option gates from `run.sh` rather than holding a list, because a
-    list is the thing that goes stale when the next flag is added --
-    which is the whole history of this defect. The exemptions are now
-    the two flags the split itself consists of, and nothing else;
-    `--model` is excused by the rule rather than by the list, and that
-    is asserted in its own test.
+    What is left to pin is that structure, which is this class. Were
+    the split to come back, `--lm` would be one flag and one array
+    again and nothing would say so.
     """
 
     @staticmethod
-    def flags_passed(body):
-        """
-        Every `--flag` that **reaches `run.sh`** in this step.
+    def invocations(job):
+        """Every step of `job` whose shell invokes `./run.sh`."""
+        found = []
+        for name, step in [
+            (step.get("name") or "?", step) for step in workflow()["jobs"][job]["steps"]
+        ]:
+            run = str(step.get("run") or "")
+            if any(
+                "./run.sh" in line and not line.strip().startswith("#")
+                for line in run.splitlines()
+            ):
+                found.append(name)
+        return found
 
-        Three versions of this have been wrong, each in the same
-        direction -- finding a flag somewhere in the step and calling
-        that "passed".
-
-        The first did not strip comments, so removing
-        `lm_opt+=(--kaldi_decode true)` left the comment above it
-        explaining what `--kaldi_decode` gates and the flag was still
-        found. That was the seventh time in this work a scan matched
-        its own explanatory prose.
-
-        The second stripped comments and scanned the rest of the step,
-        which is **not** the same as the command: a step builds
-        `topo_opt=(--topos "${TOPOS}")` and then expands it on the
-        `run.sh` line, so dropping the expansion and keeping the
-        assignment leaves the flag in the step and out of the
-        invocation. That mutation survived, which is how this version
-        came to exist.
-
-        So the flags are resolved the way the shell resolves them:
-        collect each array's contents, then read the `run.sh` line and
-        take its literal flags plus the contents of every array it
-        expands. A flag assigned to an array nothing expands does not
-        count.
-        """
-        import re
-
-        commands = [
-            line for line in body.splitlines() if not line.strip().startswith("#")
-        ]
-        arrays = {}
-        for line in commands:
-            # Searched rather than anchored, because an assignment can
-            # share its line with the `case` arm that guards it --
-            # `egs/mini_librispeech/asr) opts+=(--kaldi_decode true) ;;`
-            # is one line, and a pattern anchored at the start of it
-            # found no array and so lost the flag entirely.
-            for match in re.finditer(r"([a-z_]+)\+?=\(([^)]*)\)", line):
-                name, contents = match.group(1), match.group(2)
-                found = set(re.findall(r"(--[a-z_]+)", contents))
-                arrays.setdefault(name, set()).update(found)
-
-        flags = set()
-        for line in commands:
-            if "run.sh" not in line:
-                continue
-            flags |= set(re.findall(r"(--[a-z_]+)", line))
-            for name in re.findall(r"\$\{([a-z_]+)\[@\]\}", line):
-                flags |= arrays.get(name, set())
-        return flags
-
-    @staticmethod
-    def stages_gated(option):
-        """
-        Which stages of mini-librispeech's `run.sh` test `option`'s
-        variable, read off the script.
-        """
-        import re
-
-        text = (REPO_ROOT / "egs" / "mini_librispeech" / "asr" / "run.sh").read_text(
-            encoding="utf-8"
+    def test_the_decode_job_calls_it_exactly_once(self):
+        assert self.invocations("decode") == ["Prepare, decode and align"], (
+            "the decode job invokes run.sh more than once, so a flag can "
+            "reach one call and not another -- the defect --skip_stages "
+            "was added to retire. See this class's docstring."
         )
-        variable = option.lstrip("-")
-        starts = [
-            (int(m.group(1)), m.start())
-            for m in re.finditer(r"\[ \$\{stage\} -le (\d+) \]", text)
-        ]
-        gated = set()
-        for index, (number, position) in enumerate(starts):
-            end = starts[index + 1][1] if index + 1 < len(starts) else len(text)
-            block = text[position:end]
-            # Strip comments, which is this repository's most-repeated
-            # test defect -- a scan matching its own explanatory prose.
-            commands = "\n".join(
-                line for line in block.splitlines() if not line.strip().startswith("#")
-            )
-            if re.search(r"\$\{%s\}" % re.escape(variable), commands):
-                gated.add(number)
-        return gated
+
+    def test_the_train_job_calls_it_exactly_once_too(self):
+        # Paired, so a reader that found nothing could not make the
+        # assertion above pass: the train job has always had one call.
+        assert self.invocations("train") == ["Run the recipe"]
+
+    def test_the_one_call_skips_the_training_rather_than_narrowing(self):
+        """
+        `--skip_stages 5` is what makes one call cover both halves. A
+        call that narrowed the range instead would be the old shape
+        with one of its two steps deleted, which decodes without having
+        prepared or prepares without decoding.
+        """
+        body = self.body("Prepare, decode and align")
+        assert "--skip_stages 5" in body
+        assert "--stage 6" not in body
+
+    def test_the_recipes_accept_it(self):
+        """
+        `parse_options.sh` makes an unknown option fatal, so a recipe
+        that does not declare `skip_stages` would die on the flag --
+        and yesno is the scheduled recipe.
+        """
+        for recipe in RECIPES:
+            assert "skip_stages" in recipe_options(recipe), recipe
 
     @staticmethod
     def body(name):
@@ -311,76 +268,3 @@ class TestAFlagGatingPreparationReachesTheRebuild:
             if step_name == name:
                 return body
         raise AssertionError(f"no step named {name!r} invokes run.sh")
-
-    def test_every_such_flag_reaches_both_invocations(self):
-        decode = self.body("Decode and align")
-        rebuild = self.body("Rebuild the recipe's inputs")
-        rebuild_flags = self.flags_passed(rebuild)
-        missing = []
-        for option in sorted(self.flags_passed(decode)):
-            if option in ("--stage", "--stop_stage"):
-                # The stage range is the split itself, so these two
-                # differ between the invocations by design and every
-                # guard in `run.sh` mentions `${stage}`.
-                continue
-            gated = self.stages_gated(option)
-            if any(number <= 4 for number in gated) and option not in rebuild_flags:
-                missing.append(f"{option} gates stage(s) {sorted(gated)}")
-        assert not missing, (
-            "these are passed to the decode but gate a stage the "
-            "rebuild runs, so what they ask for is never built: "
-            f"{missing}"
-        )
-
-    def test_the_detector_finds_the_stages_it_is_meant_to(self):
-        """
-        Paired, so a reader that matched nothing could not make the
-        test above vacuous -- the shape the `G.fst` gate needed.
-        """
-        assert 4 in self.stages_gated("--kaldi_decode"), (
-            "the stage-4 gate on Kaldi's lane is no longer detectable, "
-            "so the test above has stopped checking anything"
-        )
-        assert self.stages_gated("--lm"), "--lm gates no stage?"
-        assert 3 in self.stages_gated("--topos"), "--topos gates no stage 3?"
-
-    def test_the_reader_finds_the_flags_each_invocation_passes(self):
-        """
-        Paired with the property, because `flags_passed` resolving to
-        the empty set on either side would make it vacuous -- and a
-        version of it *did* lose `--kaldi_decode` on the decode side,
-        by anchoring its array pattern at the start of a line that
-        begins with a `case` arm. These three are each passed through
-        a differently shaped construct: a bare flag, an array built in
-        an `if`, and an array built inside a `case` arm.
-        """
-        decode = self.flags_passed(self.body("Decode and align"))
-        rebuild = self.flags_passed(self.body("Rebuild the recipe's inputs"))
-        assert "--stage" in decode, sorted(decode)
-        assert "--topos" in decode, sorted(decode)
-        assert "--kaldi_decode" in decode, sorted(decode)
-        assert "--stop_stage" in rebuild, sorted(rebuild)
-
-    def test_the_exemptions_are_derived_rather_than_asserted(self):
-        """
-        **The exemption list is what let the third instance through.**
-        It began as `--stage`, `--stop_stage`, `--topos`, `--model`,
-        with one comment covering all four: the stage range is the
-        split itself, and the other two were "passed to both already
-        where they matter". That was true of `--model` and false of
-        `--topos`, which reaches the decode alone while gating stages
-        3 and 4 -- so a prose claim about two flags was half wrong and
-        exempted the flag it was wrong about.
-
-        So the only exemptions left are the two the split *is*, and
-        `--model` is excused by the rule itself rather than by a list.
-        This asserts that, because the moment `--model` gates a stage
-        the rebuild runs, the rule must start requiring it and no
-        comment would say so.
-        """
-        gated = self.stages_gated("--model")
-        assert gated, "--model gates no stage at all?"
-        assert min(gated) >= 5, (
-            "--model now gates a stage the rebuild runs, so it must be "
-            f"passed to both invocations: {sorted(gated)}"
-        )

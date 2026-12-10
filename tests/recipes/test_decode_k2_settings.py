@@ -61,7 +61,7 @@ def stage_ten(text: str) -> str:
     it. Same family as `"G.fst" in name` matching `LG.fst.txt` and
     `--compile-fsts` reading as a binary called `fsts`.
     """
-    match = re.search(r"if \[ \$\{stage\} -le 10 \].*?\n(.*?)\nfi\n", text, re.DOTALL)
+    match = re.search(r"if want_stage 10; then\n(.*?)\nfi\n", text, re.DOTALL)
     if not match:
         return ""
     return "\n".join(
@@ -496,7 +496,7 @@ class TestOnlyKaldisOwnLaneReadsStageFour:
 
         bodies = {}
         for match in re.finditer(
-            r"if \[ \$\{stage\} -le (\d+) \].*?\n(.*?)\nfi\n", text, re.DOTALL
+            r"if want_stage (\d+); then\n(.*?)\nfi\n", text, re.DOTALL
         ):
             bodies[int(match.group(1))] = "\n".join(
                 line
@@ -750,7 +750,7 @@ class TestKaldisLaneIsOptional:
         assert "--kaldi_graph true needs --kaldi_decode true" in text
         # Before any stage runs, so the refusal is immediate.
         guard = text.index("--kaldi_graph true needs")
-        first_stage = text.index("-le 0 ]")
+        first_stage = text.index("if want_stage 0;")
         assert guard < first_stage, "the refusal comes after a stage has already run"
 
     def test_the_nightly_turns_the_lane_on(self):

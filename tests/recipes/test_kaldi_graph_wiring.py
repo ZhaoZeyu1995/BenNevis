@@ -43,7 +43,7 @@ def stage(text: str, number: int) -> str:
     `test_it_moved_rather_than_vanished` passed for a stage that no longer
     ran `local/format_lms.sh`, having matched the comment explaining why.
     """
-    guard = f"if [ ${{stage}} -le {number} ] && [ ${{stop_stage}} -ge {number} ]; then"
+    guard = f"if want_stage {number}; then"
     start = text.index(guard)
     rest = text[start + len(guard) :]
     end = rest.index("\nfi\n")

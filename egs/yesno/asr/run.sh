@@ -67,16 +67,26 @@ hydra_opts=""
 stage=0
 stop_stage=100
 
+# Which stages to leave out of that range, space or comma separated. The
+# range cannot express "everything but the training", and that is exactly
+# what a decode-only run wants: prepare stages 0 to 4, load a checkpoint
+# somebody else trained, then predict, decode, align and score from stage
+# 6. Without this that is two invocations of this script, and a flag
+# given to one and not the other has cost the nightly three runs -- see
+# run/stage.sh, which holds the rule and the history.
+skip_stages=
+
 # run/parse_options.sh, not Kaldi's: utils/ is a symlink into the Kaldi
 # checkout, so a recipe could not read its own --stage without one.
 . ./run/parse_options.sh || exit 1
 
-if [ ${stage} -gt ${stop_stage} ]; then
-    echo "$0: --stage ${stage} is past --stop_stage ${stop_stage}; nothing to do" >&2
-    exit 1
-fi
+# --stage, --stop_stage and --skip_stages, and the `want_stage` predicate
+# every stage guard below is written against. Sourced after the options
+# are parsed because it reads them, and shared rather than copied because
+# two implementations of one selector is how the two come to disagree.
+. ./run/stage.sh || exit 1
 
-if [ ${stage} -le 0 ] && [ ${stop_stage} -ge 0 ]; then
+if want_stage 0; then
     echo "$0: stage 0: download the corpus"
     if [ ! -d waves_yesno ]; then
       wget http://www.openslr.org/resources/1/waves_yesno.tar.gz || exit 1;
@@ -86,7 +96,7 @@ if [ ${stage} -le 0 ] && [ ${stop_stage} -ge 0 ]; then
     fi
 fi
 
-if [ ${stage} -le 1 ] && [ ${stop_stage} -ge 1 ]; then
+if want_stage 1; then
     echo "$0: stage 1: data, dict and lang"
     local/prepare_data.py waves_yesno || { echo "$0: prepare_data.py failed" >&2; exit 1; }
     local/prepare_dict.sh || { echo "$0: prepare_dict.sh failed" >&2; exit 1; }
@@ -100,7 +110,7 @@ if [ ${stage} -le 1 ] && [ ${stop_stage} -ge 1 ]; then
         || { echo "$0: prepare-lang failed" >&2; exit 1; }
 fi
 
-if [ ${stage} -le 2 ] && [ ${stop_stage} -ge 2 ]; then
+if want_stage 2; then
     echo "$0: stage 2: features and CMVN"
     fbankdir=fbank
     cmvndir=cmvn
@@ -114,7 +124,7 @@ if [ ${stage} -le 2 ] && [ ${stop_stage} -ge 2 ]; then
     done
 fi
 
-if [ ${stage} -le 3 ] && [ ${stop_stage} -ge 3 ]; then
+if want_stage 3; then
     echo "$0: stage 3: topologies"
     for topo in ${topos}; do
         run/prepare_topo.sh \
@@ -123,7 +133,7 @@ if [ ${stage} -le 3 ] && [ ${stop_stage} -ge 3 ]; then
     done
 fi
 
-if [ ${stage} -le 4 ] && [ ${stop_stage} -ge 4 ]; then
+if want_stage 4; then
     echo "$0: stage 4: the language model and the decoding graphs"
     # local/prepare_lm.sh used to run in stage 1, which made stage 1 need
     # OpenFST -- arpa2fst, fstcompile, fstcompose, fstinfo -- for an
@@ -135,7 +145,7 @@ if [ ${stage} -le 4 ] && [ ${stop_stage} -ge 4 ]; then
     done
 fi
 
-if [ ${stage} -le 5 ] && [ ${stop_stage} -ge 5 ]; then
+if want_stage 5; then
     echo "$0: stage 5: train"
     for topo in ${topos}; do
         if [ $topo == "ctc" ]; then
@@ -163,7 +173,7 @@ if [ ${stage} -le 5 ] && [ ${stop_stage} -ge 5 ]; then
     done
 fi
 
-if [ ${stage} -le 6 ] && [ ${stop_stage} -ge 6 ]; then
+if want_stage 6; then
     echo "$0: stage 6: predict"
     for topo in ${topos}; do
         for x in ${recog_sets}; do
@@ -174,7 +184,7 @@ if [ ${stage} -le 6 ] && [ ${stop_stage} -ge 6 ]; then
     done
 fi
 
-if [ ${stage} -le 7 ] && [ ${stop_stage} -ge 7 ]; then
+if want_stage 7; then
     echo "$0: stage 7: decode"
     for topo in ${topos}; do
         for x in ${recog_sets}; do
@@ -185,7 +195,7 @@ if [ ${stage} -le 7 ] && [ ${stop_stage} -ge 7 ]; then
     done
 fi
 
-if [ ${stage} -le 8 ] && [ ${stop_stage} -ge 8 ]; then
+if want_stage 8; then
     echo "$0: stage 8: align against the reference"
     for topo in ${topos}; do
         for x in ${recog_sets}; do
@@ -194,7 +204,7 @@ if [ ${stage} -le 8 ] && [ ${stop_stage} -ge 8 ]; then
     done
 fi
 
-if [ ${stage} -le 9 ] && [ ${stop_stage} -ge 9 ]; then
+if want_stage 9; then
     echo "$0: stage 9: align against the decoding output"
     for topo in ${topos}; do
         for x in ${recog_sets}; do
@@ -218,7 +228,7 @@ fi
 # prepare_lang.sh actually read is the one to rebuild from, and a
 # preparation step that ever transformed the lexicon would make them
 # differ with nothing to say so.
-if [ ${stage} -le 10 ] && [ ${stop_stage} -ge 10 ]; then
+if want_stage 10; then
     echo "$0: stage 10: decode again with k2, for comparison"
     for topo in ${topos}; do
         for x in ${recog_sets}; do
@@ -308,7 +318,7 @@ fi
 # Off by default, because it is a second full decode and needs OpenFST for
 # `fstprint`. The printed graph is 334MB on mini-librispeech and is
 # deleted after, since nothing downstream reads it.
-if [ ${stage} -le 11 ] && [ ${stop_stage} -ge 11 ]; then
+if want_stage 11; then
     echo "$0: stage 11: decode with Kaldi's own TLG, for comparison"
     # The flag is checked here rather than in the guard so the guard keeps
     # the one-line form every other stage has -- which is what
