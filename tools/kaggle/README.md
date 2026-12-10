@@ -144,6 +144,39 @@ It is a **script** kernel rather than a notebook on purpose: the source is
 then a reviewable, diffable `.py` in the repository instead of JSON with
 outputs baked in, and the same file runs locally.
 
+### Two sessions at once, and no more
+
+The free tier allows **two concurrent batch GPU sessions**. A third push
+is refused outright with
+
+```
+Kernel push error: Maximum batch GPU session count of 2 reached.
+```
+
+and the kernel is *not* queued -- the push fails, so anything dispatching
+more than two has to retry rather than wait. A campaign over the eight
+topologies is therefore three batches of two, three and three, each
+waiting for a slot: the December zoo run took about five and a half hours
+of retrying at fifteen-minute intervals before the third batch started.
+
+Two consequences worth planning around. **Pin the commit**, because the
+later batches clone hours after they were dispatched -- `COMMIT` exists
+for exactly this, and the entry in CLAUDE.md about a dispatch cloning
+`master` four hours late is what it is for. And **set `PREDICT` and
+`SCORE`** if the run is meant to produce a WER: they default to `False`,
+so a batch dispatched without them trains correctly and reports no error
+and no number. That is recoverable at no GPU cost -- publish `best.pt` as
+a release asset and let CI decode it, which is what `checkpoint_url` in
+the nightly is for -- but it costs a day of wall time.
+
+**The decode side has its own limit, and it is not Kaggle's.** GitHub
+keeps at most one *pending* run per concurrency group, and every nightly
+dispatch carrying a `checkpoint_url` lands in `nightly-decode` -- so a
+third decode fired while one runs and one waits **cancels the queued
+second**. It shows up as `cancelled` with **zero jobs**, which is
+indistinguishable from the macOS allocation fault CLAUDE.md records, so
+decodes go one at a time and that signature should be read as this first.
+
 ## What the GPU is worth, measured
 
 `train.py` runs a recipe's stages 0 to 3 and then stage 5 -- the training

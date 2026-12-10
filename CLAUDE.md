@@ -2056,6 +2056,70 @@ without trend from about epoch 65. At ~2.0 minutes an epoch that is
 *loss*, and this corpus has twice shown a configuration's validation
 loss moving opposite to its WER, so the cheaper schedule wants its own
 reading before it is adopted.
+**That reading is in, and 60 epochs is not merely nearly as good -- it
+is better.** The topology zoo's `ctc` batch is the same configuration
+at 60 epochs, decoded with `tgmed` in CI run 48480845413:
+**30.05% [6052/20138, 4255 sub, 1450 del, 347 ins]** against the
+anchor's 30.35% [6112/20138, 4196 sub, 1579 del, 337 ins]. So forty
+extra epochs cost 0.30 points, 60 word errors, and 80 minutes of GPU
+-- and the deletion column is again where it moves, 1,450 against
+1,579, with substitutions slightly up. **The anchor is deliberately
+not re-anchored on it**: 0.30 points is inside nothing this corpus has
+measured as its own training spread, mini-librispeech's spread under
+the dropout fix being **unmeasured** by this file's own admission, and
+a cheaper schedule adopted on one reading is the shape yesno's fourth
+reading refused. What it does settle is that the 100-epoch default is
+not buying anything, which is the question the entry above left open.
+
+**And the topology zoo's first three readings are in, with the
+validation losses in exactly the opposite order.** Conformer, 60
+epochs, `warmup_steps=500`, `tgmed`, both T4s, all pinned to
+`3970a23`, each decoded in CI from a published release asset:
+
+| topology | WER | sub | del | ins | best valid |
+| --- | --- | --- | --- | --- | --- |
+| **ctc** | **30.05%** | 4,255 | 1,450 | 347 | 2.3407 |
+| `mmictc-1` | 40.75% | 4,810 | 2,678 | 718 | 1.9058 |
+| `mmictc` | 43.87% | 4,704 | 3,485 | 645 | 1.8915 |
+
+**`ctc` wins by 10.7 points while having the worst loss of the three,
+and that ordering is not the lesson this file has recorded twice
+before.** SpecAugment and the third time mask each scored better on
+WER with a worse validation loss, and those compared a *regulariser
+against its own baseline* -- same alphabet, same denominator, so the
+loss was a comparable quantity being read in the wrong direction.
+Here the three topologies have **different output alphabets and
+different denominator graphs**, so their losses were never comparable
+at all. Reading the ordering as "the loss is anti-correlated with WER
+again" would be reading a number that does not exist, and the only
+safe statement is the one already in this file: a validation loss
+means nothing across topologies.
+What the figures *do* say is that MMI-CTC's two variants are
+**blank-dominant where plain `ctc` is not** -- 3,485 and 2,678
+deletions against 1,450, with substitutions within 555 of each other
+across all three. On this corpus that is the whole of the gap, which
+is the tenth checkpoint set on which a deletion count is what
+separates two systems.
+**Neither MMI figure is a ledger candidate and the ledger is right to
+have refused them**: `max_wer` is 33.3 and both runs report `failure`
+for that reason, which is the gate working. `tests/golden/wer/` holds
+`ctc` alone, and a topology absent from it is **unmeasured rather than
+passing** -- these three readings are recorded here precisely so that
+remains true while the numbers exist.
+
+**Two operational limits bound how a zoo campaign can be run, and both
+were found by hitting them.** Kaggle's free tier allows **two
+concurrent batch GPU sessions** and refuses the third with
+`Maximum batch GPU session count of 2 reached` -- so eight topologies
+are three batches queued behind each other, which is what
+`tools/kaggle/` dispatches against with a retry loop rather than
+assuming. And GitHub keeps **at most one *pending* run per concurrency
+group**, so a third dispatch into `nightly-decode` *cancels the queued
+second*: it appears as `cancelled` with **zero jobs**, which is
+indistinguishable from the macOS allocation fault this file records
+elsewhere. Decodes therefore go one at a time, and a `cancelled` run
+with no jobs should be read as this before it is read as a lost
+runner.
 Four things in it are decisions, and two of them were found by writing the
 code rather than by reading the paper.
 **The relative-position shift is gated against a naive `O(T^2)` gather.**
