@@ -201,33 +201,79 @@ class TestAFlagGatingPreparationReachesTheRebuild:
     `data/lang_test_tgmed_ctc/TLG.fst` -- same directory, same step,
     same shape, with the warning already written above the command.
 
+    **And then a third time, past this very test.** `--topos` gates
+    stages 3 and 4 -- it is the loop variable that builds
+    `data/lang_<topo>` -- and reaches the decode alone, so a dispatch
+    of `-f topos=mmictc` prepared the recipe's default `ctc` and died
+    on `data/lang_mmictc/words.txt`. The test did not catch it because
+    its own exemption list named `--topos`, on the claim that it was
+    "passed to both already where they matter". So the thing that went
+    stale was not the stage list, which is derived -- it was the list
+    of flags the derivation is allowed to skip.
+
     So the comment is not the guard; this is. It derives the stages each
     option gates from `run.sh` rather than holding a list, because a
     list is the thing that goes stale when the next flag is added --
-    which is the whole history of this defect.
+    which is the whole history of this defect. The exemptions are now
+    the two flags the split itself consists of, and nothing else;
+    `--model` is excused by the rule rather than by the list, and that
+    is asserted in its own test.
     """
 
     @staticmethod
     def flags_passed(body):
         """
-        Every `--flag` an invocation in this step adds, **reading the
-        commands and not the comments.**
+        Every `--flag` that **reaches `run.sh`** in this step.
 
-        The first version of this did not strip comments, and the
-        mutation that reverts the fix *survived it*: removing
-        `lm_opt+=(--kaldi_decode true)` leaves the comment above it
-        explaining what `--kaldi_decode` gates, so the flag was still
-        "found" in the step. That is the seventh time in this work a
-        scan has matched its own explanatory prose -- and the first
-        time inside a test written to catch a different class of
-        defect, which is the part worth remembering.
+        Three versions of this have been wrong, each in the same
+        direction -- finding a flag somewhere in the step and calling
+        that "passed".
+
+        The first did not strip comments, so removing
+        `lm_opt+=(--kaldi_decode true)` left the comment above it
+        explaining what `--kaldi_decode` gates and the flag was still
+        found. That was the seventh time in this work a scan matched
+        its own explanatory prose.
+
+        The second stripped comments and scanned the rest of the step,
+        which is **not** the same as the command: a step builds
+        `topo_opt=(--topos "${TOPOS}")` and then expands it on the
+        `run.sh` line, so dropping the expansion and keeping the
+        assignment leaves the flag in the step and out of the
+        invocation. That mutation survived, which is how this version
+        came to exist.
+
+        So the flags are resolved the way the shell resolves them:
+        collect each array's contents, then read the `run.sh` line and
+        take its literal flags plus the contents of every array it
+        expands. A flag assigned to an array nothing expands does not
+        count.
         """
         import re
 
-        commands = "\n".join(
+        commands = [
             line for line in body.splitlines() if not line.strip().startswith("#")
-        )
-        return set(re.findall(r"(--[a-z_]+)", commands))
+        ]
+        arrays = {}
+        for line in commands:
+            # Searched rather than anchored, because an assignment can
+            # share its line with the `case` arm that guards it --
+            # `egs/mini_librispeech/asr) opts+=(--kaldi_decode true) ;;`
+            # is one line, and a pattern anchored at the start of it
+            # found no array and so lost the flag entirely.
+            for match in re.finditer(r"([a-z_]+)\+?=\(([^)]*)\)", line):
+                name, contents = match.group(1), match.group(2)
+                found = set(re.findall(r"(--[a-z_]+)", contents))
+                arrays.setdefault(name, set()).update(found)
+
+        flags = set()
+        for line in commands:
+            if "run.sh" not in line:
+                continue
+            flags |= set(re.findall(r"(--[a-z_]+)", line))
+            for name in re.findall(r"\$\{([a-z_]+)\[@\]\}", line):
+                flags |= arrays.get(name, set())
+        return flags
 
     @staticmethod
     def stages_gated(option):
@@ -272,11 +318,10 @@ class TestAFlagGatingPreparationReachesTheRebuild:
         rebuild_flags = self.flags_passed(rebuild)
         missing = []
         for option in sorted(self.flags_passed(decode)):
-            if option in ("--stage", "--stop_stage", "--topos", "--model"):
-                # The two invocations differ in these by design: the
-                # stage range is the split itself, and `--topos` and
-                # `--model` are passed to both already where they
-                # matter.
+            if option in ("--stage", "--stop_stage"):
+                # The stage range is the split itself, so these two
+                # differ between the invocations by design and every
+                # guard in `run.sh` mentions `${stage}`.
                 continue
             gated = self.stages_gated(option)
             if any(number <= 4 for number in gated) and option not in rebuild_flags:
@@ -297,3 +342,45 @@ class TestAFlagGatingPreparationReachesTheRebuild:
             "so the test above has stopped checking anything"
         )
         assert self.stages_gated("--lm"), "--lm gates no stage?"
+        assert 3 in self.stages_gated("--topos"), "--topos gates no stage 3?"
+
+    def test_the_reader_finds_the_flags_each_invocation_passes(self):
+        """
+        Paired with the property, because `flags_passed` resolving to
+        the empty set on either side would make it vacuous -- and a
+        version of it *did* lose `--kaldi_decode` on the decode side,
+        by anchoring its array pattern at the start of a line that
+        begins with a `case` arm. These three are each passed through
+        a differently shaped construct: a bare flag, an array built in
+        an `if`, and an array built inside a `case` arm.
+        """
+        decode = self.flags_passed(self.body("Decode and align"))
+        rebuild = self.flags_passed(self.body("Rebuild the recipe's inputs"))
+        assert "--stage" in decode, sorted(decode)
+        assert "--topos" in decode, sorted(decode)
+        assert "--kaldi_decode" in decode, sorted(decode)
+        assert "--stop_stage" in rebuild, sorted(rebuild)
+
+    def test_the_exemptions_are_derived_rather_than_asserted(self):
+        """
+        **The exemption list is what let the third instance through.**
+        It began as `--stage`, `--stop_stage`, `--topos`, `--model`,
+        with one comment covering all four: the stage range is the
+        split itself, and the other two were "passed to both already
+        where they matter". That was true of `--model` and false of
+        `--topos`, which reaches the decode alone while gating stages
+        3 and 4 -- so a prose claim about two flags was half wrong and
+        exempted the flag it was wrong about.
+
+        So the only exemptions left are the two the split *is*, and
+        `--model` is excused by the rule itself rather than by a list.
+        This asserts that, because the moment `--model` gates a stage
+        the rebuild runs, the rule must start requiring it and no
+        comment would say so.
+        """
+        gated = self.stages_gated("--model")
+        assert gated, "--model gates no stage at all?"
+        assert min(gated) >= 5, (
+            "--model now gates a stage the rebuild runs, so it must be "
+            f"passed to both invocations: {sorted(gated)}"
+        )
