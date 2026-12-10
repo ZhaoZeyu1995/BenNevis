@@ -2066,6 +2066,10 @@ signature to SpecAugment's 5.67 points and to every comparison in which
 our search beats `decode-faster`. **On this corpus, a model that
 deletes less is the whole of what progress looks like**, and a change
 that moves substitutions instead should be read with suspicion.
+**That holds for every comparison it was measured on and is not a rule
+about topologies** -- the completed zoo has `2state` deleting less than
+`ctc` and scoring 23.8 points worse. See the zoo entry below: these nine
+comparisons all hold the output alphabet still, and a topology does not.
 
 **It had not finished improving**, where the perturbation run's minimum
 was epoch 12 of 20 and rising. The first four epochs barely move --
@@ -2167,6 +2171,87 @@ for that reason, which is the gate working. `tests/golden/wer/` holds
 `ctc` alone, and a topology absent from it is **unmeasured rather than
 passing** -- these three readings are recorded here precisely so that
 remains true while the numbers exist.
+
+**And the zoo is complete: eight topologies, one model, one grammar, one
+commit -- and they span 23.8 points.** Conformer, 60 epochs,
+`warmup_steps=500`, `tgmed`, both T4s, all pinned to `3970a23`, each
+decoded in CI from a published release asset:
+
+| topology | WER | sub | del | ins | best valid |
+| --- | --- | --- | --- | --- | --- |
+| **ctc** | **30.05%** | 4,255 | 1,450 | 347 | 2.3407 |
+| `2state-1` | 39.98% | 5,786 | **1,264** | 1,001 | 1.9578 |
+| `mmictc-1` | 40.75% | 4,810 | 2,678 | 718 | 1.9058 |
+| `mmictc` | 43.87% | 4,704 | 3,485 | 645 | 1.8915 |
+| `3state-skip-2` | 44.98% | 4,020 | 4,623 | 415 | 1.8922 |
+| `3state-skip` | 50.83% | **3,323** | 6,646 | **268** | 1.8767 |
+| `3state-skip-1` | 52.45% | 3,761 | 6,428 | 374 | **1.8668** |
+| `2state` | 53.88% | 8,353 | **1,169** | 1,328 | 1.9992 |
+
+**`ctc` wins by 9.9 points and has the worst validation loss of the
+eight, and across the other seven the loss ordering is the WER
+ordering reversed.** Spearman between WER and loss is **-0.96 over the
+seven** and -0.48 over all eight, `2state` being the one that breaks
+it -- second-worst loss and worst WER. That is a curiosity and **not a
+measurement**, for the reason the three-reading entry above gives:
+eight topologies have eight different output alphabets and eight
+different denominator graphs, so their losses were never one
+comparable quantity. A rank correlation computed over incomparable
+numbers is arithmetic on a quantity that does not exist. It is
+recorded because the *shape* is worth knowing before anyone selects a
+topology on a loss curve -- which, on this corpus, would have picked
+`3state-skip-1` and given up 22.4 points.
+
+**And it refutes a claim this file makes about this corpus, which is
+the finding rather than the table.** "On this corpus, a model that
+deletes less is the whole of what progress looks like" was written on
+nine checkpoint sets and held on all of them. `2state` has the
+**fewest deletions of all eight** -- 1,169 against `ctc`'s 1,450 --
+and the worst WER, because it substitutes 8,353 words where `ctc`
+substitutes 4,255 and inserts 1,328 against 347. So there are **two**
+failure modes here and the deletion count only separates one of them:
+
+| failure | topologies | sub | del | ins |
+| --- | --- | --- | --- | --- |
+| blank-dominant | 3 skips, 2 MMIs | 3,323--4,810 | **2,678--6,646** | 268--718 |
+| over-emitting | `2state`, `2state-1` | 5,786--8,353 | **1,169--1,264** | 1,001--1,328 |
+| neither | `ctc` | 4,255 | 1,450 | 347 |
+
+The deletion rule stands for everything it was measured on -- every
+one of those nine comparisons was two systems differing in a
+regulariser, an encoder or a search, with the alphabet held still --
+and it is **not** a rule about topologies. A topology changes what the
+model is allowed to emit, so it can fail in either direction, and
+`ctc` is the only one of the eight that does neither.
+
+**The sharpest thing the zoo says is about yesno.** All eight
+topologies score between **0.00% and 0.86%** there -- nought to two
+word errors of 1,856 -- and between **30.05% and 53.88%** here. So
+yesno cannot order the topologies *at all*, and the ordering it
+suggests is not merely coarse but wrong: `3state-skip` ties `ctc` at
+**zero** errors on yesno and is **20.8 points worse** on
+mini-librispeech. This file's standing justification for the second
+corpus -- "yesno sits at nought to two word errors, so nothing that
+improves a model can be shown to improve it" -- is confirmed on the
+one axis the whole project is named after.
+**Which is also why the yesno ledger's eight gates are not evidence
+that the eight topologies work.** They gate eight models at the
+resolution of one word error on a corpus whose grammar admits eight
+words; they say the topologies are *implemented*, which is what they
+were written for, and nothing about which is any good.
+**None of the seven is a ledger candidate, and all seven runs report
+`failure` correctly**: `max_wer` is 33.3 and every one is above it.
+`tests/golden/wer/` holds `ctc` alone and should, since a topology
+absent from it is unmeasured rather than passing -- these readings
+live here so that stays true while the numbers exist.
+Two limits on the campaign. **Each topology is one run**, so none of
+these figures has a spread, and mini-librispeech's training spread
+under the dropout fix is unmeasured -- so a gap of a point or two
+between neighbours in that table is not a reading, while the 9.9 to
+23.8 points at the ends is. And they were trained in three batches
+across about thirty hours on the same pinned commit, which is what
+makes the comparison like for like; nothing between the batches
+touches training because nothing was merged into the pin.
 
 **Two operational limits bound how a zoo campaign can be run, and both
 were found by hitting them.** Kaggle's free tier allows **two
