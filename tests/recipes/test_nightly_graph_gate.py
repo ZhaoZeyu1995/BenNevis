@@ -22,6 +22,7 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2026
 """
 
+import os
 import re
 from pathlib import Path
 
@@ -399,3 +400,118 @@ class TestItSaysWhyWhenThereIsNothingToCompare:
         done = self.run_gate(tmp_path / "recipe", tmp_path)
         assert "Traceback" not in done.stdout + done.stderr
         assert "FileNotFoundError" not in done.stdout + done.stderr
+
+
+class TestTheGateFollowsTheDispatchedTopology:
+    """
+    **The gate hardcoded `ctc`, and fixing the recipe is what exposed
+    it.**
+
+    `--topos` gates stages 3 and 4, so until #202 the rebuild always
+    prepared the recipe's default and the gate's literal `_ctc` was
+    right by accident. Once the flag reached the rebuild, a
+    `-f topos=mmictc` dispatch built `data/lang_test_tgmed_mmictc`
+    while this step asked for `data/lang_test_tgmed_ctc` and reported
+    `nothing to compare` -- runs 48490662430 and 48493817271.
+
+    That is the fourth time one knob has reached some of its sites and
+    not others, and the second on this step: the comment above the
+    command already records `${LM}` doing it, and was written while the
+    topology beside it was a literal.
+
+    **These run the step's shell rather than reading it**, with
+    `docker` replaced by a stub that prints its arguments, because the
+    defect this class is about is a value and not a spelling.
+    `test_the_graph_directory_matches` above reads the text and passes
+    whether the directory is `_ctc` or `_${topo}` -- correctly, since
+    what it checks is the coupling to the recipe's template. It is the
+    *resolution* that was wrong, and only running it shows that.
+    """
+
+    @staticmethod
+    def resolve(tmp_path, topos, lm=""):
+        """
+        Run the gate's shell with a `docker` stub and return the
+        arguments it was given.
+        """
+        import os
+        import subprocess
+
+        stubs = tmp_path / "stubs"
+        stubs.mkdir(exist_ok=True)
+        docker = stubs / "docker"
+        docker.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+        docker.chmod(0o755)
+        (tmp_path / "artefacts").mkdir(exist_ok=True)
+        done = subprocess.run(
+            ["bash", "-c", _step(STEP)["run"]],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            env={
+                "PATH": f"{stubs}:{os.environ['PATH']}",
+                "HOME": str(tmp_path),
+                "RECIPE": "egs/mini_librispeech/asr",
+                "IMAGE": "image",
+                "TOPOS": topos,
+                "LM": lm,
+            },
+        )
+        assert done.returncode == 0, done.stdout + done.stderr
+        args = done.stdout.splitlines()
+        return {
+            flag: args[index + 1]
+            for index, flag in enumerate(args)
+            if flag.startswith("--") and index + 1 < len(args)
+        }
+
+    @pytest.mark.skipif(os.name == "nt", reason="the step is shell")
+    def test_a_dispatched_topology_reaches_both_arguments(self, tmp_path):
+        """
+        The regression, stated as the two arguments that disagreed with
+        the recipe. `--topo` alone would have been half the fix: the
+        gate reads the token table out of `--graph-dir`, so a right
+        topology against the wrong directory compares one topology's
+        graph through another's tokens.
+        """
+        args = self.resolve(tmp_path, "mmictc")
+        assert args["--graph-dir"] == "data/lang_test_tgmed_mmictc"
+        assert args["--topo"] == "mmictc"
+
+    @pytest.mark.skipif(os.name == "nt", reason="the step is shell")
+    def test_an_absent_topology_means_the_recipe_s_own_default(self, tmp_path, run_sh):
+        """
+        A scheduled run passes no input, so the gate must land on what
+        the recipe builds by itself -- read out of `run.sh` rather than
+        restated, since a second copy of a default is what the rest of
+        this file exists to prevent.
+        """
+        default = re.search(r"^topos=\"?(\S+?)\"?$", run_sh, re.M)
+        assert default, "the recipe declares no topos"
+        args = self.resolve(tmp_path, "")
+        assert args["--topo"] == default.group(1)
+        assert args["--graph-dir"].endswith(f"_{default.group(1)}")
+
+    @pytest.mark.skipif(os.name == "nt", reason="the step is shell")
+    def test_a_list_resolves_to_its_first_member(self, tmp_path):
+        """
+        `topos` is a space-separated list the recipe loops over, while
+        this gate compares one graph pair -- so the arguments must be
+        one topology's and not `mmictc mmictc-1`, which would read as a
+        directory that exists nowhere and fail as "nothing to compare"
+        again.
+        """
+        args = self.resolve(tmp_path, "mmictc mmictc-1")
+        assert args["--topo"] == "mmictc"
+        assert args["--graph-dir"] == "data/lang_test_tgmed_mmictc"
+
+    @pytest.mark.skipif(os.name == "nt", reason="the step is shell")
+    def test_the_grammar_still_follows_its_own_input(self, tmp_path):
+        """
+        Paired with the above, because the two interpolate into one
+        path and a fix for the topology that dropped `${LM}` would
+        reinstate run 47210361340's failure instead.
+        """
+        args = self.resolve(tmp_path, "mmictc", lm="tgsmall")
+        assert args["--graph-dir"] == "data/lang_test_tgsmall_mmictc"
+        assert args["--arpa"] == "data/local/lm/lm_tgsmall.arpa.gz"
