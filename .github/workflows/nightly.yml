@@ -157,6 +157,12 @@ env:
   # Beside LM because the capture arguments interpolate both, and a
   # step-level copy would not be in scope where they are built.
   MODEL: ${{ github.event.inputs.model || '' }}
+  # Here rather than per step, because four steps read it now: the two
+  # recipe invocations, the training run, and the graph gate that reads
+  # what they built. Three step-level copies is how the fourth site
+  # comes to be forgotten, which is this workflow's most-repeated
+  # defect -- see the graph gate's own comment.
+  TOPOS: ${{ github.event.inputs.topos || '' }}
   # Blank on a scheduled run, so stage 11 is skipped and the scheduled
   # yesno nightly costs exactly what it did.
   KALDI_GRAPH: ${{ github.event.inputs.kaldi_graph || '' }}
@@ -361,7 +367,6 @@ jobs:
       # fails the step.
       - name: Run the recipe
         env:
-          TOPOS: ${{ github.event.inputs.topos }}
           MAX_EPOCHS: ${{ github.event.inputs.max_epochs }}
           STAGE: ${{ github.event.inputs.stage }}
           STOP_STAGE: ${{ github.event.inputs.stop_stage }}
@@ -819,8 +824,6 @@ jobs:
         # preparation itself under the shadowed binaries rather than
         # letting it happen here with the real ones.
         if: env.NO_OPENFST != 'true'
-        env:
-          TOPOS: ${{ github.event.inputs.topos }}
         run: |
           # **`--topos` has to reach this invocation too**, and for the
           # third time on this one step: it gates stages 3 and 4, which
@@ -890,8 +893,6 @@ jobs:
       # comparison gates below, which is the whole reason it is `always()`.
       - name: Decode and align
         if: steps.place.outputs.count != '0' && env.NO_OPENFST != 'true'
-        env:
-          TOPOS: ${{ github.event.inputs.topos }}
         run: |
           set -euo pipefail
           .github/sample-memory.sh > artefacts/memory.log 2>&1 &
@@ -1253,11 +1254,28 @@ jobs:
           # recipe's own variable, the job's two recipe invocations, and
           # the gate and capture that read what they produced.
           #
+          # **And the topology is the same knob, which this step
+          # hardcoded while that comment was being written about its
+          # neighbour.** Once `--topos` reached the rebuild in #202, a
+          # `-f topos=mmictc` dispatch built
+          # `data/lang_test_tgmed_mmictc` and this gate asked for the
+          # `_ctc` one -- runs 48490662430 and 48493817271, reporting
+          # "nothing to compare" for the fourth time on this knob and
+          # the second on this step. It follows `${TOPOS}` now.
+          #
+          # The **first** topology of the list, because a dispatch may
+          # name several while this gate compares one graph pair; the
+          # recipe's own default is `ctc`, so an empty `TOPOS` means
+          # that and nothing else.
+          #
           # The comment sits **above** the command rather than inside
           # it: a line ending in a backslash continued by a comment is
           # what broke the nightly in #151, and
           # tests/ci/test_workflow_shell.py caught exactly that when
           # this was first written into the argument list.
+          topo="${TOPOS%% *}"
+          topo="${topo:-ctc}"
+          echo "comparing the ${topo} graphs"
           docker run --rm \
             -v "$PWD:/workspace" \
             -w /workspace \
@@ -1266,10 +1284,10 @@ jobs:
             "$IMAGE" \
             python3 tests/reference/compare_graphs.py \
               --recipe "${RECIPE}" \
-              --graph-dir "data/lang_test_${LM:-tgmed}_ctc" \
+              --graph-dir "data/lang_test_${LM:-tgmed}_${topo}" \
               --lexicon data/local/dict_nosp/lexicon.txt \
               --arpa "data/local/lm/lm_${LM:-tgmed}.arpa.gz" \
-              --topo ctc \
+              --topo "${topo}" \
               --sil-prob 0.5 \
               --position-dependent-phones \
             2>&1 | tee artefacts/graph-comparison.log
