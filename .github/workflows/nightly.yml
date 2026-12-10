@@ -832,7 +832,20 @@ jobs:
             egs/mini_librispeech/asr)
               if [ -n "${LM}" ]; then
                 lm_opt=(--lm "${LM}")
-              fi ;;
+              fi
+              # **And Kaldi's lane, for the same reason one line down.**
+              # `--kaldi_decode` gates stages 4, 7 and 11, and *stage 4
+              # is built here* -- so the decode step passing it alone
+              # skipped the graph build and then demanded
+              # `data/lang_test_tgmed_ctc/TLG.fst`, which is the very
+              # failure the comment below records for `--lm`, on the
+              # same path, in the same step. #194 made the lane optional
+              # and added the flag to the decode call only; every
+              # mini-librispeech run between then and now passed
+              # `no_openfst=true`, which skips this step entirely, so
+              # nothing exercised the pair until a decode-only dispatch
+              # with the lane on.
+              lm_opt+=(--kaldi_decode true) ;;
           esac
           set -euo pipefail
           .github/sample-memory.sh > artefacts/memory-prepare.log 2>&1 &

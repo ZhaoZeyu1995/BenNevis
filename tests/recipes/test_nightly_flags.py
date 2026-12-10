@@ -177,3 +177,123 @@ class TestEveryFlagIsDeclaredByTheRecipe:
             assert "egs/mini_librispeech/asr)" in body, (
                 "kaldi_decode is passed without naming the recipe that " "declares it"
             )
+
+
+class TestAFlagGatingPreparationReachesTheRebuild:
+    """
+    **A flag that gates a stage the rebuild step runs must be passed to
+    the rebuild step, not only to the decode.**
+
+    The `decode` job invokes `run.sh` twice: once as
+    `--stop_stage 4`, which prepares the data, the lexicon, the
+    language directories and Kaldi's graphs, and once as `--stage 6`,
+    which predicts, decodes, aligns and scores. A flag given to the
+    second alone is absent from the first, so whatever the first was
+    meant to build is missing when the second asks for it.
+
+    This has now happened twice on the same path. `--lm` reached the
+    decode alone, built the `tgsmall` graph and then looked for the
+    `tgmed` one, and run 47206266867 died on
+    `data/lang_test_tgmed_ctc/words.txt`; the fix left a comment in the
+    rebuild step saying exactly that. Then #194 added
+    `--kaldi_decode`, which gates **stage 4**, to the decode call only,
+    and a decode-only dispatch died on
+    `data/lang_test_tgmed_ctc/TLG.fst` -- same directory, same step,
+    same shape, with the warning already written above the command.
+
+    So the comment is not the guard; this is. It derives the stages each
+    option gates from `run.sh` rather than holding a list, because a
+    list is the thing that goes stale when the next flag is added --
+    which is the whole history of this defect.
+    """
+
+    @staticmethod
+    def flags_passed(body):
+        """
+        Every `--flag` an invocation in this step adds, **reading the
+        commands and not the comments.**
+
+        The first version of this did not strip comments, and the
+        mutation that reverts the fix *survived it*: removing
+        `lm_opt+=(--kaldi_decode true)` leaves the comment above it
+        explaining what `--kaldi_decode` gates, so the flag was still
+        "found" in the step. That is the seventh time in this work a
+        scan has matched its own explanatory prose -- and the first
+        time inside a test written to catch a different class of
+        defect, which is the part worth remembering.
+        """
+        import re
+
+        commands = "\n".join(
+            line for line in body.splitlines() if not line.strip().startswith("#")
+        )
+        return set(re.findall(r"(--[a-z_]+)", commands))
+
+    @staticmethod
+    def stages_gated(option):
+        """
+        Which stages of mini-librispeech's `run.sh` test `option`'s
+        variable, read off the script.
+        """
+        import re
+
+        text = (REPO_ROOT / "egs" / "mini_librispeech" / "asr" / "run.sh").read_text(
+            encoding="utf-8"
+        )
+        variable = option.lstrip("-")
+        starts = [
+            (int(m.group(1)), m.start())
+            for m in re.finditer(r"\[ \$\{stage\} -le (\d+) \]", text)
+        ]
+        gated = set()
+        for index, (number, position) in enumerate(starts):
+            end = starts[index + 1][1] if index + 1 < len(starts) else len(text)
+            block = text[position:end]
+            # Strip comments, which is this repository's most-repeated
+            # test defect -- a scan matching its own explanatory prose.
+            commands = "\n".join(
+                line for line in block.splitlines() if not line.strip().startswith("#")
+            )
+            if re.search(r"\$\{%s\}" % re.escape(variable), commands):
+                gated.add(number)
+        return gated
+
+    @staticmethod
+    def body(name):
+        """The shell of the named step, from any job that holds it."""
+        for _, step_name, body in steps_that_run_the_recipe():
+            if step_name == name:
+                return body
+        raise AssertionError(f"no step named {name!r} invokes run.sh")
+
+    def test_every_such_flag_reaches_both_invocations(self):
+        decode = self.body("Decode and align")
+        rebuild = self.body("Rebuild the recipe's inputs")
+        rebuild_flags = self.flags_passed(rebuild)
+        missing = []
+        for option in sorted(self.flags_passed(decode)):
+            if option in ("--stage", "--stop_stage", "--topos", "--model"):
+                # The two invocations differ in these by design: the
+                # stage range is the split itself, and `--topos` and
+                # `--model` are passed to both already where they
+                # matter.
+                continue
+            gated = self.stages_gated(option)
+            if any(number <= 4 for number in gated) and option not in rebuild_flags:
+                missing.append(f"{option} gates stage(s) {sorted(gated)}")
+        assert not missing, (
+            "these are passed to the decode but gate a stage the "
+            "rebuild runs, so what they ask for is never built: "
+            f"{missing}"
+        )
+
+    def test_the_detector_finds_the_stages_it_is_meant_to(self):
+        """
+        Paired, so a reader that matched nothing could not make the
+        test above vacuous -- the shape the `G.fst` gate needed.
+        """
+        assert 4 in self.stages_gated("--kaldi_decode"), (
+            "the stage-4 gate on Kaldi's lane is no longer detectable, "
+            "so the test above has stopped checking anything"
+        )
+        assert self.stages_gated("--lm"), "--lm gates no stage?"
