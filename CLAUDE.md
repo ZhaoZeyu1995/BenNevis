@@ -1841,6 +1841,47 @@ its scoring decode on #178's defect, so the checkpoint was published as
 a release asset and **CI decoded it at no GPU cost**. That is the lane
 `checkpoint_url` was built for, used in anger for the first time.
 
+**That run exists now, and the two levers are not additive: on the
+conformer the third time mask is worth nothing.** CI run 48498839956
+decoded the 60-epoch conformer with `num_time_masks: 3` against the
+60-epoch conformer with 2, same grammar, same decoder, same epoch
+count:
+
+| conformer, 60 epochs, tgmed | WER | sub | del | ins | best valid |
+| --- | --- | --- | --- | --- | --- |
+| 2 time masks | **30.05%** | 4,255 | 1,450 | 347 | 2.3407 |
+| 3 time masks | 30.13% | 4,278 | **1,410** | 380 | 2.4771 |
+
+**16 word errors of 20,138 apart**, in the wrong direction, where on
+`rnnp` the same change was worth 1.08 points. So `num_time_masks`
+stays at 2 and the question is closed rather than deferred -- and the
+entry above, which recorded the reading and said the change "waits for
+a run that measures both", was right to wait: had the default been
+changed on the `rnnp` reading it would now have to be changed back.
+**The reason is the one this file keeps arriving at from different
+directions.** The third mask bought 486 deletions on `rnnp`, taking
+2,257 to 1,771 -- and the conformer's are **1,450 before the mask is
+added**. There is no blank preference left for a regulariser to
+correct, so it corrects nothing and costs a little in substitutions
+and insertions. Identical in shape to our search's margin over
+`decode-faster` narrowing from 2.65 points to 0.55 on the same
+encoder change, and to the acoustic-scale sweep being "a symptom
+rather than a knob": **a lever that only helps a blank-dominant model
+stops being a lever once the model is not one.** That is now three
+separate knobs with the same story, which is a property of this
+corpus's regime rather than of any one of them.
+Two honest limits on it. **16 errors is far inside any spread this
+corpus has measured**, and mini-librispeech's training spread under
+the dropout fix is unmeasured, so the finding is "nothing measurable"
+rather than "0.08 points worse". And the two runs are different
+commits -- the 3-mask run predates #200 -- though nothing between them
+touches training, which is the same argument the GPU lane's
+equivalence claim rests on.
+**The validation losses are 2.4771 against 2.3407 for the same WER**,
+which is the regulariser-loss lesson a third time: 0.136 nats of
+difference and 16 word errors. On this corpus a validation loss is not
+a preview of a WER even when the WERs are the same.
+
 **The attention encoder lost badly, and the honest reading is narrower
 than the number.** 95.71%, with its best model at 2.807 nats against
 rnnp's 1.767. But it ran under the BLSTM's optimiser settings and
