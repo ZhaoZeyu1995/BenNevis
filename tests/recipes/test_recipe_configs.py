@@ -40,7 +40,7 @@ EGS = REPO_ROOT / "egs"
 def opt_configs():
     """Every optimiser config file in every recipe, as (id, path) pairs."""
     paths = sorted(EGS.glob("*/*/conf/opts/*.yaml"))
-    return [pytest.param(path, id=str(path.relative_to(EGS))) for path in paths]
+    return [pytest.param(path, id=path.relative_to(EGS).as_posix()) for path in paths]
 
 
 CONFIGS = opt_configs()
@@ -199,7 +199,7 @@ def trainer_configs():
     """
     paths = sorted({path.resolve() for path in EGS.glob("*/*/conf/trainer/*.yaml")})
     return [
-        pytest.param(path, id=str(path.relative_to(REPO_ROOT / "egs")))
+        pytest.param(path, id=path.relative_to(REPO_ROOT / "egs").as_posix())
         for path in paths
     ]
 

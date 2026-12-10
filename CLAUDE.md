@@ -256,6 +256,26 @@ times: the reference manifest's file list, the recipe-name lookup in the
 stage tests, and the parametrise ids that made the first two hard to read.
 The same applies to anything written into a committed artefact — a captured
 path must be POSIX or it is not portable.
+**It is a guard now rather than a rule to remember, and writing the
+guard is what showed the rule needed one.** Four fresh instances had
+accumulated -- two parametrise ids and two pathspecs handed to
+`git ls-files` -- none of which was a live failure: git for Windows
+tolerates a backslash pathspec, and an id is cosmetic until something
+matches on it. So the rule had been violated four times *without*
+producing the symptom that would have announced it, which is the case
+for a guard rather than against one.
+`tests/ci/test_posix_paths.py` parses every source this repository owns
+and flags `str(x.relative_to(...))`. Two things about its shape are
+deliberate. It is **`ast` rather than text**, because this file's
+most-repeated test defect is a scan matching its own explanatory prose
+and that module's docstring is full of the exact pattern it looks for
+-- its paired test asserts the detector sees a real call and *not* the
+same characters in a docstring. And it flags that one form and nothing
+else: an f-string interpolating a relative path into an assertion
+**message** is the same conversion and is left alone, because no
+comparison depends on it and reporting it would need an exception list
+-- which is how `test_only_kaldis_lane_reads_a_compiled_fst` came to be
+deleted rather than maintained.
 
 **`bash` exists on a Windows runner and does not work.**
 `shutil.which("bash")` finds `C:\Windows\System32\bash.exe`, the WSL
