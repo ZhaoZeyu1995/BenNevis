@@ -100,6 +100,8 @@ from typing import Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import torch
 
+from BenNevis.decode.lattice import Lattice, LinkSet
+
 __all__ = [
     "DEFAULT_BEAM",
     "DEFAULT_MAX_ACTIVE",
@@ -107,6 +109,7 @@ __all__ = [
     "DEFAULT_FACTOR_THRESHOLD",
     "SearchGraph",
     "ViterbiDecoder",
+    "DEFAULT_LATTICE_BEAM",
     "decode_archive",
     "decode_shards",
 ]
@@ -117,6 +120,16 @@ __all__ = [
 DEFAULT_BEAM = 16.0
 DEFAULT_MAX_ACTIVE = 7000
 DEFAULT_MIN_ACTIVE = 20
+
+#: `lattice-faster-decoder`'s own `--lattice-beam`, which Kaldi sets
+#: well below its `--beam` -- 8 against 13 in its own defaults, and
+#: against the 32 `decode_faster.sh` passes here. It is a *separate*
+#: knob for the reason the class docstring gives: the one-best beam
+#: bounds what the search must consider and this bounds what it must
+#: remember, and the second is the one that costs memory per frame.
+#: Nothing here makes it the default: a lattice is built only when one
+#: is asked for.
+DEFAULT_LATTICE_BEAM = 8.0
 
 #: Factor a group of arcs sharing an input label only once there are this
 #: many of them. Measured on mini-librispeech's `TLG`: at 8, 100,141 groups
@@ -621,6 +634,127 @@ def _arcs_of(
     return arc, token
 
 
+class _Recorder:
+    """
+    The arcs `_recombine` discards, kept.
+
+    One of these is built per `decode` when `lattice_beam` is set, and it
+    is handed the same arrays the search already has: the candidates of a
+    generation, which of them won their state, and what each arc added.
+    Nothing it does feeds back into the search, which is what makes the
+    lattice unable to move a word.
+
+    **Two sets of links per generation, unioned.** Everything within
+    `lattice_beam` of the generation's best cost, because that is what a
+    rescoring pass wants; and the winning arc of every surviving token,
+    because without it a token whose own best candidate sits outside the
+    beam would be a node with no way in -- and then the one-best path
+    could be missing from a lattice that looks perfectly healthy. The
+    second set costs one link per token.
+
+    The state-to-token map is a scratch array of the graph's state count,
+    reset where it was written, which is how `_best` and `_arc` are
+    handled one level down. It is allocated only when a lattice is asked
+    for, so the one-best search pays no memory for the option existing.
+    """
+
+    def __init__(self, graph: "SearchGraph", beam: float) -> None:
+        self.graph = graph
+        self.beam = beam
+        self.slot = torch.full((graph.num_states,), -1, dtype=torch.int64)
+        self.links: List[LinkSet] = []
+        self.sizes: List[int] = []
+        self.costs: List[torch.Tensor] = []
+
+    def add(
+        self,
+        dst: torch.Tensor,
+        cost: torch.Tensor,
+        arc: torch.Tensor,
+        parent: torch.Tensor,
+        step: torch.Tensor,
+        chosen: torch.Tensor,
+        non_emitting: bool,
+    ) -> None:
+        """
+        One generation's links.
+
+        Arguments
+        ---------
+        dst: torch.Tensor
+            Each candidate's destination state.
+        cost: torch.Tensor
+            Each candidate's total path cost.
+        arc: torch.Tensor
+            Each candidate's arc, -1 where a token stays put.
+        parent: torch.Tensor
+            Each candidate's token in the generation before.
+        step: torch.Tensor
+            What each candidate's arc added, which is the lattice's own
+            arc weight -- computed rather than recovered by subtracting
+            two totals, since that cancels.
+        chosen: torch.Tensor
+            Which candidates won their state, as `_recombine` returns.
+        non_emitting: bool
+            Which arc list `arc` indexes.
+        """
+        inside = torch.nonzero(cost <= float(cost.min()) + self.beam, as_tuple=True)[0]
+        keep = torch.unique(torch.cat([chosen, inside]))
+        surviving = dst.index_select(0, chosen)
+        self.slot[surviving] = torch.arange(chosen.numel(), dtype=torch.int64)
+        to = self.slot.index_select(0, dst.index_select(0, keep))
+        # Reset only what was written, as the search's own scratch arrays
+        # are: a `fill_` here would make a frame cost the graph's size.
+        self.slot[surviving] = -1
+        self.links.append(
+            LinkSet(
+                to=to.int(),
+                parent=parent.index_select(0, keep).int(),
+                arc=arc.index_select(0, keep).int(),
+                cost=step.index_select(0, keep).clone(),
+                non_emitting=non_emitting,
+            )
+        )
+        self.sizes.append(int(chosen.numel()))
+        self.costs.append(cost.index_select(0, chosen).clone())
+
+    def cap(self, keep: torch.Tensor) -> None:
+        """
+        Drop what `max_active` dropped, and renumber what is left.
+
+        The last generation's tokens are what `keep` selects, so a link
+        entering one that went must go with it -- the same reindexing
+        `_cap` does to `history`, and for the same reason: a `to` that
+        pointed into the old list would be a wrong back-pointer, which
+        reads as a plausible transcription rather than as an error.
+        """
+        if not self.links:
+            return
+        link = self.links[-1]
+        remap = torch.full((self.sizes[-1],), -1, dtype=torch.int64)
+        remap[keep] = torch.arange(keep.numel(), dtype=torch.int64)
+        to = remap.index_select(0, link.to.long())
+        alive = torch.nonzero(to >= 0, as_tuple=True)[0]
+        self.links[-1] = LinkSet(
+            to=to.index_select(0, alive).int(),
+            parent=link.parent.index_select(0, alive),
+            arc=link.arc.index_select(0, alive),
+            cost=link.cost.index_select(0, alive),
+            non_emitting=link.non_emitting,
+        )
+        self.sizes[-1] = int(keep.numel())
+        self.costs[-1] = self.costs[-1].index_select(0, keep)
+
+    def done(self, final: torch.Tensor) -> Lattice:
+        return Lattice(
+            graph=self.graph,
+            links=self.links,
+            sizes=self.sizes,
+            costs=self.costs,
+            final=final,
+        )
+
+
 class ViterbiDecoder:
     """
     `FasterDecoder`'s search over a `SearchGraph`.
@@ -629,7 +763,7 @@ class ViterbiDecoder:
     keeps are the size of the graph's state count and are reset only where
     they were touched, so a frame costs nothing in proportion to the graph.
 
-    ## Where a lattice would attach, and what it would cost
+    ## Where the lattice attaches, and what it costs
 
     This is `FasterDecoder`, which is **one-best by construction**: Kaldi
     keeps that decoder and `LatticeFasterDecoder` as separate classes, and
@@ -638,16 +772,30 @@ class ViterbiDecoder:
     MBR -- needs the alternatives this search discards, so the shape of
     that extension is worth stating before someone optimises it away.
 
-    **`_recombine` is the hook.** It keeps one token per state, the
-    cheapest, and the losing arcs are dropped there and nowhere else. A
-    lattice is built by *recording* them instead: Kaldi's
-    `LatticeFasterDecoder` keeps, per token, a list of arcs that reached
-    it within `lattice_beam` of the best, and `history` here would become
-    that list rather than the single `(parent, arc)` pair per generation
-    it is now. Nothing above `_recombine` has to change, which is the
-    reason to say so here -- the frame loop, the cutoffs, the factoring
-    and the prefix search are all indifferent to how many arcs survive
-    into a state.
+    **`_recombine` is the hook, and `lattice_beam` is it taken.** It
+    keeps one token per state, the cheapest, and the losing arcs are
+    dropped there and nowhere else -- so a lattice is built by
+    *recording* them instead, which is what `_Recorder` does: per
+    generation, the arcs within `lattice_beam` of that generation's best,
+    unioned with the winning arc of every surviving token. `history`
+    keeps the single `(parent, arc)` pair it always did, because the
+    traceback still wants exactly one.
+
+    **The forward search is untouched by this, and that is the gate.**
+    Recording an arc cannot change which token wins a state, so a decode
+    with the lattice on returns the same words at the same cost as one
+    without -- asserted over random graphs rather than argued, at several
+    beams, including the cost to the bit. Nothing above `_recombine`
+    changed: the frame loop, the cutoffs, the factoring and the prefix
+    search are all indifferent to how many arcs are remembered.
+
+    **What it costs is memory in proportion to the utterance**, which
+    until now was the back-pointer table alone -- 91MiB at 1,500 frames
+    and `max_active` 7000. A link is 20 bytes and the count per
+    generation is bounded by the arcs the beam already admits, so the
+    bound is `lattice_beam` rather than anything structural: that is why
+    the beam is a separate knob from `beam` and why it defaults to
+    nothing at all.
 
     Three things that extension inherits, each measured rather than
     guessed:
@@ -670,6 +818,12 @@ class ViterbiDecoder:
       factored arc's output labels, including the ragged case
       `remove_epsilon` produces, so a lattice arc has somewhere to get
       its word from without a second pass over the graph.
+
+    `BenNevis.decode.lattice` is where the arithmetic over the result
+    lives: the forward and backward passes, the exact pruning they
+    license, the enumeration of distinct word sequences, and a k2 `Fsa`
+    built from the same links so that `k2.shortest_path` can answer the
+    one-best question by a route sharing no code with either.
 
     Arguments
     ---------
@@ -694,6 +848,14 @@ class ViterbiDecoder:
         How many times the non-emitting closure may iterate in one frame.
         Factoring introduces exactly one level, so one round settles it;
         the loop is general because a graph from elsewhere need not be.
+    closure_beam: Optional[float]
+        A tighter beam for the non-emitting closure, or None for the
+        emitting pass's own cutoff, which is Kaldi's arrangement.
+    lattice_beam: Optional[float]
+        Keep the losing arcs within this much of each generation's best,
+        so that `lattice` holds the alternatives after a decode. None --
+        the default -- keeps none of them and is the shipped one-best
+        search exactly.
     """
 
     def __init__(
@@ -706,11 +868,14 @@ class ViterbiDecoder:
         beam_delta: float = 0.5,
         max_epsilon_rounds: int = 16,
         closure_beam: Optional[float] = None,
+        lattice_beam: Optional[float] = None,
     ) -> None:
         if beam <= 0:
             raise ValueError(f"beam must be positive, got {beam}")
         if closure_beam is not None and closure_beam <= 0:
             raise ValueError(f"closure_beam must be positive, got {closure_beam}")
+        if lattice_beam is not None and lattice_beam <= 0:
+            raise ValueError(f"lattice_beam must be positive, got {lattice_beam}")
         if max_active < 1:
             raise ValueError(f"max_active must be at least 1, got {max_active}")
         if min_active < 0:
@@ -748,12 +913,19 @@ class ViterbiDecoder:
         #: what the token costs, and a token already dearer than
         #: `best + closure_beam` cannot produce anything that is not.
         self.closure_beam = closure_beam
+        #: How far above a generation's best cost a *losing* arc is still
+        #: remembered. None keeps none, which is `FasterDecoder`.
+        self.lattice_beam = lattice_beam
         self._best = torch.full((graph.num_states,), _INF, dtype=torch.float64)
         self._arc = torch.full((graph.num_states,), _NO_ARC, dtype=torch.int64)
         #: Counted rather than timed, because a timing cannot be asserted:
         #: candidate arcs a frame is the quantity the factoring exists to
         #: reduce, and the one to watch if a graph changes shape.
-        self.counters = dict(frames=0, emitting=0, non_emitting=0, rounds=0)
+        self.counters = dict(frames=0, emitting=0, non_emitting=0, rounds=0, links=0)
+        #: The last `decode`'s lattice, or None when `lattice_beam` is
+        #: unset. Set per call, like `best_cost`, so reading it after a
+        #: different call is meaningless.
+        self.lattice: Optional[Lattice] = None
 
     def _cutoff(self, cost: torch.Tensor) -> Tuple[float, float]:
         """
@@ -807,6 +979,7 @@ class ViterbiDecoder:
         active: torch.Tensor,
         cost: torch.Tensor,
         history: List[Tuple[torch.Tensor, torch.Tensor, bool]],
+        recorder: Optional["_Recorder"] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor, float]:
         """
         Apply the cutoff to the token list, which is where Kaldi applies it.
@@ -838,6 +1011,8 @@ class ViterbiDecoder:
         # One `nonzero` for four gathers; see `_recombine` for the profile
         # that made this worth doing.
         keep = torch.nonzero(inside, as_tuple=True)[0]
+        if recorder is not None:
+            recorder.cap(keep)
         parent, arc, non_emitting = history[-1]
         history[-1] = (
             parent.index_select(0, keep),
@@ -942,6 +1117,12 @@ class ViterbiDecoder:
         # the generation before, and on which arc. A frame is one emitting
         # generation and however many non-emitting ones it took to settle.
         history: List[Tuple[torch.Tensor, torch.Tensor, bool]] = []
+        # None unless a lattice was asked for, so the one-best search
+        # takes one `is None` test a generation and no allocation.
+        recorder = (
+            None if self.lattice_beam is None else _Recorder(g, self.lattice_beam)
+        )
+        self.lattice = None
         # The start state alone needs no cutoff, so the first frame's
         # candidates are pruned with the plain beam.
         adaptive = self.beam
@@ -961,7 +1142,7 @@ class ViterbiDecoder:
         # before the first frame there is no best cost to be relative to,
         # so `closure_beam` has nothing to bound and is not applied.
         if g.num_non_emitting_arcs:
-            active, cost = self._close(active, cost, float("inf"), history)
+            active, cost = self._close(active, cost, float("inf"), history, recorder)
 
         for frame in range(log_probs.shape[0]):
             acoustic = -(log_probs[frame].double() * self.acoustic_scale)
@@ -988,6 +1169,17 @@ class ViterbiDecoder:
             candidate = candidate.index_select(0, alive)
             dst = g.emit_dst.index_select(0, arc).long()
             chosen = self._recombine(dst, candidate, arc)
+            if recorder is not None:
+                # The arc's own weight, computed rather than recovered as
+                # `candidate - cost[token]`: that subtraction cancels two
+                # large totals to get a small difference, and the lattice's
+                # arc weights are what every later sum is built from.
+                step = g.emit_cost.index_select(
+                    0, arc
+                ).double() + acoustic.index_select(
+                    0, g.emit_label.index_select(0, arc).long()
+                )
+                recorder.add(dst, candidate, arc, token, step, chosen, False)
             active = dst.index_select(0, chosen)
             cost = candidate.index_select(0, chosen)
             # int32, because this is the only thing the search allocates in
@@ -1007,12 +1199,15 @@ class ViterbiDecoder:
             closure_cutoff = cutoff
             if self.closure_beam is not None:
                 closure_cutoff = min(cutoff, float(cost.min()) + self.closure_beam)
-            active, cost = self._close(active, cost, closure_cutoff, history)
-            active, cost, adaptive = self._cap(active, cost, history)
+            active, cost = self._close(active, cost, closure_cutoff, history, recorder)
+            active, cost, adaptive = self._cap(active, cost, history, recorder)
 
         self.best_cost = None
         if not history:
             return []
+        if recorder is not None:
+            self.lattice = recorder.done(g.final_cost.index_select(0, active).double())
+            self.counters["links"] += self.lattice.num_links
         # Kaldi prefers a token in a final state and falls back to the best
         # token anywhere when the search reached none, which an undertrained
         # model makes common rather than exotic.
@@ -1045,6 +1240,7 @@ class ViterbiDecoder:
         cost: torch.Tensor,
         cutoff: float,
         history: List[Tuple[torch.Tensor, torch.Tensor, bool]],
+        recorder: Optional["_Recorder"] = None,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """
         Kaldi's `ProcessNonemitting`, under the frame's own cutoff.
@@ -1118,6 +1314,18 @@ class ViterbiDecoder:
                 ]
             )
             chosen = self._recombine(dst, merged, from_arc)
+            if recorder is not None:
+                # A token that stays put is a link of its own, weight
+                # zero: the generations are layers and a path has to
+                # cross every one of them, so there is no "no arc" for
+                # the lattice to leave out.
+                step = torch.cat(
+                    [
+                        torch.zeros(held, dtype=torch.float64),
+                        g.eps_cost.index_select(0, arc).double(),
+                    ]
+                )
+                recorder.add(dst, merged, from_arc, parent, step, chosen, True)
             # **`chosen` is ascending, so the frontier is a slice.** The
             # tokens that were already present occupy positions below
             # `held` and the new ones above it, so one `searchsorted`
