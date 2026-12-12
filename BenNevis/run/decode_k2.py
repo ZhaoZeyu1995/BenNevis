@@ -301,6 +301,46 @@ def main(argv=None) -> int:
     parser.add_argument("--max_active", type=int, default=5000)
     parser.add_argument("--min_active", type=int, default=20)
     parser.add_argument(
+        "--lattice-beam",
+        type=float,
+        default=None,
+        help="keep the losing arcs within this much of each generation's "
+        "best, so the alternatives survive the search. Off by default, "
+        "which is the shipped one-best decoder exactly; required by "
+        "`--nbest`. Kaldi sets its own well below `--beam` -- 8 against "
+        "13 -- because this bounds what the search must remember rather "
+        "than what it must consider, and it is the one that costs memory "
+        "per frame",
+    )
+    parser.add_argument(
+        "--nbest",
+        type=int,
+        default=0,
+        help="how many distinct word sequences to keep per utterance for "
+        "rescoring. Distinct *sequences* rather than paths: under a CTC "
+        "topology one sentence is spelled by astronomically many token "
+        "paths, so a list of paths would hold one sentence many times",
+    )
+    parser.add_argument(
+        "--rescore-arpa",
+        default=None,
+        help="an ARPA model to rescore the n-best list against, larger "
+        "than the one the graph was built from. The model is read rather "
+        "than composed, and sparsely -- only the n-grams the hypotheses "
+        "ask for -- which is what makes a 2.2GB model affordable where "
+        "composing it exceeds a 16GiB runner. Needs `--nbest` and "
+        "`--lattice-beam`",
+    )
+    parser.add_argument(
+        "--lm-scale",
+        type=float,
+        default=1.0,
+        help="what the rescoring model's weight is multiplied by. One "
+        "keeps the operating point the decode was run at. Kaldi tunes "
+        "the equivalent on a development set, and this corpus has none "
+        "to spare: dev_clean_2 is the thing being measured",
+    )
+    parser.add_argument(
         "--nj",
         type=int,
         default=1,
@@ -434,11 +474,38 @@ def main(argv=None) -> int:
         logging.error("%s has no usable entries", scp)
         return 1
 
+    rescorer = None
+    if args.rescore_arpa:
+        # Checked here rather than inside the search, because the failure
+        # to avoid is a run that decodes for twenty minutes and then
+        # reports a rescoring it could not do.
+        if not args.arpa:
+            parser.error(
+                "--rescore-arpa needs --arpa, the model the graph was built "
+                "from, whose contribution is subtracted"
+            )
+        if args.nbest < 2:
+            parser.error("--rescore-arpa needs --nbest 2 or more")
+        if args.lattice_beam is None:
+            parser.error("--rescore-arpa needs --lattice-beam")
+        if args.search != "viterbi":
+            parser.error(
+                "--rescore-arpa needs --search viterbi; "
+                "`intersect_dense_pruned` keeps no lattice of ours"
+            )
+        from BenNevis.decode.rescore import NbestRescorer
+
+        rescorer = NbestRescorer(
+            arpa=Path(args.rescore_arpa),
+            old_arpa=Path(args.arpa),
+            lang_dir=lang_dir,
+            lm_scale=args.lm_scale,
+        )
+
     if args.search == "viterbi":
         import gc
 
-        from BenNevis.decode.viterbi import SearchGraph
-        from BenNevis.decode.viterbi import decode_shards
+        from BenNevis.decode.viterbi import SearchGraph, decode_shards
         from BenNevis.utils.memory import trim_malloc
 
         search_graph = SearchGraph.from_fsa(
@@ -467,7 +534,17 @@ def main(argv=None) -> int:
             closure_beam=args.closure_beam,
             max_active=args.max_active,
             min_active=args.min_active,
+            lattice_beam=args.lattice_beam,
+            nbest=args.nbest if rescorer is not None else 0,
         )
+        if rescorer is not None:
+            # **In the parent, once.** Each shard could have rescored its
+            # own hypotheses, and that would read the large model eight
+            # times and hold eight slices of it beside eight copies of
+            # the grammar the subtraction needs. The sparse read is the
+            # thing that makes a 2.2GB model affordable at all, and
+            # affordable once is not affordable eight times.
+            hypotheses = rescorer(hypotheses)
     else:
         from BenNevis.decode.decoder import decode_archive
 

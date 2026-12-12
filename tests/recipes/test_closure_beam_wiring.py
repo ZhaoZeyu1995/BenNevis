@@ -91,6 +91,47 @@ def test_the_recipes_listed_are_the_recipes_with_a_stage_ten():
     assert found == set(RECIPES), found
 
 
+def run_tags(recipe, settings):
+    """
+    Stage 10's tag logic, executed with `settings` applied.
+
+    **Run rather than matched**, which is what this file was written
+    for: the first version asserted the literal
+    `out="exp/${model}-${topo}/dec_k2_${x}"` and failed the moment the
+    path was assembled from parts, while the property it protects still
+    held. A text match over a shell expression pins the spelling and not
+    the answer.
+
+    The region taken is everything from the first `_opt=` assignment to
+    the `out=` line -- one contiguous block, whole. It used to be three
+    line filters applied twice over, which held while every tag was
+    decided by comparing against `default` and broke the moment one was
+    decided by `[ -n ... ]`: the `if` was dropped, its `fi` was kept,
+    and both tests died on a syntax error rather than on the property.
+    **A filter that keeps the body of a conditional and not its head is
+    the shape to avoid.**
+    """
+    lines = stage_ten(recipe).splitlines()
+    first = next(index for index, line in enumerate(lines) if "_opt=" in line)
+    last = next(index for index, line in enumerate(lines) if "out=" in line.strip())
+    assert first < last, "stage 10's tag logic is not where this expects it"
+    # The loops' own headers go: the sweep variables are injected
+    # directly, so a `for` with no `done` inside the region would be an
+    # unterminated compound command. Conditionals are kept whole, which
+    # is the distinction the old line filter could not make.
+    body = [
+        line
+        for line in lines[first:last]
+        if not line.strip().startswith("for ") and line.strip() != "done"
+    ]
+    script = (
+        f"model=rnnp; topo=ctc; x=dev_clean_2; {settings}\n"
+        + "\n".join(body)
+        + '\necho "exp/${model}-${topo}/dec_k2_${x}${cb_tag}${as_tag}${rs_tag}"\n'
+    )
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+
+
 @pytest.mark.parametrize("recipe", RECIPES)
 class TestTheDefaultChangesNothing:
     def test_the_sweep_is_the_sentinel_alone(self, recipe):
@@ -117,20 +158,7 @@ class TestTheDefaultChangesNothing:
         default's *value* is the thing the gate depends on, so the tag
         logic is extracted and executed.
         """
-        body = stage_ten(recipe)
-        tags = "\n".join(
-            line
-            for line in body.splitlines()
-            if "_tag=" in line
-            or '!= "default"' in line
-            or line.strip() in ("fi", "else")
-        )
-        script = (
-            "model=rnnp; topo=ctc; x=dev_clean_2; cb=default; as=default\n"
-            + tags
-            + '\necho "exp/${model}-${topo}/dec_k2_${x}${cb_tag}${as_tag}"\n'
-        )
-        out = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+        out = run_tags(recipe, "cb=default; as=default; rescore_lm=''")
         assert out.returncode == 0, out.stderr
         assert out.stdout.strip() == "exp/rnnp-ctc/dec_k2_dev_clean_2", (
             "the default decode no longer writes where the WER gate "
@@ -141,20 +169,7 @@ class TestTheDefaultChangesNothing:
     def test_a_named_beam_does_not_overwrite_it(self, recipe):
         # The other half: a swept decode must land somewhere else, or it
         # replaces the reading the gate is about to take.
-        body = stage_ten(recipe)
-        tags = "\n".join(
-            line
-            for line in body.splitlines()
-            if "_tag=" in line
-            or '!= "default"' in line
-            or line.strip() in ("fi", "else")
-        )
-        script = (
-            "model=rnnp; topo=ctc; x=dev_clean_2; cb=24; as=1.4\n"
-            + tags
-            + '\necho "exp/${model}-${topo}/dec_k2_${x}${cb_tag}${as_tag}"\n'
-        )
-        out = subprocess.run(["bash", "-c", script], capture_output=True, text=True)
+        out = run_tags(recipe, "cb=24; as=1.4; rescore_lm=''")
         assert out.returncode == 0, out.stderr
         assert out.stdout.strip() == "exp/rnnp-ctc/dec_k2_dev_clean_2_cb24_as1.4"
 
@@ -378,3 +393,170 @@ class TestTheWorkflowPassesTheScaleOn:
         text = WORKFLOW.read_text(encoding="utf-8")
         index = text.index("opts+=(--acoustic_scales")
         assert 'if [ -n "${ACOUSTIC_SCALES}" ]; then' in text[index - 200 : index]
+
+
+@pytest.mark.parametrize("recipe", RECIPES)
+class TestRescoringIsWiredWhereItIsDeclared:
+    """
+    **Rescoring is mini-librispeech's and not yesno's, and which is
+    pinned rather than assumed.** yesno sits at nought to two word
+    errors of 1,856, so a larger grammar there could not be shown to do
+    anything; mini-librispeech is the corpus the measurement exists for.
+    The group a recipe is in is therefore a decision, and this asserts
+    the three halves of it agree: the variable, the stage-0 fetch and
+    the output directory's suffix. A recipe wired at one end and not the
+    other is the shape `test_lexicon_settings.py` already guards one
+    stage down.
+    """
+
+    @staticmethod
+    def declares(recipe):
+        text = (REPO_ROOT / recipe / "run.sh").read_text(encoding="utf-8")
+        return "\nrescore_lm=" in text
+
+    def test_the_declaration_and_the_tag_agree(self, recipe):
+        has_tag = "rs_tag=" in stage_ten(recipe)
+        assert has_tag == self.declares(recipe), (
+            f"{recipe} declares rescore_lm={self.declares(recipe)} while "
+            f"stage 10 tags its output {has_tag}"
+        )
+
+    def test_the_declaration_and_the_download_agree(self, recipe):
+        """
+        Stage 0 has to fetch what stage 10 will read, and the single
+        `run.sh` invocation the nightly makes is what guarantees the
+        flag reaches both -- the defect class #208 retired was a flag
+        reaching one of two calls.
+        """
+        text = (REPO_ROOT / recipe / "run.sh").read_text(encoding="utf-8")
+        fetches = "--lms ${lm} ${rescore_lm}" in text
+        assert fetches == self.declares(recipe), (
+            f"{recipe} declares rescore_lm={self.declares(recipe)} while "
+            f"stage 0 asks for it {fetches}"
+        )
+
+    @pytest.mark.skipif(os.name == "nt", reason="needs a POSIX shell")
+    def test_a_named_model_writes_somewhere_else(self, recipe):
+        if not self.declares(recipe):
+            pytest.skip(f"{recipe} does not rescore")
+        out = run_tags(recipe, "cb=default; as=default; rescore_lm=tglarge")
+        assert out.returncode == 0, out.stderr
+        assert out.stdout.strip() == "exp/rnnp-ctc/dec_k2_dev_clean_2_rstglarge"
+
+    @pytest.mark.skipif(os.name == "nt", reason="needs a POSIX shell")
+    def test_the_flags_reach_the_program(self, recipe, tmp_path):
+        """
+        **Built is not passed.** A mutation that deleted `${rs_opt}`
+        from the `decode_k2.py` invocation left every other test here
+        green: the variable was still assembled, the tag still suffixed
+        the directory, and the decode would simply have rescored
+        nothing while reporting a WER that looked like the model's. That
+        is this repository's most-repeated defect -- `--compress` on the
+        wrong binary, `--position-dependent-phones` read but not
+        forwarded, `OMP_NUM_THREADS` behind a backslash -- and the
+        answer it has arrived at twice is to **assert the argv**.
+
+        So the stage runs, with a `python3` that records what it was
+        given and an `align.sh` that does nothing.
+        """
+        if not self.declares(recipe):
+            pytest.skip(f"{recipe} does not rescore")
+        recorded = tmp_path / "argv"
+        stub = tmp_path / "bin"
+        stub.mkdir()
+        (stub / "python3").write_text(
+            f'#!/bin/sh\nprintf "%s\\n" "$@" >> {recorded}\n', encoding="utf-8"
+        )
+        (stub / "python3").chmod(0o755)
+        (tmp_path / "run").mkdir()
+        (tmp_path / "run" / "align.sh").write_text(
+            "#!/bin/sh\nexit 0\n", encoding="utf-8"
+        )
+        (tmp_path / "run" / "align.sh").chmod(0o755)
+        lines = stage_ten(recipe).splitlines()
+        # From the first option assignment, because `stage_ten`'s own
+        # first line is the tail of the stage's announcement -- an
+        # `echo` with one quote of a pair, which bash reads as an
+        # unterminated string and reports at the end of the script.
+        lines = lines[next(i for i, line in enumerate(lines) if "_opt=" in line) :]
+        body = "\n".join(
+            line
+            for line in lines
+            if not line.strip().startswith("for ") and line.strip() != "done"
+        )
+        script = (
+            "model=conformer; topo=ctc; x=dev_clean_2; nj=8; lm=tgmed\n"
+            "cb=default; as=default; nbest=20; lattice_beam=8\n"
+            "rescore_lm=tglarge\n" + body + "\n"
+        )
+        out = subprocess.run(
+            ["bash", "-c", script],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            env={"PATH": f"{stub}:/usr/bin:/bin", "HOME": str(tmp_path)},
+        )
+        assert recorded.is_file(), (out.stdout, out.stderr)
+        argv = recorded.read_text(encoding="utf-8").split("\n")
+        assert "--rescore-arpa" in argv, argv
+        assert "data/local/lm/lm_tglarge.arpa.gz" in argv, argv
+        assert "--nbest" in argv and "20" in argv, argv
+        assert "--lattice-beam" in argv and "8" in argv, argv
+
+    @pytest.mark.skipif(os.name == "nt", reason="needs a POSIX shell")
+    def test_and_nothing_reaches_it_when_no_model_is_named(self, recipe, tmp_path):
+        """
+        The other half, or the test above would pass on a recipe that
+        rescored unconditionally -- which would re-anchor the ledger
+        without anyone asking.
+        """
+        if not self.declares(recipe):
+            pytest.skip(f"{recipe} does not rescore")
+        recorded = tmp_path / "argv"
+        stub = tmp_path / "bin"
+        stub.mkdir()
+        (stub / "python3").write_text(
+            f'#!/bin/sh\nprintf "%s\\n" "$@" >> {recorded}\n', encoding="utf-8"
+        )
+        (stub / "python3").chmod(0o755)
+        (tmp_path / "run").mkdir()
+        (tmp_path / "run" / "align.sh").write_text(
+            "#!/bin/sh\nexit 0\n", encoding="utf-8"
+        )
+        (tmp_path / "run" / "align.sh").chmod(0o755)
+        lines = stage_ten(recipe).splitlines()
+        lines = lines[next(i for i, line in enumerate(lines) if "_opt=" in line) :]
+        body = "\n".join(
+            line
+            for line in lines
+            if not line.strip().startswith("for ") and line.strip() != "done"
+        )
+        script = (
+            "model=conformer; topo=ctc; x=dev_clean_2; nj=8; lm=tgmed\n"
+            "cb=default; as=default; nbest=20; lattice_beam=8\n"
+            "rescore_lm=''\n" + body + "\n"
+        )
+        subprocess.run(
+            ["bash", "-c", script],
+            cwd=tmp_path,
+            capture_output=True,
+            text=True,
+            env={"PATH": f"{stub}:/usr/bin:/bin", "HOME": str(tmp_path)},
+        )
+        argv = recorded.read_text(encoding="utf-8") if recorded.is_file() else ""
+        assert "--rescore-arpa" not in argv, argv
+        assert "--nbest" not in argv, argv
+        assert "--lattice-beam" not in argv, argv
+
+    @pytest.mark.skipif(os.name == "nt", reason="needs a POSIX shell")
+    def test_and_an_empty_one_does_not(self, recipe):
+        """
+        The half that protects the ledger: with no rescoring model the
+        decode must land exactly where the WER gate reads, or the gate
+        skips -- and a skip is how a ledger stops being read at all.
+        """
+        if not self.declares(recipe):
+            pytest.skip(f"{recipe} does not rescore")
+        out = run_tags(recipe, "cb=default; as=default; rescore_lm=''")
+        assert out.returncode == 0, out.stderr
+        assert out.stdout.strip() == "exp/rnnp-ctc/dec_k2_dev_clean_2"

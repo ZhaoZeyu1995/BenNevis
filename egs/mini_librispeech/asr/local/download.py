@@ -336,8 +336,10 @@ def main(argv: Optional[List[str]] = None) -> int:
         metavar="SUFFIX",
         help="which n-gram models to fetch, by the suffix the recipe "
         "decodes with. tgsmall is 20MiB and tgmed 40MiB; tglarge is "
-        "731MiB and exceeds a 16GiB runner, so it is available and not "
-        "usable.",
+        "731MiB and cannot be composed into a decoding graph on a 16GiB "
+        "runner -- it can be *rescored* against, which reads the n-grams "
+        "the hypotheses ask for and composes nothing, so the recipe's "
+        "`--rescore_lm` asks for it here.",
     )
     parser.add_argument(
         "--all-lms",

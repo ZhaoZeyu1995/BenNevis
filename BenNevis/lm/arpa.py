@@ -46,9 +46,17 @@ import math
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
-__all__ = ["LOG10_TO_NAT", "NGram", "ArpaModel", "read_arpa"]
+__all__ = [
+    "LOG10_TO_NAT",
+    "NGram",
+    "ArpaModel",
+    "needed_ngrams",
+    "read_arpa",
+    "read_arpa_header",
+    "read_arpa_subset",
+]
 
 #: ARPA stores base-ten logarithms; FST weights are negative natural logs.
 #: A weight is therefore `-logprob * LOG10_TO_NAT`.
@@ -108,10 +116,19 @@ class ArpaModel:
 
     entries: Dict[Tuple[str, ...], NGram] = field(default_factory=dict)
     counts: Dict[int, int] = field(default_factory=dict)
+    #: The order to use when `entries` is a **subset** of a file, as
+    #: `read_arpa_subset` returns. The back-off rule truncates a history
+    #: to the model's order, so a subset that happens to hold no trigram
+    #: would otherwise be read as a bigram model and score differently
+    #: from the file it came from. None means "take it from the entries",
+    #: which is right for a whole model and is what `read_arpa` gives.
+    declared_order: Optional[int] = None
 
     @property
     def order(self) -> int:
-        """The highest order present."""
+        """The highest order present, or the one a subset declared."""
+        if self.declared_order is not None:
+            return self.declared_order
         return max((len(key) for key in self.entries), default=0)
 
     def vocabulary(self) -> List[str]:
@@ -240,6 +257,167 @@ def _open(path: Path):
     if str(path).endswith(".gz"):
         return gzip.open(path, "rt", encoding="utf-8", errors="replace")
     return open(path, "r", encoding="utf-8", errors="replace")
+
+
+def read_arpa_header(path: Path) -> Dict[int, int]:
+    """
+    The `\\data\\` section's counts, without reading the body.
+
+    The point is the order: `read_arpa_subset` has to know how long a
+    history the model can use *before* it can work out which n-grams a
+    set of sentences will ask for, and the counts are at the top of the
+    file. A 2.2GB model's header is the first few lines of it.
+
+    Arguments
+    ---------
+    path: Path
+        The file, optionally gzipped.
+
+    Returns
+    -------
+    Dict[int, int]
+        How many n-grams of each order the file declares.
+    """
+    counts: Dict[int, int] = {}
+    with _open(Path(path)) as handle:
+        for raw in handle:
+            line = raw.strip()
+            if not line:
+                continue
+            count = _COUNT_RE.match(line)
+            if count is not None:
+                counts[int(count.group("order"))] = int(count.group("count"))
+                continue
+            section = _SECTION_RE.match(line)
+            if section is not None and section.group("order") is not None:
+                # The first n-gram section: the header is over.
+                break
+    if not counts:
+        raise ValueError(f"{path}: no ngram counts in the header")
+    return counts
+
+
+def needed_ngrams(
+    sentences: Iterable[Sequence[str]], order: int
+) -> Set[Tuple[str, ...]]:
+    """
+    Every n-gram the back-off rule will consult for these sentences.
+
+    **This is what makes rescoring against a model too large to hold
+    affordable.** `logprob` asks for `(history, word)` and, failing that,
+    for each shorter suffix in turn, paying the back-off weight of each
+    history it shortens. So the entries a *fixed set of sentences* can
+    possibly touch are the suffixes of each window and the suffixes of
+    each history -- a few per word, where the model has tens of millions.
+
+    LibriSpeech's unpruned 3-gram is 2.2GB of text; holding it in Python
+    dictionaries is out of the question on a 16GiB runner, let alone
+    eight decoding shards of one. A thousand utterances' worth of n-best
+    hypotheses ask for a few hundred thousand entries.
+
+    Arguments
+    ---------
+    sentences: Iterable[Sequence[str]]
+        The word sequences to be scored, without boundaries.
+    order: int
+        The model's order, which bounds how much history is used.
+
+    Returns
+    -------
+    Set[Tuple[str, ...]]
+        The keys to keep. A superset is harmless; a subset would make a
+        score silently wrong, so this errs by including the whole
+        back-off chain whether or not the file has every link of it.
+    """
+    if order < 1:
+        raise ValueError(f"order must be at least one, got {order}")
+    wanted: Set[Tuple[str, ...]] = set()
+    for sentence in sentences:
+        words = list(sentence) + [EOS]
+        history: Tuple[str, ...] = (BOS,)
+        for word in words:
+            used = history
+            if len(used) >= order:
+                used = used[len(used) - order + 1 :]
+            # Every suffix of the window, because the rule shortens the
+            # history one word at a time until it finds an entry...
+            for start in range(len(used) + 1):
+                wanted.add(used[start:] + (word,))
+                # ...and the back-off weight of each history it leaves,
+                # which lives on the history's *own* entry. Dropping
+                # these reads every back-off as zero, which is a score
+                # that is wrong by a plausible-looking amount.
+                if used[start:]:
+                    wanted.add(used[start:])
+            history = history + (word,)
+    return wanted
+
+
+def read_arpa_subset(path: Path, wanted: Set[Tuple[str, ...]]) -> ArpaModel:
+    """
+    Parse only the entries asked for, streaming the file once.
+
+    The parsing is `read_arpa`'s and deliberately so -- the same section
+    handling, the same whitespace rule, the same field counts -- because
+    two ARPA parsers is how the two come to disagree about a real
+    LibriSpeech file, where the probability is followed by a tab and the
+    words by spaces.
+
+    What it does **not** do is check the body against the header's
+    counts: it keeps a subset on purpose, so that check would always
+    fail. `declared_order` carries the header's order instead, which is
+    the part of it the back-off rule depends on.
+
+    Arguments
+    ---------
+    path: Path
+        The file, optionally gzipped.
+    wanted: Set[Tuple[str, ...]]
+        The keys to keep, from `needed_ngrams`.
+
+    Returns
+    -------
+    ArpaModel
+        A model holding those of `wanted` the file has, with the file's
+        own order declared.
+    """
+    counts = read_arpa_header(Path(path))
+    model = ArpaModel(counts=dict(counts), declared_order=max(counts))
+    order: Optional[int] = None
+    with _open(Path(path)) as handle:
+        for number, raw in enumerate(handle, start=1):
+            line = raw.strip()
+            if not line:
+                continue
+            if _COUNT_RE.match(line) is not None:
+                continue
+            section = _SECTION_RE.match(line)
+            if section is not None:
+                order = (
+                    int(section.group("order"))
+                    if section.group("order") is not None
+                    else None
+                )
+                continue
+            if line.startswith("\\") or order is None:
+                continue
+            fields = line.split()
+            if len(fields) not in (order + 1, order + 2):
+                raise ValueError(
+                    f"{path}:{number}: a {order}-gram needs {order + 1} or "
+                    f"{order + 2} fields, got {len(fields)}: {line!r}"
+                )
+            words = tuple(fields[1 : 1 + order])
+            if words not in wanted:
+                continue
+            model.entries[words] = NGram(
+                words=words,
+                logprob=float(fields[0]),
+                backoff=(
+                    float(fields[order + 1]) if len(fields) == order + 2 else None
+                ),
+            )
+    return model
 
 
 def read_arpa(path: Path) -> ArpaModel:

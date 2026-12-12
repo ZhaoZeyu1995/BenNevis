@@ -1369,6 +1369,8 @@ def decode_archive(
     max_active: int = DEFAULT_MAX_ACTIVE,
     min_active: int = DEFAULT_MIN_ACTIVE,
     report_every: int = 100,
+    lattice_beam: Optional[float] = None,
+    nbest: int = 0,
 ) -> List[Tuple[str, List[str]]]:
     """
     Decode an archive of log probabilities, one utterance at a time.
@@ -1402,13 +1404,44 @@ def decode_archive(
     report_every: int
         Log a line after this many utterances, so a long run can be told
         from a hung one. Zero turns it off.
+    lattice_beam: Optional[float]
+        See `ViterbiDecoder`. Required for `nbest`, and otherwise of no
+        use here: nothing reads a lattice this function does not keep.
+    nbest: int
+        How many alternatives to keep per utterance. Zero -- the default
+        -- keeps none and returns the search's own answer; anything else
+        returns the **alternatives instead of the words**, as
+        `(cost, words)` lists cheapest first, for a caller that means to
+        choose between them.
+
+        **The caller rather than this function, because of memory.** A
+        rescoring pass has to read its model after the last utterance is
+        decoded, since only then does it know which n-grams it will be
+        asked about -- and doing that inside each shard would read the
+        model eight times and hold eight slices of it, plus eight copies
+        of the grammar the subtraction needs. Both fit once. The shards
+        therefore hand their alternatives back and the parent decides.
 
     Returns
     -------
     List[Tuple[str, List[str]]]
         Utterance id and its words, in archive order -- which the recipe
-        relies on, since it merges this against `ref.wrd.trn` by position.
+        relies on, since it merges this against `ref.wrd.trn` by
+        position. With `nbest` set, utterance id and its `(cost, words)`
+        alternatives instead, in the same order.
+
+    Raises
+    ------
+    ValueError
+        If `nbest` is asked for without a `lattice_beam`: there would be
+        no alternatives to return, and silently giving back the one-best
+        would report a rescoring that did not happen.
     """
+    if nbest and lattice_beam is None:
+        raise ValueError(
+            "nbest needs a lattice_beam, or there are no alternatives to "
+            "choose between"
+        )
     decoder = ViterbiDecoder(
         graph,
         beam=beam,
@@ -1416,8 +1449,10 @@ def decode_archive(
         min_active=min_active,
         acoustic_scale=acoustic_scale,
         closure_beam=closure_beam,
+        lattice_beam=lattice_beam,
     )
     results: List[Tuple[str, List[str]]] = []
+    alternatives: List[Tuple[str, List[Tuple[float, List[str]]]]] = []
     for uttid, scores in utterances:
         if scores.dim() != 2:
             raise ValueError(
@@ -1425,6 +1460,25 @@ def decode_archive(
             )
         ids = decoder.decode(scores)
         results.append((uttid, [idx2word[i] for i in ids if i in idx2word]))
+        if nbest and decoder.lattice is not None:
+            alternatives.append(
+                (
+                    uttid,
+                    [
+                        (cost, [idx2word[i] for i in words if i in idx2word])
+                        for cost, words in decoder.lattice.prune(lattice_beam).nbest(
+                            nbest
+                        )
+                    ],
+                )
+            )
+        elif nbest:
+            # No lattice means the search returned nothing for this
+            # utterance, and an empty alternative list is the honest
+            # record of that -- a caller choosing between alternatives
+            # then has an empty list to recognise rather than a missing
+            # utterance to wonder about.
+            alternatives.append((uttid, []))
         if report_every and len(results) % report_every == 0:
             counters = decoder.counters
             logging.info(
@@ -1434,7 +1488,7 @@ def decode_archive(
                 counters["emitting"] / max(counters["frames"], 1),
                 counters["non_emitting"] / max(counters["frames"], 1),
             )
-    return results
+    return alternatives if nbest else results
 
 
 def decode_shards(
@@ -1446,6 +1500,8 @@ def decode_shards(
     closure_beam: Optional[float] = None,
     max_active: int = DEFAULT_MAX_ACTIVE,
     min_active: int = DEFAULT_MIN_ACTIVE,
+    lattice_beam: Optional[float] = None,
+    nbest: int = 0,
 ) -> List[Tuple[str, List[str]]]:
     """
     Decode several shards of an archive at once, one process each.
@@ -1495,6 +1551,13 @@ def decode_shards(
         See `ViterbiDecoder`.
     min_active: int
         See `ViterbiDecoder`.
+    lattice_beam: Optional[float]
+        See `ViterbiDecoder`.
+    nbest: int
+        See `decode_archive`. Each shard returns its alternatives and
+        they are concatenated like any other payload, so the parent --
+        which is the only process that should read a large language
+        model -- gets all of them.
 
     Returns
     -------
@@ -1515,6 +1578,8 @@ def decode_shards(
         closure_beam=closure_beam,
         max_active=max_active,
         min_active=min_active,
+        lattice_beam=lattice_beam,
+        nbest=nbest,
     )
     if len(shards) == 1:
         return decode_archive(graph, shards[0](), idx2word, **search)
