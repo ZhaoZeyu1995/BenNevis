@@ -2123,8 +2123,11 @@ of a different model, *and* the architecture it stood in for scores
 grammar -- 3.60 points, where the 60-epoch run gave 3.45 on `tgsmall`.
 **The two agree on the size of the win to 0.15 points while sharing no
 decode and no grammar**, which is what made this a re-anchoring rather
-than a third experiment. `measured_wer` is 30.35, `model` is
-`conformer`, and `max_wer` tightens 36.9 to 33.3.
+than a third experiment. `measured_wer` became 30.35, `model`
+`conformer`, and `max_wer` tightened 36.9 to 33.3. **Both numbers are
+superseded by the 60-epoch re-anchoring below** -- 30.05 and 33.0 --
+and this reading is in `superseded_runs`; what stands is the 3.60
+points, which is the encoder and is why the default moved.
 
 | | rnnp, tgmed | conformer, tgmed |
 | --- | --- | --- |
@@ -2163,13 +2166,32 @@ at 60 epochs, decoded with `tgmed` in CI run 48480845413:
 anchor's 30.35% [6112/20138, 4196 sub, 1579 del, 337 ins]. So forty
 extra epochs cost 0.30 points, 60 word errors, and 80 minutes of GPU
 -- and the deletion column is again where it moves, 1,450 against
-1,579, with substitutions slightly up. **The anchor is deliberately
-not re-anchored on it**: 0.30 points is inside nothing this corpus has
-measured as its own training spread, mini-librispeech's spread under
-the dropout fix being **unmeasured** by this file's own admission, and
-a cheaper schedule adopted on one reading is the shape yesno's fourth
-reading refused. What it does settle is that the 100-epoch default is
-not buying anything, which is the question the entry above left open.
+1,579, with substitutions slightly up. What it settles is that the
+100-epoch default is not buying anything, which is the question the
+entry above left open.
+**And the ledger anchors on it now, on the author's decision rather
+than on new evidence.** This entry read "the anchor is deliberately not
+re-anchored on it", on the grounds that 0.30 points is inside nothing
+this corpus has measured as its own training spread and that a cheaper
+schedule adopted on one reading is the shape yesno's fourth reading
+refused. **That reasoning is unchanged and the decision went the other
+way**, because a ledger anchors on what the recipe produces and the
+recipe's schedule is 60 epochs: the argument for waiting was an
+argument about evidence, and what the anchor is *for* is not a
+question evidence settles. So `measured_wer` is 30.05, `max_wer`
+tightens 33.3 to **33.0** -- the same 2.95 points of allowance over a
+better anchor, not a gate sized to a spread -- and the two 30.35%
+readings move to `superseded_runs`, which is where a reading goes when
+it is superseded by a schedule rather than by a defect.
+**What did arrive with it is a spread, and it is one word.** Two
+further decode-only readings of this same checkpoint, runs 48913923284
+and 48919620730, both read **30.06%** on an AMD EPYC 9V74 against this
+30.05% on an Intel Xeon 6973P-C -- so three readings of one `best.pt`
+span 0.01 points, and the old `spread` of 0.00 was itself two AMD
+readings. Training variation on the conformer is still **unmeasured**,
+every conformer reading in that file being a decode of a fixed
+checkpoint, and that is the thing that could tighten `max_wer`
+honestly.
 
 **And the topology zoo's first three readings are in, with the
 validation losses in exactly the opposite order.** Conformer, 60
@@ -2201,7 +2223,7 @@ across all three. On this corpus that is the whole of the gap, which
 is the tenth checkpoint set on which a deletion count is what
 separates two systems.
 **Neither MMI figure is a ledger candidate and the ledger is right to
-have refused them**: `max_wer` is 33.3 and both runs report `failure`
+have refused them**: `max_wer` is 33.0 and both runs report `failure`
 for that reason, which is the gate working. `tests/golden/wer/` holds
 `ctc` alone, and a topology absent from it is **unmeasured rather than
 passing** -- these three readings are recorded here precisely so that
@@ -2275,7 +2297,7 @@ resolution of one word error on a corpus whose grammar admits eight
 words; they say the topologies are *implemented*, which is what they
 were written for, and nothing about which is any good.
 **None of the seven is a ledger candidate, and all seven runs report
-`failure` correctly**: `max_wer` is 33.3 and every one is above it.
+`failure` correctly**: `max_wer` is 33.0 and every one is above it.
 `tests/golden/wer/` holds `ctc` alone and should, since a topology
 absent from it is unmeasured rather than passing -- these readings
 live here so that stays true while the numbers exist.
@@ -2406,7 +2428,7 @@ even where it is not on the method:
 | Kaldi `mono` | 49.18% | 9,903 |
 | **BenNevis `ctc` + rnnp, tuned** | **35.22%** | **7,092** |
 | the same, `tgmed` | **33.95%** | **6,836** |
-| **the conformer**, `tgmed` -- **the default now** | **30.35%** | **6,112** |
+| **the conformer**, `tgmed` -- **the default now** | **30.05%** | **6,052** |
 | Kaldi `tri3b`, LDA+MLLT+SAT with fMLLR | 18.10% | 3,645 |
 | Kaldi `chain` TDNN 1j/1k | 10.6 to 10.8% | ~2,160 |
 | Kaldi `chain` TDNN 1k, `tglarge` | 7.17% | -- |
@@ -2416,9 +2438,9 @@ why the column heading stays `tgsmall` although the recipe no longer
 defaults to it.** Kaldi's `mono`, `tri3b` and chain figures are all
 `tgsmall`, so putting our `tgmed` reading beside them would claim 1.27
 points of progress that is a larger grammar rather than a better
-acoustic model. The ledger anchors at 33.95% because that is what the
-recipe now produces; this table compares methods, and the two wants
-differ.
+acoustic model. The ledger anchors at 30.05% because that is what the
+recipe now produces -- 60 epochs of the conformer, decoded with
+`tgmed`; this table compares methods, and the two wants differ.
 
 Kaldi's figures are from its recipes' own comment blocks and may lag its
 master, but they are the right order. **So we beat the monophone GMM by
@@ -5457,7 +5479,8 @@ cannot be asserted in tier 1b and the failure modes can.
   than an argument.** Run 48415011492 decoded mini-librispeech with
   **22 OpenFST binaries and `decode-faster` replaced by stubs that log
   and exit 1**, at the paths `readlink -f` resolves inside the image,
-  and scored **30.35%** -- the ledger anchor to the digit, 4,196
+  and scored **30.35%** -- the ledger anchor of the day to the digit,
+  since superseded by the 60-epoch reading at 30.05%, 4,196
   substitutions, 1,579 deletions, 337 insertions -- then aligned all
   1,089 utterances. `.github/shadow-openfst.sh` refuses if it shadowed
   nothing, so a run that found no binaries cannot read as a pass, and
