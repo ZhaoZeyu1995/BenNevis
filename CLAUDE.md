@@ -1708,8 +1708,43 @@ success looks like here: of the 1,089 per-utterance likelihoods
 `decode-faster` prints, **100 still differ**, at a median of 1e-6 --
 the printing resolution -- and a maximum of 9.2e-05, against *all* 323
 comparable utterances shifting at a median of 6.71e-03 before. Two
-orders of magnitude smaller, and it moves no word. The overall figure
-is -0.537919 over an identical 37,597 frames in both.
+orders of magnitude smaller, and **within one vendor** it moves no
+word. The overall figure is -0.537919 over an identical 37,597 frames
+in both.
+**That claim is narrowed now, and crossing the vendors moves exactly
+one word.** Both runs above were AMD -- an EPYC 7763 and an EPYC 9V74
+-- so "it moves no word" was established within one vendor and read as
+though it held across processors generally. Three decode-only readings
+of the 60-epoch conformer, one published checkpoint, the same `tgmed`
+grammar and the same decoder:
+
+| run | code | CPU | WER | errors | sub / del / ins |
+| --- | --- | --- | --- | --- | --- |
+| 48480845413 | pre-#208, two invocations | **Intel** Xeon 6973P-C | 30.05% | 6,052 | 4,255 / 1,450 / 347 |
+| 48913923284 | master, **one invocation** | AMD EPYC 9V74 | 30.06% | 6,053 | 4,256 / 1,450 / 347 |
+| 48919620730 | pre-#208, two invocations | AMD EPYC 9V74 | **30.06%** | 6,053 | 4,256 / 1,450 / 347 |
+
+So one substitution of 20,138 moves between Intel and AMD, with the
+deletions and insertions untouched -- which is the residual above, a
+median of 1e-6 and a maximum of 9.2e-05, shown to be just able to flip
+a word. **The honest statement is "it moves no word within one
+vendor", and across vendors a reading carries about plus or minus one.**
+**The third run is a control and is the reason any of this is
+attributable.** #208 collapsed the decode job's two `run.sh`
+invocations into one, and the first reading of the collapsed job came
+out one word from the figure on record -- so the refactor was the
+obvious suspect. Holding the code old and the processor the same
+reproduces the collapsed job's four numbers to the digit, which
+exonerates the collapse outright. That is this file's own rule twice
+over: *a difference between two runs is not evidence about what
+changed between them until the same run has been repeated*, and a
+ratio or a residual is only attributable once something is held still.
+**It bears on the topology zoo's eight readings**, which were each
+taken on whichever runner the dispatch landed on, so each carries that
+same plus or minus one word. It changes no conclusion there -- the gaps
+are 9.9 to 23.8 points and the ends are 23.8 apart -- but the `ctc`
+row's 30.05% is an Intel reading rather than a constant, and the two
+AMD readings of that same checkpoint are 30.06%.
 **A decode-only pair cannot measure what the old readings measured, and
 the ledger says so rather than papering over it.** `measured_wer` is
 re-anchored to 46.56% and the three dropout-on readings move to
