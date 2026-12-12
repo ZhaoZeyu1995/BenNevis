@@ -50,6 +50,19 @@ on:
           43,263,880 arcs of.
         required: false
         default: ""
+      rescore_lm:
+        description: >-
+          Rescore stage 10's n-best list against a larger model: tgmed or
+          tglarge. Empty by default, which rescores nothing. This is the
+          only way tglarge can be used at all -- composing the unpruned
+          3-gram into a TLG exceeds a 16GiB runner, while rescoring reads
+          only the n-grams the hypotheses ask for and composes nothing.
+          Kaldi's own chain figures on this corpus go 10.64% with tgsmall
+          to 7.17% with tglarge, so the grammar is worth a third of its
+          errors. Setting this makes stage 0 fetch that model as well,
+          731MiB for tglarge, and makes stage 10 keep a lattice.
+        required: false
+        default: ""
       acoustic_scales:
         description: >-
           Acoustic scales for stage 10, space separated, e.g.
@@ -154,6 +167,12 @@ env:
   CLOSURE_BEAMS: ${{ github.event.inputs.closure_beams || '' }}
   ACOUSTIC_SCALES: ${{ github.event.inputs.acoustic_scales || '' }}
   LM: ${{ github.event.inputs.lm || '' }}
+  # Beside LM for the reason the comment below gives, and separate from
+  # it because the two grammars are different objects: LM is what the
+  # graph is *composed* from and this is what the hypotheses are
+  # *rescored* against. Pointing both at one model is legitimate and
+  # measures nothing.
+  RESCORE_LM: ${{ github.event.inputs.rescore_lm || '' }}
   # Beside LM because the capture arguments interpolate both, and a
   # step-level copy would not be in scope where they are built.
   MODEL: ${{ github.event.inputs.model || '' }}
@@ -896,6 +915,15 @@ jobs:
             egs/mini_librispeech/asr)
               if [ -n "${LM}" ]; then
                 opts+=(--lm "${LM}")
+              fi
+              # **Stage 0 reads this too**, which is why it is passed to
+              # the one invocation rather than to the decode alone: the
+              # rescoring model has to be fetched, and a flag that
+              # reached only the decode would ask for a file nothing
+              # downloaded. That is the defect class #208 retired, and
+              # the single invocation is what makes it unreachable.
+              if [ -n "${RESCORE_LM}" ]; then
+                opts+=(--rescore_lm "${RESCORE_LM}")
               fi
               opts+=(--kaldi_decode true) ;;
           esac

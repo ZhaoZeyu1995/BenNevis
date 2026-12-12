@@ -92,6 +92,41 @@ acoustic_scales="default"
 # download: a less pruned 3-gram makes a larger `TLG`, and ours is
 # already 43,263,880 arcs at `tgsmall`.
 lm=tgmed
+# **Which model to rescore stage 10's n-best list against, and empty by
+# default.** This is the one way a larger grammar can be used at all:
+# `tglarge` is the unpruned 3-gram, 2.2GB of ARPA text, and composing it
+# into a `TLG` exceeds a 16GiB runner for Kaldi's `fstdeterminizestar`
+# and for our graph build alike. Rescoring never composes it -- it reads
+# the n-grams the hypotheses ask for and nothing else, a few hundred
+# thousand of tens of millions. See `BenNevis.lm.arpa.needed_ngrams` and
+# `BenNevis.decode.rescore`.
+#
+# **What it is worth, from Kaldi's own numbers on this corpus.** Its
+# chain TDNN scores 10.64% with `tgsmall` and **7.17%** with `tglarge`:
+# a third of its errors, from the grammar alone, with the acoustic model
+# untouched. Our own `tgsmall` to `tgmed` step was worth 1.27 points on
+# a fixed checkpoint, so the direction is established and the size is
+# not.
+#
+# Empty by default because the ledger anchors at 30.05% without it, and
+# a default that changes the WER is a re-anchoring rather than a knob --
+# the order `--lm` and `--speed_perturb` were both taken in: measure,
+# re-anchor, then change the default. Setting it also makes stage 0
+# fetch that model, which for `tglarge` is 731MiB.
+rescore_lm=""
+# How many distinct word sequences to rescore per utterance. Distinct
+# *sequences* and not paths: under a CTC topology one sentence is
+# spelled by astronomically many token paths, so a list of paths would
+# hold one sentence over and over. Twenty is the order of magnitude
+# n-best rescoring is usually done at, and the cost is the enumeration
+# rather than the model.
+nbest=20
+# How far above each generation's best cost a losing arc is kept, which
+# is what makes alternatives exist at all. Separate from `--beam`
+# because it bounds what the search must *remember* rather than what it
+# must consider, and that is the one that costs memory per frame; Kaldi
+# sets its own below its beam for the same reason, 8 against 13.
+lattice_beam=8
 # **Whether to run Kaldi's decoding lane at all, and it is off now.**
 # Stage 4's `format_lm.sh` and `prepare_graph.sh` build `G.fst` and
 # `TLG.fst` with OpenFST, and stage 7's `decode_faster.sh` is Kaldi's
@@ -251,8 +286,12 @@ if want_stage 0; then
     # 759MB are over three hours. `--lms ${lm}` fetches 40MiB for tgmed
     # and 20MiB for tgsmall, so the choice costs what it is worth.
     # shellcheck disable=SC2086
+    # `${rescore_lm}` is unquoted so that an empty one asks for
+    # nothing: with it set, stage 10 needs that model on disc as well,
+    # and discovering it is missing after a twenty-minute decode is the
+    # avoidable half of this.
     local/download.py --corpus ${corpus} --data-url ${data_url} \
-        --lm-url ${lm_url} --lm-dir data/local/lm --lms ${lm} \
+        --lm-url ${lm_url} --lm-dir data/local/lm --lms ${lm} ${rescore_lm} \
         --parts dev-clean-2 train-clean-5 || exit 1;
 fi
 
@@ -552,7 +591,22 @@ if want_stage 10; then
                         as_tag="_as${as}"
                         as_dir="${as}"
                     fi
-                    out="exp/${model}-${topo}/dec_k2_${x}${cb_tag}${as_tag}"
+                    # The rescoring flags travel together or not at
+                    # all: `--rescore-arpa` without the other two is
+                    # refused by `decode_k2.py`, which is the right
+                    # place for it -- but refused *there* means after
+                    # the graph is built, so passing them as one group
+                    # is what keeps that unreachable.
+                    rs_opt=""
+                    rs_tag=""
+                    if [ -n "${rescore_lm}" ]; then
+                        rs_opt="--rescore-arpa"
+                        rs_opt="${rs_opt} data/local/lm/lm_${rescore_lm}.arpa.gz"
+                        rs_opt="${rs_opt} --nbest ${nbest}"
+                        rs_opt="${rs_opt} --lattice-beam ${lattice_beam}"
+                        rs_tag="_rs${rescore_lm}"
+                    fi
+                    out="exp/${model}-${topo}/dec_k2_${x}${cb_tag}${as_tag}${rs_tag}"
                     echo "$0: stage 10: k2 decode, closure beam ${cb}, acoustic scale ${as}"
                     # **Stage 3's language directory, not stage 4's, and
                     # that is goal 2 rather than tidiness.** This read
@@ -583,6 +637,7 @@ if want_stage 10; then
                         --position_dependent_phones \
                         ${cb_opt} \
                         ${as_opt} \
+                        ${rs_opt} \
                         || { echo "$0: decode_k2.py failed for ${topo}/${x} at closure beam ${cb}, acoustic scale ${as}" >&2; exit 1; }
                     # **The alignment of our own hypothesis, here rather
                     # than in stage 9.** #191 put it in stage 9, which
