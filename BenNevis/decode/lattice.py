@@ -67,7 +67,7 @@ Authors:
 """
 
 from dataclasses import dataclass
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import torch
 
@@ -300,27 +300,36 @@ class Lattice:
             links.append(link.select(keep))
         return Lattice(self.graph, links, self.sizes, self.costs, self.final)
 
-    def _by_parent(self) -> List[Tuple[torch.Tensor, torch.Tensor]]:
+    def _by_parent(self) -> List[Tuple[List[int], List[int]]]:
         """
         Each generation's links grouped by the token they leave.
 
         Row splits over the *previous* layer, so expanding a node is a
         slice rather than a search -- the same compressed-sparse-row
         shape the graph itself is held in.
+
+        **Returned as Python lists, deliberately.** The enumeration
+        reads one link at a time, and `tensor[i]` builds a tensor to
+        answer with: microseconds against the tens of nanoseconds a list
+        index costs. This project has recorded that cost twice from the
+        other direction -- the graph probe's `tolist()` turned out to be
+        a 20x *speed* fix as well as a memory one, and "a cost
+        attributed to an algorithm was in the marshalling around it" --
+        so the conversion is paid once per generation rather than once
+        per pop.
         """
         grouped = []
         previous = 1
-        for link in self.links:
+        for index, link in enumerate(self.links):
             if len(link):
-                order = torch.argsort(link.parent.long(), stable=True)
+                order = torch.argsort(link.parent.long(), stable=True).tolist()
                 counts = torch.bincount(link.parent.long(), minlength=previous)
+                splits = [0] + torch.cumsum(counts, 0).tolist()
             else:
-                order = torch.zeros(0, dtype=torch.int64)
-                counts = torch.zeros(previous, dtype=torch.int64)
-            splits = torch.zeros(previous + 1, dtype=torch.int64)
-            torch.cumsum(counts, 0, out=splits[1:])
+                order = []
+                splits = [0] * (previous + 1)
             grouped.append((order, splits))
-            previous = len(self.costs[len(grouped) - 1])
+            previous = self.sizes[index]
         return grouped
 
     def nbest(
@@ -368,17 +377,40 @@ class Lattice:
             raise ValueError(f"count must be at least one, got {count}")
         if not self.sizes:
             return []
-        backward = self.backward_costs()
+        backward = [layer.tolist() for layer in self.backward_costs()]
         grouped = self._by_parent()
+        # The link arrays, once, for the reason `_by_parent` gives.
+        flat = [
+            (
+                link.to.tolist(),
+                link.arc.tolist(),
+                link.cost.tolist(),
+                link.non_emitting,
+            )
+            for link in self.links
+        ]
+        # `words_of` indexes the graph's own tensors, so it is that cost
+        # again -- and an arc recurs across pops and across utterances,
+        # which makes it worth remembering.
+        spelling: Dict[Tuple[int, bool], Tuple[int, ...]] = {}
+
+        def words_of(arc: int, non_emitting: bool) -> Tuple[int, ...]:
+            key = (arc, non_emitting)
+            found = spelling.get(key)
+            if found is None:
+                found = tuple(self.graph.words_of(arc, non_emitting))
+                spelling[key] = found
+            return found
+
         last = len(self.sizes) - 1
-        final = self.final_costs()
+        final = self.final_costs().tolist()
         # Each entry is (priority, serial, generation, token, cost, trail),
         # where `trail` is a cons list of word lists -- a tuple rather
         # than a list so that sharing a prefix costs nothing, which
         # matters when a layer count runs into the thousands. The serial
         # keeps the heap total-ordered without ever comparing a trail.
         serial = 0
-        start = float(backward[0].min()) if len(backward) else 0.0
+        start = min(backward[0]) if backward and backward[0] else 0.0
         queue: List[Tuple[float, int, int, int, float, Any]] = []
         # The start layer holds one token and generation 0's links leave
         # it, so the search begins at the single node before any layer.
@@ -399,7 +431,7 @@ class Lattice:
             if not math.isfinite(priority):
                 break
             if generation == last:
-                total = cost + float(final[token])
+                total = cost + final[token]
                 words: List[int] = []
                 node = trail
                 while node is not None:
@@ -412,30 +444,26 @@ class Lattice:
                     found.append((total, words))
                 continue
             nxt = generation + 1
-            link = self.links[nxt]
-            if not len(link):
-                continue
             order, splits = grouped[nxt]
-            lo = int(splits[token])
-            hi = int(splits[token + 1])
+            if not order:
+                continue
+            to_of, arc_of, cost_of, non_emitting = flat[nxt]
             ahead = backward[nxt]
-            for position in order[lo:hi].tolist():
-                to = int(link.to[position])
-                step = cost + float(link.cost[position])
-                which = int(link.arc[position])
-                emitted = (
-                    self.graph.words_of(which, link.non_emitting) if which >= 0 else []
-                )
+            for position in order[splits[token] : splits[token + 1]]:
+                to = to_of[position]
+                step = cost + cost_of[position]
+                which = arc_of[position]
+                emitted = words_of(which, non_emitting) if which >= 0 else ()
                 serial += 1
                 heapq.heappush(
                     queue,
                     (
-                        step + float(ahead[to]),
+                        step + ahead[to],
                         serial,
                         nxt,
                         to,
                         step,
-                        (tuple(emitted), trail) if emitted else trail,
+                        (emitted, trail) if emitted else trail,
                     ),
                 )
         return found

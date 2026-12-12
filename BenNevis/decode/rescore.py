@@ -118,9 +118,9 @@ def graph_weights(
         which should not happen for a hypothesis the graph itself
         produced, so a None is reported rather than treated as zero.
     """
-    from BenNevis.decode.graph import LabelProbe, load_openfst_text
     from BenNevis.decode.pipeline import read_symbol_table
-    from BenNevis.lm import build_fst_text, read_arpa
+    from BenNevis.lm import read_arpa
+    from BenNevis.lm.fst import SentenceProbe, build_arcs, start_state
 
     words = read_symbol_table(Path(lang_dir) / "words.txt")
     if DISAMBIG not in words:
@@ -128,22 +128,30 @@ def graph_weights(
             f"{lang_dir}/words.txt has no {DISAMBIG!r}, so the grammar's "
             f"back-off arcs cannot be told from its word arcs"
         )
-    logging.info("building G from %s to price the hypotheses", arpa)
-    grammar = load_openfst_text(build_fst_text(read_arpa(Path(arpa)), words))
-    probe = LabelProbe(grammar, epsilon=words[DISAMBIG])
+    logging.info("reading %s to price the hypotheses", arpa)
+    # **The arc table rather than a compiled FST, which is the same
+    # grammar and far cheaper to ask.** `build_arcs` is what
+    # `build_fst_text` writes and so what the decoding graph was built
+    # from, and `SentenceProbe` runs `total_weight`'s own search over it
+    # -- the search that is the oracle for the construction. The first
+    # version compiled the text into a k2 `Fsa` and used `LabelProbe`,
+    # which is the probe meant for a 43-million-arc token graph: it
+    # packs three arrays over the whole graph and then searches it, and
+    # CLAUDE.md records it at 0.26s a sequence on `LG`. Twenty thousand
+    # hypotheses at that rate is an hour and a half, in the parent,
+    # after the decode -- so the measurement this module exists for
+    # could not be taken at all.
+    arcs, finals, state_of = build_arcs(read_arpa(Path(arpa)), words)
+    probe = SentenceProbe(arcs, finals, words, start_state(state_of))
     answers: Dict[Tuple[str, ...], Optional[float]] = {}
     for sequence in sequences:
         if sequence in answers:
             continue
-        try:
-            ids = [words[word] for word in sequence]
-        except KeyError:
-            # A hypothesis word outside the table cannot be priced, and
-            # cannot have come from this graph either, so it is reported
-            # rather than scored as though the grammar allowed it.
-            answers[sequence] = None
-            continue
-        answers[sequence] = probe.weight(ids)
+        # A word outside the table comes back None rather than raising:
+        # it cannot be priced, and cannot have come from this graph
+        # either, so it is reported instead of scored as though the
+        # grammar allowed it.
+        answers[sequence] = probe.weight(sequence)
     return answers
 
 
