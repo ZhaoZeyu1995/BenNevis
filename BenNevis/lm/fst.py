@@ -246,6 +246,120 @@ def build_fst_text(
     return "\n".join(lines) + "\n"
 
 
+class SentenceProbe:
+    """
+    The arc table indexed once, so many sentences can be priced.
+
+    `total_weight` groups the arcs by source state on every call, which
+    is O(arcs) -- 5 million of them for mini-librispeech's `tgmed` -- for
+    a search that then visits a few dozen. One question is a reasonable
+    thing to ask that way; **rescoring asks twenty thousand**, one per
+    hypothesis of a thousand utterances, and paying the grouping per
+    question is the shape `LabelProbe` already exists to avoid one level
+    up: "the pack is per graph, not per question".
+
+    The search itself is `total_weight`'s, which is also the oracle the
+    FST construction is checked against -- so this is an index in front
+    of a tested function rather than a second implementation of it.
+
+    Arguments
+    ---------
+    arcs: Sequence[Arc]
+        The arcs, as `build_arcs` returns them.
+    finals: Dict[int, float]
+        The final weights.
+    symbols: Dict[str, int]
+        The word symbol table.
+    start: int
+        `<s>`'s state. Not inferred, for the reason `total_weight`
+        gives: the lowest numbered state is the *unigram* state, and
+        starting there scores every sentence as though it had no
+        beginning -- which a unigram model cannot tell apart, so it
+        would agree on yesno and be wrong everywhere else.
+    disambig: str
+        The symbol labelling back-off arcs, which consume no word.
+    """
+
+    def __init__(
+        self,
+        arcs: Sequence[Arc],
+        finals: Dict[int, float],
+        symbols: Dict[str, int],
+        start: int = 0,
+        disambig: str = DISAMBIG,
+    ) -> None:
+        self.by_source: Dict[int, List[Arc]] = {}
+        for arc in arcs:
+            self.by_source.setdefault(arc[0], []).append(arc)
+        self.finals = finals
+        self.symbols = symbols
+        self.start = start
+        self.disambig_id = symbols[disambig]
+
+    def weight(self, sentence: Iterable[str]) -> Optional[float]:
+        """
+        The least weight the FST gives one word sequence.
+
+        Returns
+        -------
+        Optional[float]
+            The cheapest total, or None if the sentence has no accepting
+            path -- which includes a word the table does not have.
+        """
+        try:
+            words = [self.symbols[word] for word in sentence]
+        except KeyError:
+            return None
+        return _search(
+            self.by_source,
+            self.finals,
+            words,
+            self.start,
+            self.disambig_id,
+        )
+
+
+def _search(
+    by_source: Dict[int, List[Arc]],
+    finals: Dict[int, float],
+    words: Sequence[int],
+    start: int,
+    disambig_id: int,
+) -> Optional[float]:
+    """
+    Dijkstra over (state, words consumed), shared by both entry points.
+
+    Back-off arcs consume nothing, so the search has to allow them
+    without advancing the position -- which is why this is a search
+    rather than a walk, and why a back-off FST can give a sentence a
+    total cheaper than the back-off rule's.
+    """
+    import heapq
+
+    best: Dict[Tuple[int, int], float] = {}
+    queue: List[Tuple[float, int, int]] = [(0.0, start, 0)]
+    answer: Optional[float] = None
+
+    while queue:
+        cost, state, position = heapq.heappop(queue)
+        key = (state, position)
+        if key in best and best[key] <= cost:
+            continue
+        best[key] = cost
+
+        if position == len(words) and state in finals:
+            total = cost + finals[state]
+            answer = total if answer is None else min(answer, total)
+
+        for _, destination, ilabel, _olabel, weight in by_source.get(state, []):
+            if ilabel == disambig_id:
+                heapq.heappush(queue, (cost + weight, destination, position))
+            elif position < len(words) and ilabel == words[position]:
+                heapq.heappush(queue, (cost + weight, destination, position + 1))
+
+    return answer
+
+
 def total_weight(
     arcs: Sequence[Arc],
     finals: Dict[int, float],
@@ -288,35 +402,6 @@ def total_weight(
     Optional[float]
         The cheapest total, or None if the sentence has no accepting path.
     """
-    disambig_id = symbols[disambig]
-    by_source: Dict[int, List[Arc]] = {}
-    for arc in arcs:
-        by_source.setdefault(arc[0], []).append(arc)
-
-    words = [symbols[word] for word in sentence]
-    # Dijkstra over (state, words consumed). Back-off arcs consume nothing,
-    # so the search has to allow them without advancing the position.
-    import heapq
-
-    best: Dict[Tuple[int, int], float] = {}
-    queue: List[Tuple[float, int, int]] = [(0.0, start, 0)]
-    answer: Optional[float] = None
-
-    while queue:
-        cost, state, position = heapq.heappop(queue)
-        key = (state, position)
-        if key in best and best[key] <= cost:
-            continue
-        best[key] = cost
-
-        if position == len(words) and state in finals:
-            total = cost + finals[state]
-            answer = total if answer is None else min(answer, total)
-
-        for _, destination, ilabel, _olabel, weight in by_source.get(state, []):
-            if ilabel == disambig_id:
-                heapq.heappush(queue, (cost + weight, destination, position))
-            elif position < len(words) and ilabel == words[position]:
-                heapq.heappush(queue, (cost + weight, destination, position + 1))
-
-    return answer
+    # One question, so the grouping is paid here; `SentenceProbe` is the
+    # form to use for many, and both run the same search.
+    return SentenceProbe(arcs, finals, symbols, start, disambig).weight(sentence)
