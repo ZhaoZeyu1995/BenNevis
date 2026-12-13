@@ -4046,6 +4046,43 @@ cannot be asserted in tier 1b and the failure modes can.
   measurement to prefer over all of this remains the GPU lane, where
   Kaggle's two T4s did 4.8 minutes an epoch against 20 to 36 on four CPU
   cores, verified equivalent to 0.0008 of final validation loss.
+  **And the probe was measuring the wrong encoder, so the figures
+  above describe a model this recipe no longer trains.**
+  `egs/mini_librispeech/asr/run.sh` declares `model=conformer` and
+  passes it as a Hydra override, while `conf/config.yaml`'s `defaults:`
+  still names `rnnp` -- and `read_model_conf` took Hydra's. So the probe
+  built a **BLSTM** and reported it as "the recipe's own encoder", which
+  is the one thing its own docstring promised it could not do: "a probe
+  measuring a shape the recipe does not train would be worse than no
+  probe", defeated by reading the wrong authority rather than by
+  hardcoding anything. Measured after the fix on one machine at the same
+  1,185 frames, batch 2: the conformer's whole step is **325.8ms**
+  against the `rnnp`'s **2,825.6ms**, which is **8.7x**.
+  **The test that should have caught it re-derived Hydra's default and
+  checked the probe agreed with it**, so it confirmed the probe was
+  consistent with the wrong authority -- *reading a value out of a
+  script is not evidence that the script uses it*, this file's own
+  most-repeated lesson, arriving in the test written to prevent exactly
+  this. The replacement compares the two authorities against each other,
+  and two mutations fail it.
+  **What that does to the arithmetic is large and not yet remeasured.**
+  Every CPU epoch cost in this file -- 20.1 to 76 minutes, the 3.8x
+  runner spread, "a CI runner can no longer train this recipe", the
+  conclusion that 60 epochs is 20 to 76 hours -- is an `rnnp` reading.
+  At 8.7x the conformer's epoch would be 2.3 to 8.7 minutes on those
+  same runners, so sixty epochs is 2.3 to 8.7 hours against a
+  330-minute ceiling: it might fit at the fast end and not at the slow
+  one. **That is arithmetic from one laptop's ratio and not a reading**,
+  and `train-probe.yml` now measures the right encoder, so the thing to
+  do is dispatch it rather than believe this paragraph.
+  **The feature width's name is the model's to choose**, which is the
+  second half of the fix: `rnnp` calls it `idim` and the conformer
+  `n_mels`, so setting `idim` unconditionally hands the conformer an
+  argument it does not take -- the same aliasing that made the
+  input-width guard become `resolve_input_width` after
+  `TransformerModel` carried an unchecked literal 80 under the second
+  name.
+
   **And that whole measurement is a CPU measurement, which is worth
   stating because the conclusion drawn from it does not transfer.**
   "The encoder is nearly all of it, so anything that does not touch the
@@ -4114,6 +4151,69 @@ cannot be asserted in tier 1b and the failure modes can.
   chosen by. A speed change that moves it is a re-anchoring and not an
   optimisation, which is the same line `--lm` and SpecAugment were taken
   on.
+  **All three were measured on the hardware and bought nothing.**
+  Three epochs of the conformer on two T4s, pinned either side of the
+  change -- `4201588` against `587bdf2`, same settings, both GPUs:
+
+  | | epoch 1 to 2 | epoch 2 to 3 |
+  | --- | --- | --- |
+  | before | 81s | 79s |
+  | after | 84s | 82s |
+  | a third run, **same commit as after** | 82s | 80s |
+
+  So the spread between runs is about 5% and the change is inside it,
+  in the wrong direction. **The denominator cache alone should have been
+  2.4% of a step by its own measurement and is invisible**, which means
+  the step is dominated by something none of the three touched. The
+  changes are free, exact and leave the code smaller; they are not a
+  speedup, and the entry above that called the first of them "the
+  largest" was arithmetic written before a measurement.
+  **The third run is a control and it is what makes the losses
+  readable.** `after` and `before` differ in their epoch-1 train loss by
+  about 1e-5, which looked like `no_sync` changing a reduction order --
+  reduce-then-accumulate against accumulate-then-reduce, mathematically
+  equal and not bit-equal in float32. The same-commit control differs
+  from `after` by the same magnitude, so **GPU training is not
+  bit-reproducible run to run** and the residual is not attributable to
+  the change. That also narrows a claim this file makes: "training is
+  bit-reproducible across runners" was measured on the **CPU**, where
+  the losses agreed to six decimals; on two T4s two runs of one commit
+  do not. The decode's reproducibility is unaffected -- that is a fixed
+  checkpoint on a CPU.
+  **And the honest statement of the `no_sync` claim is narrower than
+  the PR's.** The tests assert bit-identical gradients on **one rank**,
+  where DDP's reduction is the identity and `no_sync` cannot change
+  anything; across ranks it is mathematically equivalent rather than
+  bit-identical, and this project has no tier with two accelerators to
+  check it on. "Exact" was the wrong word for the multi-rank case.
+  **`tools/profile/train_step_probe.py` is the instrument that argument
+  needed**, and it exists because two predictions from the CPU profile
+  were wrong on the same day. It instruments the **shipped**
+  `Trainer._train_batch` by wrapping the methods a step calls --
+  `_compute_loss`, the encoder's forward, `get_num_graph`,
+  `get_den_graph`, `get_dense_fsa`, `compute`, the optimiser's step,
+  `clip_grad_norm_`, `_mean_over_ranks`, and `Tensor.backward`, which
+  has no seam on the trainer at all -- and prints the phases beside the
+  step with the **unaccounted residual stated**. A phase table that does
+  not add up to the step is a probe lying about the step, which is what
+  the first version did: it listed `backward` and `optimiser` as phases
+  and wrapped neither, and reported 74% unaccounted on its first run.
+  It now accounts for 99.8%. `forward` contains the five phases nested
+  under it, so only the top-level ones are summed -- adding a nested
+  phase would make the residual negative, which is a subtler way of
+  lying about a step than leaving one out.
+  The conformer's step on one laptop CPU at 1,185 frames and batch 2:
+  **325.8ms total, 174.7 forward of which 173.6 is the encoder, 147.9
+  backward, 2.4 optimiser, and 1.1ms for the whole graph and loss
+  path** -- `num_graph` 0.345, `dense_fsa` 0.125, `intersect` 0.584. So
+  on the CPU the loss really is rounding error, and the thing to notice
+  is the comparison with the accelerator: a T4 runs this step in about
+  181ms, which is **1.8x a laptop CPU** on a workload a T4 should win by
+  an order of magnitude. At 2.5 utterances a batch the GPU is latency
+  bound rather than compute bound, which is the first direct evidence
+  that `max_sum_dur` rather than any arithmetic in the step is what
+  binds the training lane.
+
   **`persistent_workers` was considered and refused**, which is worth
   recording because it is the obvious next line in the dataloader and it
   is not free here. The workers would keep their own glibc heaps across

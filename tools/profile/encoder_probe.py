@@ -75,6 +75,7 @@ import contextlib
 import importlib
 import json
 import platform
+import re
 import sys
 import time
 from pathlib import Path
@@ -127,7 +128,43 @@ def mib(value: Optional[int]) -> Optional[int]:
     return round(value / 2**20)
 
 
-def read_model_conf(recipe: Path) -> Dict[str, Any]:
+def recipe_model(recipe: Path) -> Optional[str]:
+    """
+    The model a recipe trains by default, read from `run.sh`.
+
+    **The recipe's default and Hydra's are different things, and they
+    disagree today.** `egs/mini_librispeech/asr/run.sh` declares
+    `model=conformer` and passes it as an override, while
+    `conf/config.yaml`'s `defaults:` still names `rnnp` -- so a probe
+    taking the Hydra default built a **BLSTM** while this recipe has
+    trained a conformer since the re-anchoring, and reported it as "the
+    recipe's own encoder". The figures that came of it are in CLAUDE.md
+    as though they described the model being trained: 1,416ms a step,
+    and the conclusion that the encoder is nearly a whole epoch.
+    That is this file's own stated reason for reading the config rather
+    than restating it -- "a probe measuring a shape the recipe does not
+    train would be worse than no probe" -- defeated by reading the
+    *wrong* authority rather than by hardcoding anything.
+
+    Arguments
+    ---------
+    recipe: Path
+        The recipe directory.
+
+    Returns
+    -------
+    model: Optional[str]
+        The `model=` default in `run.sh`, or None where the recipe has
+        no such variable, in which case Hydra's default is the answer.
+    """
+    script = recipe / "run.sh"
+    if not script.is_file():
+        return None
+    found = re.search(r"^model=(\S+)", script.read_text(), re.M)
+    return found.group(1) if found else None
+
+
+def read_model_conf(recipe: Path, model: Optional[str] = None) -> Dict[str, Any]:
     """
     Read a recipe's model configuration.
 
@@ -140,6 +177,9 @@ def read_model_conf(recipe: Path) -> Dict[str, Any]:
     ---------
     recipe: Path
         The recipe directory, for example `egs/mini_librispeech/asr`.
+    model: Optional[str]
+        A model to read instead of the recipe's default, for measuring
+        one the recipe does not currently train.
 
     Returns
     -------
@@ -150,10 +190,13 @@ def read_model_conf(recipe: Path) -> Dict[str, Any]:
     default = recipe / "conf" / "config.yaml"
     if not default.is_file():
         raise SystemExit(f"{default} does not exist")
-    chosen: Optional[str] = None
-    for entry in yaml.safe_load(default.read_text()).get("defaults", []):
-        if isinstance(entry, dict) and "model" in entry:
-            chosen = entry["model"]
+    # `run.sh` first, because that is what a dispatch runs; Hydra's
+    # default is the fallback for a recipe that declares no `model=`.
+    chosen: Optional[str] = model or recipe_model(recipe)
+    if chosen is None:
+        for entry in yaml.safe_load(default.read_text()).get("defaults", []):
+            if isinstance(entry, dict) and "model" in entry:
+                chosen = entry["model"]
     if chosen is None:
         raise SystemExit(f"{default} names no model in its defaults")
     path = recipe / "conf" / "model" / f"{chosen}.yaml"
@@ -181,7 +224,19 @@ def build_encoder(conf: Dict[str, Any], idim: int, odim: int) -> torch.nn.Module
         The encoder, called as `model(inputs, input_lens)`.
     """
     kwargs = dict(conf.get("kwargs") or {})
-    kwargs["idim"] = idim
+    # **The feature width's name is the model's to choose.** `rnnp` and
+    # the conformer call it `idim` and `n_mels` respectively, for the
+    # same quantity -- which is why the input-width guard became
+    # `resolve_input_width`, keyed on whichever alias a model declares,
+    # after `TransformerModel` carried an unchecked literal 80 under the
+    # second name. Setting `idim` unconditionally here would hand the
+    # conformer an argument it does not take.
+    for alias in ("idim", "n_mels"):
+        if alias in kwargs:
+            kwargs[alias] = idim
+            break
+    else:
+        kwargs["idim"] = idim
     kwargs["odim"] = odim
     module = importlib.import_module(conf["module"])
     torch.manual_seed(0)
