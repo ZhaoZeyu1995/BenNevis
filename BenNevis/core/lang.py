@@ -52,10 +52,23 @@ import warnings
 import k2
 import torch
 from pathlib import Path
-from typing import List
+from typing import Dict, List, Tuple
 from BenNevis.topos import build as topo_build
 from BenNevis.topos import spec as topo_spec
 from BenNevis.utils.data import read_keys, read_dict
+
+
+#: How many compiled numerator graphs to keep, per device.
+#:
+#: A transcript count is data rather than a constant: mini-librispeech
+#: has 1,519 and 4,557 under speed perturbation, which this covers whole,
+#: while librispeech-960 has some 280,000 -- and an unbounded dictionary
+#: of graphs living on an accelerator is a leak with a cache's name on
+#: it. Past the cap a transcript is rebuilt exactly as it was, so a
+#: corpus larger than this degrades to the old behaviour for the excess
+#: rather than failing. At a few hundred arcs a graph this bounds the
+#: cache to tens of megabytes.
+NUMERATOR_CACHE_LIMIT = 8192
 
 
 class Lang(object):
@@ -105,6 +118,10 @@ class Lang(object):
         load_lexicon: bool = False,
     ):
         self._lang_dir = lang_dir
+        #: Compiled numerator graphs, keyed by `(device, word ids)`. See
+        #: `compile_training_graph`: a transcript's graph never changes,
+        #: and rebuilding it was 27% of a training step on a T4.
+        self._numerator_cache: Dict[Tuple[str, Tuple[int, ...]], k2.Fsa] = {}
         # with <eps> and disambig
         self.words = read_keys(os.path.join(lang_dir, "words.txt"))
         # with <eps> and disambig
@@ -339,6 +356,89 @@ class Lang(object):
         self.topo = self.topo.to(device)
         self.L_inv = self.L_inv.to(device)
 
+        # **A transcript's numerator graph never changes, and this was
+        # rebuilding every one of them on every epoch.** Measured on a
+        # Tesla T4 with `tools/profile/train_step_probe.py`: this
+        # function costs **29.2ms of a 106.6ms training step** at the
+        # recipe's own batch of two, and it is nearly
+        # batch-independent -- 29.2, 29.6, 30.4, 33.4, 37.4ms at batches
+        # 2, 4, 8, 16 and 32 -- so about 28ms of it is fixed cost, the
+        # seven k2 operations below launching on a graph of a few
+        # hundred arcs. At 760 steps an epoch and sixty epochs,
+        # mini-librispeech's 1,519 transcripts were each compiled sixty
+        # times.
+        #
+        # That also corrects this project's standing account of where a
+        # training step goes, which was measured on the CPU: there the
+        # encoder is nearly everything and "the graph loss is rounding
+        # error", while on the T4 the encoder is **11%** of the step and
+        # the graph work -- this plus `intersect_dense` -- is about half.
+        #
+        # **The assembly is exact rather than close**, and that is
+        # checked rather than assumed: a batch built in one call and the
+        # same utterances built singly and joined with
+        # `k2.create_fsa_vec` agree arc for arc and on `aux_labels`, in
+        # `tests/core/test_lang_numerator_cache.py`. Composition acts per
+        # element of an FsaVec, so nothing about a batch is shared
+        # between its members.
+        keys = [(str(device), tuple(words)) for words in word_ids_list]
+
+        # Misses are built in **one** batched call, so a cold epoch costs
+        # what it always did rather than one call an utterance -- and
+        # deduplicated, because a batch can hold the same transcript
+        # twice and building it twice would cost what the cache saves.
+        wanted: List[Tuple[str, Tuple[int, ...]]] = []
+        for key, words in zip(keys, word_ids_list):
+            if key not in self._numerator_cache and key not in wanted:
+                wanted.append(key)
+        fresh: Dict[Tuple[str, Tuple[int, ...]], k2.Fsa] = {}
+        if wanted:
+            built = self._build_training_graph([list(key[1]) for key in wanted], device)
+            for index, key in enumerate(wanted):
+                graph = built[index]
+                fresh[key] = graph
+                # Bounded for the reason the denominator cache is: a
+                # transcript count is data. mini-librispeech has 1,519,
+                # or 4,557 perturbed; librispeech-960 has 280,000, and an
+                # unbounded dictionary of graphs on an accelerator is a
+                # leak with a cache's name on it. Past the cap a
+                # transcript is rebuilt exactly as before, so the only
+                # thing lost is the saving.
+                if len(self._numerator_cache) < NUMERATOR_CACHE_LIMIT:
+                    self._numerator_cache[key] = graph
+
+        pieces = [
+            self._numerator_cache[key] if key in self._numerator_cache else fresh[key]
+            for key in keys
+        ]
+        return k2.create_fsa_vec(pieces)
+
+    def _build_training_graph(
+        self,
+        word_ids_list: List[List[int]],
+        device: torch.device,
+    ) -> k2.Fsa:
+        """
+        The numerator graph for a batch, built rather than looked up.
+
+        This is `compile_training_graph`'s body as it stood before the
+        cache, kept whole and called for the misses -- so the cached path
+        and the uncached one cannot drift into two constructions, and the
+        equivalence test compares one function's two routes rather than
+        two implementations of a graph.
+
+        Arguments
+        ---------
+        word_ids_list: List[List[int]]
+            One list of word ids per utterance.
+        device: torch.device
+            The device to build on.
+
+        Returns
+        -------
+        training_graph: k2.Fsa
+            An FsaVec with one numerator graph per utterance.
+        """
         word_fsa = k2.linear_fsa(word_ids_list, device=device)
         word_fsa_with_self_loop = k2.add_epsilon_self_loops(word_fsa)
         fsa = k2.intersect(

@@ -4307,6 +4307,77 @@ cannot be asserted in tier 1b and the failure modes can.
   that `max_sum_dur` rather than any arithmetic in the step is what
   binds the training lane.
 
+  **And the sweep settled where a GPU step really goes, which is not
+  where this file said.** `tools/profile/train_step_probe.py` on a Tesla
+  T4, the conformer at 1,185 frames, twenty timed steps a size:
+
+  | batch | step | per utterance | speedup | peak |
+  | --- | --- | --- | --- | --- |
+  | **2**, the recipe's own | 106.6 ms | **53.3 ms** | 1.00x | 491 MiB |
+  | 4 | 156.9 | 39.2 | 1.36x | 795 |
+  | 8 | 265.4 | 33.2 | **1.61x** | 1,404 |
+  | 16 | 482.1 | 30.1 | 1.77x | 2,606 |
+  | 32 | 920.4 | 28.8 | 1.85x | 5,004 |
+
+  **Raising the batch is worth about 1.6x at eight and flattens**, not
+  the 3 to 4x predicted here before it was measured -- and **nothing ran
+  out of memory**, batch 32 peaking at 5,004MiB of 15,360, which
+  confirms that "raising the training batch is measured harmful" was
+  about a 16GiB CI runner's stored activations and nothing about an
+  accelerator.
+  **The phase table is the finding.** At the recipe's own batch the step
+  divides as `num_graph` **29.2ms**, `intersect` **21.5ms**, backward
+  40.1ms, **encoder forward 12.1ms**, and 1.4ms for the optimiser, the
+  clip and the reduction together. So the encoder is **11%** of a GPU
+  step and the graph work is about half -- where this file says "the
+  graph loss, the data loader and the optimiser are rounding error, and
+  anything that does not touch the encoder cannot move a training run".
+  That sentence is true of the CPU it was measured on and false of the
+  device that now trains.
+  **It also prices AMP honestly, and against what was claimed for it
+  here.** Mixed precision accelerates the encoder's forward pass; that
+  is 12ms of 107, so halving it is worth about 6% of a step. It was
+  called "the one lever with a mechanism big enough to explain a 10x
+  gap" before this measurement existed, and it is not. It stays
+  implemented and off, and it becomes worth measuring once the graph
+  cost is gone and the encoder is a larger share.
+
+- **The numerator graph is compiled once per transcript now, and it was
+  once per epoch.** `compile_training_graph` is the 29.2ms above, nearly
+  batch-independent -- 29.2 to 37.4ms from batch 2 to 32 -- so some 28ms
+  of it is fixed: seven k2 operations launching on a graph of a few
+  hundred arcs. A transcript's numerator never changes, and
+  mini-librispeech's 1,519 of them were each compiled on all sixty
+  epochs.
+  **The assembly is exact, and that was checked before anything was
+  built.** A batch compiled in one call and the same utterances compiled
+  singly and joined with `k2.create_fsa_vec` agree **arc for arc and on
+  `aux_labels`** -- composition acts per element of an FsaVec, so
+  nothing about a batch is shared between its members. The gate is
+  equality rather than a tolerance, because a numerator decides what the
+  loss *is*: a graph differing by one arc would train a slightly
+  different model and nothing would say so.
+  Three properties are pinned and each fails a mutation. The key carries
+  the **device**, since handing a CUDA step a CPU graph fails inside k2
+  rather than anywhere informative. A batch's misses are built in **one**
+  batched call and **deduplicated**, because a batch can hold one
+  transcript twice and building it twice costs exactly what the cache
+  saves. And the pieces are assembled in **the batch's order**, not the
+  cache's -- a mutation sorting them passes five tests and silently pairs
+  every utterance with another's graph.
+  **Capped at 8,192 per device**, for the reason the denominator cache
+  is: a transcript count is data. This corpus has 1,519, or 4,557
+  perturbed, which the cap covers whole; librispeech-960 has some
+  280,000, and an unbounded dictionary of graphs on an accelerator is a
+  leak with a cache's name on it. Past the cap a transcript is rebuilt
+  exactly as before, so a larger corpus degrades to the old behaviour
+  for the excess rather than failing.
+  **What it is worth is not yet measured**, and the arithmetic to beat
+  is modest: at batch 2 it should take the step from 106.6ms to about
+  79, and with batch 8 the two together are roughly 2x rather than the
+  4x this file was reaching for an hour earlier. The figure wants the
+  probe re-run, not this paragraph.
+
   **`persistent_workers` was considered and refused**, which is worth
   recording because it is the obvious next line in the dataloader and it
   is not free here. The workers would keep their own glibc heaps across
