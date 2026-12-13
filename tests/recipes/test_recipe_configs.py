@@ -258,6 +258,41 @@ class TestTheTrainerConfigs:
 
         assert "warmup_steps" in inspect.signature(Trainer.__init__).parameters
 
+    @pytest.mark.parametrize("path", TRAINER_CONFIGS)
+    def test_mixed_precision_is_declared_so_it_can_be_overridden(self, path):
+        """
+        The same coupling as the warmup, for the same reason: a setting
+        absent from the config cannot be switched on from a recipe at
+        all, however well it is implemented and tested.
+        """
+        with open(path, "r", encoding="utf-8") as handle:
+            config = yaml.safe_load(handle)
+        assert "amp" in config, (
+            f"{path.name} does not declare amp, so Hydra's struct mode "
+            "will refuse trainer.amp=true and no run of this recipe can "
+            "use mixed precision. Declare it, false for none."
+        )
+
+    @pytest.mark.parametrize("path", TRAINER_CONFIGS)
+    def test_mixed_precision_is_off_in_every_recipe(self, path):
+        """
+        Off, because every figure in both ledgers was measured without
+        it: a default that changes the model is a re-anchoring and not a
+        knob, which is the order `--lm`, SpecAugment and speed
+        perturbation were all taken in.
+        """
+        with open(path, "r", encoding="utf-8") as handle:
+            config = yaml.safe_load(handle)
+        assert config["amp"] is False, (
+            f"{path.name} enables amp, which changes what every recipe "
+            "trains; that is a re-anchoring and wants a measurement first"
+        )
+
+    def test_mixed_precision_is_a_parameter_the_trainer_takes(self):
+        from BenNevis.core.trainer import Trainer
+
+        assert "amp" in inspect.signature(Trainer.__init__).parameters
+
     def test_it_found_some_configs(self):
         # The glob is two levels of wildcard; one that matched nothing would
         # parametrise to nothing and pass silently.

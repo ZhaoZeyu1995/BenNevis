@@ -4252,6 +4252,63 @@ cannot be asserted in tier 1b and the failure modes can.
   arena growth that SIGKILLed three mini-librispeech runs. Worth having
   only together with a trim in a worker, which is a different change.
 
+- **Mixed precision exists now, and this file had stated its rule for
+  months before the machinery was written.** "Do not put the k2 graph
+  loss inside `torch.autocast`. FST intersection and score accumulation
+  are numerically delicate; autocast the encoder forward and compute the
+  loss in fp32" described a lane nothing could enter: there was no
+  `autocast` and no `GradScaler` anywhere in the package. That is "a
+  replacement nothing calls is not a replacement" with the replacement
+  missing too, and it is the second thing found this way in two days
+  after `warmup_steps` was unreachable from every recipe.
+  **It is off in all five trainer configs**, and declared at zero effect
+  for the reason the warmup is: Hydra's struct mode refuses
+  `trainer.amp=true` for a key the config does not hold, so a setting
+  absent from the configs cannot be switched on however well it is
+  implemented. Five and not seven, `egs/librispeech/asr{2,3}/conf` being
+  symlinks to asr1's. Off because every figure in both ledgers was
+  measured without it: measure, re-anchor, then change the default.
+  Four decisions in it are not defaults.
+  **The fp32 boundary is an explicit `.float()` rather than a hope about
+  autocast's own fp32 list**, because whether an encoder's last
+  operation upcasts depends on the encoder -- a `log_softmax` does and a
+  bare linear does not -- so relying on it would make the boundary a
+  property of the model rather than of one line. Tested by a model that
+  returns fp16 on any device, which is how a CUDA-only feature's
+  boundary gets checked on a CPU tier at all.
+  **`_predict_batch` is deliberately not autocast.** It writes the
+  posteriors the decoder reads, so fp16 there would move every WER in
+  both ledgers -- and this project has already paid once for a
+  prediction path that silently differed from what was intended, when
+  `F.dropout` left dropout on at decode time for 0.96 points. Inference
+  precision is its own decision at `run/predict.py`. Pinned in both
+  directions: that `_predict_batch` does not autocast and that
+  `_compute_loss` does, because a test that only forbids something
+  passes once the thing it guards has been deleted.
+  **The gradient is unscaled before it is clipped**, which is the one
+  ordering here that fails silently: a clip applied to a scaled gradient
+  compares against a threshold thousands of times the configured one and
+  simply never fires. On this recipe `grad_max_norm` is what makes its
+  learning rate usable at all -- unclipped at 1e-3 the model collapsed to
+  near-all-blank at 94.83% WER -- so a `grad_max_norm` that stopped
+  binding would read as a tuning failure. `unscale_` is therefore called
+  **only** when there is a clip, since `scaler.step` unscales for itself
+  and a second one raises.
+  **fp16 and not bfloat16**, because the free GPU this project measures
+  on is a T4: Turing has fp16 tensor cores and no native bfloat16, so
+  bf16 there is emulated and slower than the fp32 it would replace. That
+  makes `GradScaler` necessary rather than optional. And **CUDA only**:
+  `Trainer` raises on another device rather than running bfloat16 on the
+  CPU, which is slower than fp32, or silently doing nothing on MPS --
+  the explicitly-requested-device rule applied to precision.
+  **The speed is unmeasured and unmeasurable in CI**, no tier having a
+  CUDA device, so what is gated is the wiring: the fp32 boundary, the
+  unscale-then-clip order, one scale update per accumulation group rather
+  than per micro-batch, and the refusal off CUDA. Four mutations fail it.
+  What it is worth on a T4 wants a dispatch, and should be read together
+  with the batch sweep -- a step that is latency bound has little for
+  faster arithmetic to win, so the two measurements are not independent.
+
 - **Progress bars are off when stderr is not a terminal, and every epoch
   logs a line.** `tqdm` writes a fresh line per update off-terminal, so a
   nightly run produced thousands of near-identical lines with no epoch
