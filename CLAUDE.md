@@ -4046,6 +4046,81 @@ cannot be asserted in tier 1b and the failure modes can.
   measurement to prefer over all of this remains the GPU lane, where
   Kaggle's two T4s did 4.8 minutes an epoch against 20 to 36 on four CPU
   cores, verified equivalent to 0.0008 of final validation loss.
+  **And that whole measurement is a CPU measurement, which is worth
+  stating because the conclusion drawn from it does not transfer.**
+  "The encoder is nearly all of it, so anything that does not touch the
+  encoder cannot move a training run" was measured where a forward and
+  backward cost **1,416 ms**; on one T4 the same recipe's whole step
+  costs about **134 ms** -- 894 batches in the ~2.0 minutes an epoch the
+  conformer takes -- so everything the probe called rounding error is
+  two orders of magnitude bigger *relative to the step* there. The same
+  applies to "raising the training batch is measured harmful", which was
+  a 16GiB runner running out of memory for stored activations, not a
+  statement about a 16GB accelerator. **A per-step cost measured on the
+  CPU says nothing about the lane that now does the training.**
+
+- **Three things the training step was paying for and reading nobody,
+  all exact, and the arithmetic of the first is the largest.**
+  **DDP was reducing the gradient on every micro-batch of an
+  accumulation group.** The reducer runs over the gradient buffers as
+  the backward produces them and those buffers hold the running
+  accumulation, so with `accum_grad_steps: 4` every parameter crossed
+  the interconnect four times an update and three of those results were
+  overwritten unread. `torch.nn.parallel.DistributedDataParallel.no_sync`
+  is torch's own documented form of the fix and the gradients it leaves
+  are the ones syncing every time leaves.
+  **The exactness cannot be shown on one rank, and the test says so
+  rather than implying otherwise.** A single-process group reduces with
+  one participant, which is the identity, so `no_sync` cannot change a
+  gradient in any tier this project has -- the claim rests on DDP's
+  contract, and what the tests pin is the regression (the shipped path
+  leaves bit-identically what the old path left) and **when** the sync
+  is held, counted: entered for micro-batches 0, 1 and 2 of a group of
+  four and not for the third, and never at `accum_grad_steps: 1`. Two
+  mutations fail it. Writing "verified" here for a two-rank property
+  checked on one rank would be the invented-reassurance shape this file
+  has caught three times.
+  **The denominator graph was rebuilt once a batch from a topology that
+  never changes.** Measured on `ctc` over mini-librispeech's 364 phones,
+  which is 366 states and **133,590 arcs**: `k2.arc_sort` 1.78ms and
+  `k2.create_fsa_vec` of three copies 2.85ms, so **4.3ms a batch at
+  batch three** -- 3.9 seconds an epoch, about four minutes over the
+  recipe's sixty, and 53,640 identical rebuilds over a run. It is cached
+  per `(batch_size, device)`, and reuse is exact rather than close: the
+  scores carry no gradient, which the function has always asserted, and
+  `k2.intersect_dense` reads the graph without writing to it -- the
+  gradient flows into the dense FSA vector the log probabilities make.
+  Asserted **bit for bit** on real batches, loss and gradient, against a
+  `GraphLoss` whose cache is disabled, rather than at a tolerance that
+  would hide exactly the difference that shows up as a worse model three
+  hours later.
+  **The cache is capped at eight**, because a batch size is data rather
+  than a constant: the duration samplers group similar lengths so this
+  corpus takes a handful of sizes, and a corpus with wider variation
+  would otherwise accumulate one FsaVec per size it ever met at some 2MB
+  a copy -- a leak with a cache's name on it. Past the cap the graph is
+  built as before, so the only thing lost is the saving.
+  **And a one-rank collective is the identity, so it is not performed.**
+  All three of `_train_batch`, `_valid_batch` and `_test_batch` wrote
+  `dist.all_reduce` then `.item()` to average one number over the world;
+  on a single rank that is a collective and the device synchronisation
+  it implies, per batch, for a sum over one process. The guard is one
+  method now rather than three copies, which is how two of three come to
+  differ.
+  **What is deliberately not done is defer the multi-rank reduction.**
+  It would be a real saving and it would change the arithmetic of the
+  loss an epoch reports -- and a validation loss is the ledger's own
+  `training` curve, recorded to six decimals and the signal `best.pt` is
+  chosen by. A speed change that moves it is a re-anchoring and not an
+  optimisation, which is the same line `--lm` and SpecAugment were taken
+  on.
+  **`persistent_workers` was considered and refused**, which is worth
+  recording because it is the obvious next line in the dataloader and it
+  is not free here. The workers would keep their own glibc heaps across
+  epochs and `fit`'s per-epoch `malloc_trim` runs in the main process
+  only -- so it reintroduces, in four child processes, precisely the
+  arena growth that SIGKILLed three mini-librispeech runs. Worth having
+  only together with a trim in a worker, which is a different change.
 
 - **Progress bars are off when stderr is not a terminal, and every epoch
   logs a line.** `tqdm` writes a fresh line per update off-terminal, so a

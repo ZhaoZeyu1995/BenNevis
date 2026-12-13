@@ -13,6 +13,13 @@ from BenNevis.core.lang import Lang
 from BenNevis.utils.platform import graph_loss_device
 
 
+#: How many distinct `(batch_size, device)` denominator graphs to keep.
+#: Eight covers every batch size mini-librispeech's dynamic sampler
+#: produces at `max_sum_dur: 30.0` with room over; see `get_den_graph`
+#: for why it is a cap rather than an unbounded dictionary.
+DEN_CACHE_LIMIT = 8
+
+
 class GraphLoss(torch.nn.Module):
     """
     Graph Loss computation in k2.
@@ -60,6 +67,13 @@ class GraphLoss(torch.nn.Module):
         self.use_den_grad = use_den_grad
         self.output_beam = output_beam
         self.reduction = reduction
+        #: The denominator graph, per `(batch_size, device)`. See
+        #: `get_den_graph`: the topology never changes, so neither does
+        #: this, and it was being rebuilt once a batch.
+        self._den_cache: dict = {}
+        #: The arc-sorted topology, per device, which is the half of
+        #: that rebuild not covered by the key above.
+        self._sorted_topo: dict = {}
 
     def forward(
         self,
@@ -258,12 +272,44 @@ class GraphLoss(torch.nn.Module):
         that so the baseline cannot move. **On CUDA it is still unchecked**
         -- an unsorted graph there is undefined rather than merely slow.
         """
-        # Sorted once on whatever device the topology is on, then moved,
-        # rather than sorted per copy on the target device.
-        topo = k2.arc_sort(self.lang.topo)
-        den_decoding_graph = k2.create_fsa_vec(
-            [topo.to(device) for _ in range(batch_size)]
-        )
+        # **The topology does not change, so neither does this, and it
+        # was being rebuilt on every batch of every epoch.** Measured on
+        # the `ctc` topology over mini-librispeech's 364 phones, which is
+        # 366 states and **133,590 arcs**: `k2.arc_sort` costs 1.78ms and
+        # `k2.create_fsa_vec` of three copies 2.85ms, so a batch of three
+        # paid 4.3ms for an object identical to the one it built last
+        # time -- 3.9 seconds an epoch, and about four minutes over the
+        # recipe's sixty, for nothing. 53,640 identical rebuilds over a
+        # training run.
+        # Reuse is exact rather than approximate: the scores of this
+        # graph carry no gradient, which the assertion below has always
+        # stated, and `k2.intersect_dense` reads it without writing to
+        # it -- the gradient of the loss flows into the dense FSA vector
+        # the log probabilities make. That it is exact is asserted on
+        # real batches rather than argued, in
+        # `tests/core/test_losses.py::TestTheDenominatorGraphIsCached`.
+        key = (batch_size, str(device))
+        cached = self._den_cache.get(key)
+        if cached is not None:
+            return cached
+
+        topo = self._sorted_topo.get(str(device))
+        if topo is None:
+            # Sorted once on whatever device the topology is on, then
+            # moved, rather than sorted per copy on the target device.
+            topo = k2.arc_sort(self.lang.topo).to(device)
+            self._sorted_topo[str(device)] = topo
+        den_decoding_graph = k2.create_fsa_vec([topo for _ in range(batch_size)])
 
         assert den_decoding_graph.requires_grad is False
+        # **Bounded, because a batch size is data rather than a
+        # constant.** The duration samplers group similar lengths, so
+        # mini-librispeech takes a handful of distinct sizes and the
+        # cache holds a handful of graphs -- but a corpus with wider
+        # variation would otherwise accumulate one FsaVec per size it
+        # ever met, at some 2MB a copy here, which is a memory leak with
+        # a cache's name on it. Past the cap the graph is built as it
+        # always was, so the only thing lost is the saving.
+        if len(self._den_cache) < DEN_CACHE_LIMIT:
+            self._den_cache[key] = den_decoding_graph
         return den_decoding_graph
