@@ -444,23 +444,53 @@ def main() -> None:
 
     rows: List[Dict[str, Any]] = []
     for batch in args.batches:
-        row = profile(
-            recipe=args.recipe,
-            lang_dir=args.lang_dir,
-            device=device,
-            batch=batch,
-            frames=args.frames,
-            steps=args.steps,
-            warmup=args.warmup,
-            accum=args.accum_grad_steps,
-        )
+        try:
+            row = profile(
+                recipe=args.recipe,
+                lang_dir=args.lang_dir,
+                device=device,
+                batch=batch,
+                frames=args.frames,
+                steps=args.steps,
+                warmup=args.warmup,
+                accum=args.accum_grad_steps,
+            )
+        except RuntimeError as error:
+            # **A batch that does not fit is a reading, not a crash**, and
+            # the larger ones are not attempted: the next size up is
+            # dearer and a probe that spends its session confirming that
+            # it also does not fit has learned nothing. The same rule
+            # `tools/graph/determinize_probe.py` follows per semiring.
+            if "out of memory" not in str(error).lower():
+                raise
+            rows.append({"batch": batch, "error": "out of memory"})
+            print(json.dumps(rows[-1]), flush=True)
+            if args.json:
+                args.json.write_text(json.dumps(rows, indent=2))
+            if device.type == "cuda":
+                torch.cuda.empty_cache()
+            break
         rows.append(row)
         # Printed and written as each finishes rather than at the end:
         # three measurements in this project have been lost to a job
         # that died with its results only in a log.
-        print(json.dumps(row))
+        print(json.dumps(row), flush=True)
         if args.json:
             args.json.write_text(json.dumps(rows, indent=2))
+
+    # The per-utterance cost is what decides whether a bigger batch is
+    # worth having, and dividing the step by the batch in one's head is
+    # how a 4.4x-for-4x reading gets mistaken for compute scaling.
+    usable = [r for r in rows if "step_ms" in r]
+    if len(usable) > 1:
+        print("\nbatch  step_ms  per_utterance_ms  speedup_per_utterance")
+        base = usable[0]["step_ms"] / usable[0]["batch"]
+        for r in usable:
+            each = r["step_ms"] / r["batch"]
+            print(
+                f"{r['batch']:>5}  {r['step_ms']:>7.1f}  {each:>16.1f}  "
+                f"{base / each:>21.2f}x"
+            )
 
 
 if __name__ == "__main__":
