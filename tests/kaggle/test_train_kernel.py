@@ -1215,3 +1215,129 @@ class TestTheTopologyReachesEveryInvocation:
         assert not any(
             isinstance(node, ast.Return) for node in ast.walk(campaign[0])
         ), "the campaign loop returns early, so one failure loses the rest"
+
+
+class TestTheStepProbePhase:
+    """
+    The probe phase's argv, asserted where the mistake is made.
+
+    **Why the phase exists.** A T4 runs this recipe's training step in
+    about 181ms where a laptop CPU runs it in 326ms -- 1.8x, on a
+    workload an accelerator should win by an order of magnitude -- and at
+    `max_sum_dur: 30.0` a batch holds about 2.5 utterances. So the
+    question is whether the GPU is starved rather than slow, and the
+    answer is a batch sweep read **per utterance** on the real device.
+
+    **Why the argv is tested rather than the result.** The result is a
+    timing. What can go wrong silently is the flags: `--lang-dir`
+    pointing at another topology's directory would profile a different
+    output width and read as a perfectly good measurement, which is the
+    `--compress`-on-the-wrong-side lesson this file already carries -- "a
+    harness that drives an external tool should have its argv asserted
+    wherever the mistake is made, not only in the nightly that pays for
+    it".
+    """
+
+    def test_the_lang_directory_follows_the_topology(self, kernel, monkeypatch):
+        """
+        Compared by path components, never by a slash-spelled suffix.
+
+        The kernel builds this with `os.path.join` and only ever runs on
+        Kaggle's Linux, which is correct -- but the *test* runs on
+        `windows-latest`, where that yields backslashes, and
+        `endswith("data/lang_mmictc")` matched nothing there. CLAUDE.md
+        records this family as having broken tier 1 on Windows four
+        times; this is the fifth, and the first in a test of mine.
+        """
+        import pathlib
+
+        monkeypatch.setattr(kernel, "TOPOS", "mmictc")
+        command = kernel.probe_command("/work/egs/mini_librispeech/asr")
+        index = command.index("--lang-dir")
+        parts = pathlib.PurePath(command[index + 1]).parts
+        assert parts[-2:] == ("data", "lang_mmictc"), command[index + 1]
+
+    def test_it_sweeps_the_configured_batches(self, kernel, monkeypatch):
+        monkeypatch.setattr(kernel, "PROBE_BATCHES", (2, 8))
+        command = kernel.probe_command("/work/recipe")
+        index = command.index("--batches")
+        assert command[index + 1 : index + 3] == ["2", "8"]
+
+    def test_the_first_batch_is_the_recipes_own(self, kernel):
+        """
+        Every later row is a ratio against what is shipped, so the sweep
+        has to start there or there is nothing to divide by.
+        """
+        assert kernel.PROBE_BATCHES[0] == 2, (
+            "the sweep no longer starts at the recipe's own batch size, "
+            "so its per-utterance speedups are against nothing"
+        )
+
+    def test_it_runs_the_probe_that_is_in_the_checkout(self, kernel):
+        # By components again, for the reason the test above gives.
+        import pathlib
+
+        command = kernel.probe_command("/work/recipe")
+        parts = pathlib.PurePath(command[1]).parts
+        assert parts[-3:] == ("tools", "profile", "train_step_probe.py")
+        assert command[1].startswith(kernel.CHECKOUT)
+
+    def test_it_writes_where_kaggle_packages_the_output(self, kernel):
+        # The session's results outlive it only from PUBLISHED, and three
+        # measurements in this project have been lost to a job that died
+        # with its results only in a log.
+        import pathlib
+
+        command = kernel.probe_command("/work/recipe")
+        index = command.index("--json")
+        assert pathlib.PurePath(command[index + 1]).name == "step-cost.json"
+        assert command[index + 1].startswith(kernel.PUBLISHED)
+
+    def test_it_is_off_by_default(self, kernel):
+        assert kernel.PROBE is False
+
+    def test_main_takes_the_probe_instead_of_training(self):
+        """
+        Parsed rather than matched as text, and asserted as a *branch*:
+        a probe phase that ran and then trained anyway would report a
+        sweep and spend the session, which on a two-session-a-day free
+        tier is the expensive kind of correct.
+        """
+        import ast
+        from pathlib import Path
+
+        source = (
+            Path(__file__).resolve().parent.parent.parent
+            / "tools"
+            / "kaggle"
+            / "train.py"
+        ).read_text()
+        tree = ast.parse(source)
+        main = next(
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "main"
+        )
+        guards = [
+            node
+            for node in ast.walk(main)
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.Name)
+            and node.test.id == "PROBE"
+        ]
+        assert guards, "main has no `if PROBE:` branch"
+        # **The branch's own body, not anything nested in it.** The first
+        # version of this walked the whole subtree and so counted the
+        # `return 1` of the inner failure check -- which is present
+        # whether or not the success path returns, so a mutation that
+        # profiled and *then* trained passed it. A test that cannot fail
+        # is this repository's most-repeated defect, and it was repeated
+        # here in the test written to catch a fall-through.
+        returns = [n for n in guards[0].body if isinstance(n, ast.Return)]
+        assert returns, "the probe branch falls through into training"
+        calls = [
+            n.func.id
+            for n in ast.walk(guards[0])
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
+        ]
+        assert "probe_command" in calls

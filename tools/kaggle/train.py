@@ -260,6 +260,39 @@ DEPENDENCIES = ("kaldiio", "hydra-core", "torchinfo")
 #: layout, and they want different work -- which is why this is measured
 #: before anything is optimised.
 PREDICT = False
+
+#: Whether to profile the training step instead of training, and at
+#: which batch sizes.
+#:
+#: **This exists because a T4 runs this recipe's step in about 181ms
+#: where a laptop CPU runs it in 326ms** -- 1.8x, on a workload an
+#: accelerator should win by an order of magnitude. At
+#: `max_sum_dur: 30.0` against a mean utterance of 11.85s a batch holds
+#: about 2.5 utterances, so the suspicion is that the GPU is latency
+#: bound rather than slow, and the way to settle it is to sweep the
+#: batch and read the **per-utterance** cost. A step that costs 4.4x for
+#: 4x the data is not compute scaling, which is how the CPU reading in
+#: CLAUDE.md came to say raising the batch is harmful -- a statement
+#: about a 16GiB runner's stored activations rather than about a 16GB
+#: accelerator.
+#:
+#: It runs after stages 0 to 3 and instead of training, because what it
+#: needs is a language directory rather than a model: the features are
+#: synthetic, so the shape is controlled rather than whatever the corpus
+#: happened to give.
+PROBE = False
+
+#: The batch sizes to sweep. The first is the recipe's own, so every
+#: later row is a ratio against what is shipped.
+PROBE_BATCHES: Tuple[int, ...] = (2, 4, 8, 16, 32)
+
+#: Timed steps a batch size, after `PROBE_WARMUP` discarded ones.
+PROBE_STEPS = 20
+PROBE_WARMUP = 5
+
+#: mini-librispeech's mean utterance at a 10ms shift, so a row is
+#: directly comparable with an epoch.
+PROBE_FRAMES = 1185
 SWEEP_NJ = ()
 SWEEP_UTTERANCES = 64
 
@@ -487,6 +520,50 @@ def training_command(world: int) -> List[str]:
         *RECIPE_OPTS,
         "--hydra_opts",
         " ".join((f"trainer.max_epochs={MAX_EPOCHS}",) + tuple(HYDRA_OPTS)),
+    ]
+
+
+def probe_command(recipe: str) -> List[str]:
+    """
+    How the step probe is invoked, as an argument list.
+
+    Lifted out of `main` for the reason `training_command` was: so the
+    flags reaching it can be asserted without a GPU, a corpus or an
+    hour. The one that would go wrong quietly is `--lang-dir` -- a
+    directory that does not exist makes the probe raise, which is loud,
+    but a directory belonging to **another topology** would profile a
+    different output width and read as a perfectly good measurement.
+
+    Arguments
+    ---------
+    recipe: str
+        The recipe directory, absolute.
+
+    Returns
+    -------
+    List[str]
+        The argument list, never a shell string.
+    """
+    return [
+        sys.executable,
+        os.path.join(CHECKOUT, "tools", "profile", "train_step_probe.py"),
+        "--recipe",
+        recipe,
+        # Derived from TOPOS rather than written out: the lang directory
+        # a topology prepares is the only one whose token table matches
+        # the width the probe builds the model at.
+        "--lang-dir",
+        os.path.join(recipe, "data", f"lang_{TOPOS}"),
+        "--batches",
+        *[str(size) for size in PROBE_BATCHES],
+        "--frames",
+        str(PROBE_FRAMES),
+        "--steps",
+        str(PROBE_STEPS),
+        "--warmup",
+        str(PROBE_WARMUP),
+        "--json",
+        os.path.join(PUBLISHED, "step-cost.json"),
     ]
 
 
@@ -1600,6 +1677,20 @@ def main() -> int:
         report("FAIL", "stages 0 to 3 failed")
         return 1
     report("OK", f"stages 0 to 3 in {time.time() - started:.0f}s, with no Kaldi")
+
+    if PROBE:
+        # Instead of training, not before it: the probe wants the device
+        # to itself, and a session that trained first would report a
+        # sweep taken while the allocator held an epoch's arenas.
+        environment["BENNEVIS_PROBE_STORE"] = os.path.join(CHECKOUT, "probe-store")
+        environment["BENNEVIS_PROBE_EXP"] = os.path.join(CHECKOUT, "probe-exp")
+        started = time.time()
+        status = run(probe_command(recipe), cwd=CHECKOUT, env=environment)
+        if status:
+            report("FAIL", "the step probe failed")
+            return 1
+        report("OK", f"profiled the training step in {time.time() - started:.0f}s")
+        return 0
 
     world = ranks()
     report(
