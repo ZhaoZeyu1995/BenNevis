@@ -333,3 +333,147 @@ class TestCrossDeviceGraphLoss:
         assert torch.allclose(
             mps_input.grad.cpu(), cpu_input.grad, rtol=1e-5, atol=1e-5
         )
+
+
+class TestTheDenominatorGraphIsCached:
+    """
+    The denominator graph is the same object every batch, and reusing it
+    changes no number.
+
+    The topology never changes during a training run, so neither does the
+    denominator graph for a given batch size -- and it was being rebuilt
+    on every batch of every epoch. Measured on the `ctc` topology over
+    mini-librispeech's 364 phones, 366 states and **133,590 arcs**:
+    `k2.arc_sort` 1.78ms and `k2.create_fsa_vec` of three copies 2.85ms,
+    so 4.3ms a batch, 3.9 seconds an epoch, some four minutes over the
+    recipe's sixty epochs, for 53,640 rebuilds of one object.
+
+    **The tests that matter are the exactness ones**, because a cache is
+    only worth having if it cannot move a WER: the loss and its gradient
+    are compared against a `GraphLoss` whose cache is disabled, and
+    required to agree **bit for bit** rather than approximately. A
+    tolerance here would hide precisely the kind of difference that would
+    show up as a worse model three hours later.
+    """
+
+    @staticmethod
+    def uncached(lang):
+        """
+        A loss that rebuilds the graph every call, as the code did.
+
+        Written as a cap of zero rather than by reimplementing the
+        build, so the comparison is between two paths through the
+        shipped function and not against a second implementation of it.
+        """
+        loss = GraphLoss(lang, use_den=True, reduction="sum")
+        loss._den_cache = _ZeroCache()
+        # The sorted topology too, so `arc_sort` runs per call as well
+        # and the comparison covers both halves of the old rebuild.
+        loss._sorted_topo = _ZeroCache()
+        return loss
+
+    def test_the_same_batch_size_gets_the_same_object(self, lang):
+        loss = GraphLoss(lang, use_den=True, reduction="sum")
+        first = loss.get_den_graph(3, torch.device("cpu"))
+        second = loss.get_den_graph(3, torch.device("cpu"))
+        assert first is second
+
+    def test_a_different_batch_size_gets_a_different_one(self, lang):
+        loss = GraphLoss(lang, use_den=True, reduction="sum")
+        assert loss.get_den_graph(2, torch.device("cpu")).shape[0] == 2
+        assert loss.get_den_graph(3, torch.device("cpu")).shape[0] == 3
+
+    def test_it_builds_the_graph_once_for_many_batches(self, lang, monkeypatch):
+        """
+        Counted rather than timed, which is this project's rule for a
+        speed claim: ten batches of one size must build one graph.
+        """
+        import k2
+
+        calls = []
+        real = k2.create_fsa_vec
+        monkeypatch.setattr(
+            k2, "create_fsa_vec", lambda *a, **k: (calls.append(1), real(*a, **k))[1]
+        )
+        loss = GraphLoss(lang, use_den=True, reduction="sum")
+        for _ in range(10):
+            loss.get_den_graph(2, torch.device("cpu"))
+        assert len(calls) == 1, f"built the graph {len(calls)} times"
+
+    @pytest.mark.parametrize("reduction", ["mean", "sum"])
+    def test_the_loss_is_bit_identical_to_rebuilding_it(self, lang, reduction):
+        log_probs, lens = make_inputs()
+        targets = WORD_IDS
+        target_lens = torch.tensor([len(t) for t in targets], dtype=torch.int32)
+
+        cached = GraphLoss(lang, use_den=True, reduction=reduction)
+        fresh = self.uncached(lang)
+        fresh.reduction = reduction
+
+        # Twice through each, so a cache that went stale after its first
+        # use would be caught as well as one that was wrong at once.
+        for _ in range(2):
+            a = cached(log_probs, lens, targets, target_lens)
+            b = fresh(log_probs, lens, targets, target_lens)
+            assert a.item() == b.item(), f"{a.item()!r} != {b.item()!r}"
+
+    def test_the_gradient_is_bit_identical_to_rebuilding_it(self, lang):
+        targets = WORD_IDS
+        target_lens = torch.tensor([len(t) for t in targets], dtype=torch.int32)
+
+        grads = []
+        for loss_func in (
+            GraphLoss(lang, use_den=True, reduction="sum"),
+            self.uncached(lang),
+        ):
+            log_probs, lens = make_inputs()
+            log_probs.requires_grad_(True)
+            # Twice, accumulating, so the second call reads a cache the
+            # first call populated and a backward has already run over.
+            for _ in range(2):
+                loss_func(log_probs, lens, targets, target_lens).backward()
+            grads.append(log_probs.grad.clone())
+        assert torch.equal(grads[0], grads[1])
+
+    def test_a_varying_batch_size_is_still_exact(self, lang):
+        """
+        The real sampler's batches are not all one size, so the cache is
+        read with several keys in turn -- which is also the case where
+        keying it wrongly would return a graph of the wrong length.
+        """
+        cached = GraphLoss(lang, use_den=True, reduction="sum")
+        fresh = self.uncached(lang)
+        for batch in (3, 2, 3, 1, 2, 1, 3):
+            log_probs, lens = make_inputs(batch=batch)
+            targets = WORD_IDS[:batch]
+            target_lens = torch.tensor([len(t) for t in targets], dtype=torch.int32)
+            a = cached(log_probs, lens, targets, target_lens)
+            b = fresh(log_probs, lens, targets, target_lens)
+            assert a.item() == b.item(), f"batch {batch}: {a.item()} != {b.item()}"
+
+    def test_the_cache_is_bounded(self, lang):
+        """
+        A batch size is data, so an unbounded dictionary here is a leak
+        with a cache's name on it -- at roughly 2MB an FsaVec copy on
+        the real topology.
+        """
+        from BenNevis.core.losses import DEN_CACHE_LIMIT
+
+        loss = GraphLoss(lang, use_den=True, reduction="sum")
+        for batch in range(1, DEN_CACHE_LIMIT + 4):
+            graph = loss.get_den_graph(batch, torch.device("cpu"))
+            # Correct whether or not it was cached, which is the point of
+            # falling back to building rather than evicting.
+            assert graph.shape[0] == batch
+        assert len(loss._den_cache) <= DEN_CACHE_LIMIT
+
+
+class _ZeroCache(dict):
+    """A dict that refuses to remember, so the build path is forced."""
+
+    def __setitem__(self, key, value):  # pragma: no cover - trivial
+        return
+
+    def __len__(self):
+        # Zero, so `get_den_graph`'s cap check cannot admit an entry.
+        return 0

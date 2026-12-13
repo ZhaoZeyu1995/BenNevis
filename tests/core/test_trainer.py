@@ -579,3 +579,158 @@ class TestStripDdpPrefix:
         from BenNevis.core.trainer import Trainer
 
         assert Trainer._strip_ddp_prefix({}) == {}
+
+
+class TestGradientSynchronisation:
+    """
+    DDP talks to the other ranks once an accumulation group, not once a
+    micro-batch.
+
+    The reducer runs over the gradient buffers as the backward produces
+    them, and those buffers hold the running accumulation -- so a
+    backward in the middle of a group sends every parameter across the
+    interconnect and its result is overwritten by the next one. At the
+    recipes' `accum_grad_steps: 4` that is three quarters of a training
+    run's gradient traffic spent on arithmetic nobody reads.
+
+    **The exactness is the load-bearing half**, since this changes what
+    is communicated during training: the gradients left by the
+    accumulation group must be the ones the always-syncing code left,
+    which is asserted bit for bit below on a real one-rank group. The
+    saving itself cannot be measured on one rank -- there is nothing to
+    send -- so what is pinned here is *when* `no_sync` is entered,
+    counted, which is the part a second rank would turn into bandwidth.
+    """
+
+    @staticmethod
+    def _run(trainer, batch, steps):
+        for opt in trainer.optimizers:
+            opt.zero_grad(set_to_none=True)
+        for step in steps:
+            trainer.step = step
+            trainer._train_batch(batch)
+        return [
+            p.grad.clone()
+            for p in trainer._unwrapped_model.parameters()
+            if p.grad is not None
+        ]
+
+    def test_it_holds_the_sync_until_the_last_micro_batch(
+        self, trainer_factory, make_batch
+    ):
+        """
+        Counted: four micro-batches of a group of four must enter
+        `no_sync` for the first three and not for the fourth.
+        """
+        batch = make_batch()
+        t = trainer_factory(accum_grad_steps=4)
+        entered = []
+        if not hasattr(t.model, "no_sync"):
+            pytest.skip("the model is not DDP-wrapped on this platform")
+        real = t.model.no_sync
+
+        def counting():
+            entered.append(t.step)
+            return real()
+
+        t.model.no_sync = counting
+        for step in range(4):
+            t.step = step
+            t._train_batch(batch)
+        assert entered == [0, 1, 2], f"entered no_sync at steps {entered}"
+
+    def test_without_accumulation_it_never_holds_the_sync(
+        self, trainer_factory, make_batch
+    ):
+        # accum_grad_steps=1 makes every batch the last of its group, so
+        # the behaviour must be exactly what it always was.
+        batch = make_batch()
+        t = trainer_factory(accum_grad_steps=1)
+        if not hasattr(t.model, "no_sync"):
+            pytest.skip("the model is not DDP-wrapped on this platform")
+        entered = []
+        real = t.model.no_sync
+        t.model.no_sync = lambda: (entered.append(t.step), real())[1]
+        for step in range(3):
+            t.step = step
+            t._train_batch(batch)
+        assert entered == []
+
+    def test_the_gradients_are_the_ones_the_old_path_left(
+        self, trainer_factory, make_batch
+    ):
+        """
+        Bit for bit against the code as it was, which on one rank is a
+        regression check rather than a proof.
+
+        **What one rank cannot show**, said plainly rather than implied:
+        a single-process group reduces with one participant, which is
+        the identity, so `no_sync` cannot change a gradient here however
+        it is written. The claim that holding the sync is exact across
+        several ranks rests on DDP's documented contract -- the reducer
+        all-reduces the gradient buffers, which carry the accumulated
+        sum -- and the honest test of it is a two-rank run, which no
+        tier of this project has a device for. So this asserts the one
+        thing available: the shipped path leaves what the old path left,
+        and the counting test above pins when the saving is taken.
+        """
+        import contextlib
+
+        batch = make_batch()
+
+        held = trainer_factory(accum_grad_steps=4)
+        state = {k: v.clone() for k, v in held.model.state_dict().items()}
+        held_grads = self._run(held, batch, range(3))
+
+        always = trainer_factory(accum_grad_steps=4)
+        always.model.load_state_dict(state)
+        # The old path: a `no_sync` that holds nothing back, so every
+        # backward reduces, which is what the code did before.
+        if hasattr(always.model, "no_sync"):
+            always.model.no_sync = contextlib.nullcontext
+        always_grads = self._run(always, batch, range(3))
+
+        assert held_grads and len(held_grads) == len(always_grads)
+        for a, b in zip(held_grads, always_grads):
+            assert torch.equal(a, b)
+
+
+class TestTheOneRankCollectiveIsSkipped:
+    """
+    `SUM` over one rank returns what it was given, so the collective is
+    not performed -- which takes it and its implied device
+    synchronisation off every batch of every single-GPU run and of the
+    whole test suite.
+
+    Exact by construction, and the reason it is worth a test is the
+    other direction: a guard written the wrong way round would stop
+    reducing on the ranks that need it, and the symptom would be a loss
+    curve that silently described one rank's data.
+    """
+
+    def test_one_rank_issues_no_collective(self, trainer_factory, monkeypatch):
+        import torch.distributed as dist
+
+        calls = []
+        monkeypatch.setattr(dist, "all_reduce", lambda *a, **k: calls.append(1))
+        t = trainer_factory()
+        assert t.world_size == 1
+        value = t._mean_over_ranks(torch.tensor(2.5))
+        assert value == 2.5
+        assert calls == [], "a collective was issued on a single rank"
+
+    def test_several_ranks_still_reduce(self, trainer_factory, monkeypatch):
+        import torch.distributed as dist
+
+        calls = []
+
+        def fake(tensor, op=None):
+            calls.append(op)
+            tensor.mul_(2)  # as though a second rank had the same loss
+
+        monkeypatch.setattr(dist, "all_reduce", fake)
+        t = trainer_factory()
+        t.world_size = 2
+        value = t._mean_over_ranks(torch.tensor(2.5))
+        assert len(calls) == 1, "the multi-rank path stopped reducing"
+        assert value == 2.5, "the world mean is no longer the mean"

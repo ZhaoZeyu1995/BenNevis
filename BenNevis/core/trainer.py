@@ -9,6 +9,7 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2024
 """
 
+import contextlib
 import os
 import torch
 import math
@@ -545,6 +546,44 @@ class Trainer:
         )
         return loss
 
+    def _mean_over_ranks(self, loss: torch.Tensor) -> float:
+        """
+        One batch's loss, averaged over the ranks, as a float.
+
+        **A one-rank sum is the identity, so the collective is skipped
+        rather than performed on a single process.** That is exactly
+        equivalent -- `SUM` over one rank returns what it was given, bit
+        for bit -- and it takes a collective and the device
+        synchronisation it implies off every batch of every single-GPU
+        run, which is what the GPU lane uses when a loss curve is the
+        measurement, and off every CPU run including the whole test
+        suite.
+        What is deliberately **not** done here is defer the multi-rank
+        reduction to the end of an accumulation group or an epoch. That
+        would be a real saving and it would change the arithmetic of the
+        loss this epoch reports -- and a validation loss is the ledger's
+        own `training` curve, recorded to six decimals and the signal
+        `best.pt` is chosen by. A speed change that moves it is a
+        re-anchoring rather than an optimisation.
+
+        Three call sites had this written out identically, which is how
+        two of them come to differ; the guard belongs in one place.
+
+        Arguments
+        ---------
+        loss: torch.Tensor
+            This rank's loss. Reduced in place where there is anything
+            to reduce, as the three call sites already did.
+
+        Returns
+        -------
+        loss_item: float
+            The loss averaged over the world.
+        """
+        if self.world_size > 1:
+            dist.all_reduce(loss, op=dist.ReduceOp.SUM)
+        return loss.item() / self.world_size
+
     def _warm_up(self) -> None:
         """
         Raise the learning rate linearly over the first updates.
@@ -608,12 +647,33 @@ class Trainer:
         """
         self.model.train()
         loss = self._compute_loss(batch, pin_memory=pin_memory)
+        # **The last micro-batch of an accumulation group is the only one
+        # whose backward needs to talk to the other ranks.** DDP reduces
+        # the gradient buffers as the backward produces them and those
+        # buffers hold the running accumulation, so reducing on every
+        # micro-batch sends every parameter `accum_grad_steps` times and
+        # discards all but the last result. The recipes set four, so
+        # three quarters of a mini-librispeech run's gradient traffic
+        # was being paid for nothing.
+        # `no_sync` is torch's own documented form of this, and the
+        # gradients it leaves are the ones syncing every time leaves --
+        # asserted rather than taken on trust, in
+        # `tests/core/test_trainer.py::TestGradientSynchronisation`.
+        # `hasattr` rather than an isinstance check on DDP, because
+        # `Trainer` deliberately does not wrap the model on MPS, where
+        # `c10d::allgather_` is unimplemented.
+        last_of_group = (self.step + 1) % self.accum_grad_steps == 0
+        if last_of_group or not hasattr(self.model, "no_sync"):
+            holding = contextlib.nullcontext()
+        else:
+            holding = self.model.no_sync()
         # Scale the loss so that accumulating over `accum_grad_steps` micro-batches
         # yields the same gradient magnitude as a single batch of the same total
         # size. Without this the effective learning rate scales with
         # accum_grad_steps.
-        (loss / self.accum_grad_steps).backward()
-        if (self.step + 1) % self.accum_grad_steps == 0:
+        with holding:
+            (loss / self.accum_grad_steps).backward()
+        if last_of_group:
             if self.grad_max_norm:
                 torch.nn.utils.clip_grad_norm_(
                     self.model.parameters(), self.grad_max_norm
@@ -624,9 +684,7 @@ class Trainer:
             for opt in self.optimizers:
                 opt.step()
                 opt.zero_grad(set_to_none=True)
-        dist.all_reduce(loss, op=dist.ReduceOp.SUM)
-        loss_item = loss.item() / self.world_size
-        return loss_item
+        return self._mean_over_ranks(loss)
 
     def _valid_batch(self, batch: Dict[str, Any], pin_memory: bool = False) -> float:
         """
@@ -648,9 +706,7 @@ class Trainer:
         with torch.no_grad():
             loss = self._compute_loss(batch, pin_memory=pin_memory)
 
-        dist.all_reduce(loss, op=dist.ReduceOp.SUM)
-        loss_item = loss.item() / self.world_size
-        return loss_item
+        return self._mean_over_ranks(loss)
 
     def _test_batch(self, batch: Dict[str, Any], pin_memory: bool = False) -> float:
         """
@@ -672,9 +728,7 @@ class Trainer:
         with torch.no_grad():
             loss = self._compute_loss(batch, pin_memory)
 
-        dist.all_reduce(loss, op=dist.ReduceOp.SUM)
-        loss_item = loss.item() / self.world_size
-        return loss_item
+        return self._mean_over_ranks(loss)
 
     def _predict_batch(self, batch: Dict[str, Any]) -> Dict[str, Any]:
         """
