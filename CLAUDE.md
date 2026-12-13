@@ -4075,6 +4075,23 @@ cannot be asserted in tier 1b and the failure modes can.
   one. **That is arithmetic from one laptop's ratio and not a reading**,
   and `train-probe.yml` now measures the right encoder, so the thing to
   do is dispatch it rather than believe this paragraph.
+  **And fixing it broke tier 1 on five jobs, by the check this file
+  prescribes and I did not run.** The coupling tests load the probe to
+  ask it which model it builds, and `encoder_probe.py` imported torch at
+  module scope -- so three tests that need nothing but `yaml` and a
+  regular expression pulled in a 200MB wheel tier 1 does not install.
+  That is `decoder_probe.py`'s entry word for word, one probe along:
+  "`--compare` is arithmetic over two JSON files and has no business
+  needing torch, so the heavy imports are behind a function". The import
+  is behind a function here now, and the three config tests run in tier
+  1 where they belong -- verified by running the suite with torch, k2,
+  kaldiio and numba made unimportable, which reports 1,908 passed and 57
+  skipped and is the **only** local check of what tier 1 does. Running
+  `pytest -m "not torch and not k2 ..."` in a developer venv passes
+  either way, which is exactly what this file says that check cannot
+  tell you, and it is the second time in two days the warning was read
+  and not applied.
+
   **The feature width's name is the model's to choose**, which is the
   second half of the fix: `rnnp` calls it `idim` and the conformer
   `n_mels`, so setting `idim` unconditionally hands the conformer an

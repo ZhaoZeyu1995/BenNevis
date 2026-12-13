@@ -81,7 +81,20 @@ import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import torch
+
+#: **torch is imported inside the functions that need it, not at module
+#: scope.** `read_model_conf` and `recipe_model` are a `yaml` read and a
+#: regular expression, and the tests that pin which encoder this probe
+#: builds are the cheapest and most valuable it has -- so they belong in
+#: tier 1, which installs pytest and pyyaml and nothing else. With the
+#: import up here they could not run there: `exec`ing this file to reach
+#: those two functions pulled in torch and failed on five jobs at once,
+#: which is the same mistake `decoder_probe.py` already records ("`--
+#: compare` is arithmetic over two JSON files and has no business
+#: needing torch, so the heavy imports are behind a function").
+#: It was made again here because tier 1 was run locally, in a venv that
+#: has torch, which is precisely what CLAUDE.md says that check cannot
+#: tell you.
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -205,7 +218,7 @@ def read_model_conf(recipe: Path, model: Optional[str] = None) -> Dict[str, Any]
     return yaml.safe_load(path.read_text())
 
 
-def build_encoder(conf: Dict[str, Any], idim: int, odim: int) -> torch.nn.Module:
+def build_encoder(conf: Dict[str, Any], idim: int, odim: int) -> "Any":
     """
     Instantiate the encoder the configuration names.
 
@@ -223,6 +236,8 @@ def build_encoder(conf: Dict[str, Any], idim: int, odim: int) -> torch.nn.Module
     model: torch.nn.Module
         The encoder, called as `model(inputs, input_lens)`.
     """
+    import torch
+
     kwargs = dict(conf.get("kwargs") or {})
     # **The feature width's name is the model's to choose.** `rnnp` and
     # the conformer call it `idim` and `n_mels` respectively, for the
@@ -244,7 +259,7 @@ def build_encoder(conf: Dict[str, Any], idim: int, odim: int) -> torch.nn.Module
 
 
 def time_steps(
-    model: torch.nn.Module,
+    model: "Any",
     batch: int,
     frames: int,
     idim: int,
@@ -291,6 +306,8 @@ def time_steps(
         resident-size reads succeeded, so an undersampled row is visible
         rather than passing as a measurement.
     """
+    import torch
+
     from BenNevis.utils.memory import PeakRss, rss_bytes, trim_malloc
 
     # Before the baseline, not after: the previous configuration's freed
@@ -325,6 +342,8 @@ def time_steps(
 
 
 def main() -> None:
+    import torch
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--recipe",
