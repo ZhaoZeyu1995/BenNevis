@@ -264,6 +264,19 @@ tolerates a backslash pathspec, and an id is cosmetic until something
 matches on it. So the rule had been violated four times *without*
 producing the symptom that would have announced it, which is the case
 for a guard rather than against one.
+**It has now happened a fifth time, in a test written the same day
+the rule was quoted.** `tests/kaggle/test_train_kernel.py` asserted a
+path the kernel builds with `os.path.join` by
+`endswith("data/lang_mmictc")`, which matched nothing on
+`windows-latest` -- the kernel is right, since it only ever runs on
+Kaggle's Linux, and the *test* was the thing assuming a separator. The
+form that works on both is `PurePath(...).parts`, which is
+platform-native and so splits whatever `os.path.join` produced on the
+same platform; it still discriminates, a wrong topology failing as
+before. `test_posix_paths.py` cannot see this one, since it flags
+`str(x.relative_to(...))` and this is a literal with a slash in it --
+which is the limit of a detector that looks for one form, recorded in
+its own docstring.
 `tests/ci/test_posix_paths.py` parses every source this repository owns
 and flags `str(x.relative_to(...))`. Two things about its shape are
 deliberate. It is **`ast` rather than text**, because this file's

@@ -1239,10 +1239,23 @@ class TestTheStepProbePhase:
     """
 
     def test_the_lang_directory_follows_the_topology(self, kernel, monkeypatch):
+        """
+        Compared by path components, never by a slash-spelled suffix.
+
+        The kernel builds this with `os.path.join` and only ever runs on
+        Kaggle's Linux, which is correct -- but the *test* runs on
+        `windows-latest`, where that yields backslashes, and
+        `endswith("data/lang_mmictc")` matched nothing there. CLAUDE.md
+        records this family as having broken tier 1 on Windows four
+        times; this is the fifth, and the first in a test of mine.
+        """
+        import pathlib
+
         monkeypatch.setattr(kernel, "TOPOS", "mmictc")
         command = kernel.probe_command("/work/egs/mini_librispeech/asr")
         index = command.index("--lang-dir")
-        assert command[index + 1].endswith("data/lang_mmictc"), command[index + 1]
+        parts = pathlib.PurePath(command[index + 1]).parts
+        assert parts[-2:] == ("data", "lang_mmictc"), command[index + 1]
 
     def test_it_sweeps_the_configured_batches(self, kernel, monkeypatch):
         monkeypatch.setattr(kernel, "PROBE_BATCHES", (2, 8))
@@ -1261,16 +1274,23 @@ class TestTheStepProbePhase:
         )
 
     def test_it_runs_the_probe_that_is_in_the_checkout(self, kernel):
+        # By components again, for the reason the test above gives.
+        import pathlib
+
         command = kernel.probe_command("/work/recipe")
-        assert command[1].endswith("tools/profile/train_step_probe.py")
+        parts = pathlib.PurePath(command[1]).parts
+        assert parts[-3:] == ("tools", "profile", "train_step_probe.py")
         assert command[1].startswith(kernel.CHECKOUT)
 
     def test_it_writes_where_kaggle_packages_the_output(self, kernel):
         # The session's results outlive it only from PUBLISHED, and three
         # measurements in this project have been lost to a job that died
         # with its results only in a log.
+        import pathlib
+
         command = kernel.probe_command("/work/recipe")
         index = command.index("--json")
+        assert pathlib.PurePath(command[index + 1]).name == "step-cost.json"
         assert command[index + 1].startswith(kernel.PUBLISHED)
 
     def test_it_is_off_by_default(self, kernel):
