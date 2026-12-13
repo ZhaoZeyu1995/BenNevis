@@ -599,6 +599,24 @@ def preparation_command() -> List[str]:
         "3",
         "--topos",
         " ".join(topologies()),
+        # **This lane does not decode, so it does not fetch the rescoring
+        # model.** mini-librispeech's recipe now rescores by default,
+        # which makes stage 0 fetch `tglarge` -- 759MB that stages 0 to 3
+        # and the training never open. Kaggle has no cache, so that is
+        # paid afresh on every dispatch, and openslr has been measured
+        # here at 68 KB/s in the bad case: the same all-or-nothing waste
+        # that `--lms` was introduced to remove, arriving from the other
+        # direction as a default.
+        #
+        # Passed to **this** call and not to the training one, which is
+        # the opposite of the `--lm` defect's shape and safe for the same
+        # reason it was unsafe there: `rescore_lm` acts in stage 0 and
+        # stage 10, this kernel runs neither stage 10 nor any decode, and
+        # the download is what is being declined. A flag that reached one
+        # call and mattered to both would be the defect; this one matters
+        # to a stage that is not run.
+        "--rescore_lm",
+        "",
         *RECIPE_OPTS,
     ]
 

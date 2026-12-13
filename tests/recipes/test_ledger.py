@@ -515,21 +515,85 @@ class TestMiniLibrispeech:
                 < entry["kaldi_breakdown"]["deletions"] / 100.0
             ), name
 
-    def test_the_python_decoder_won_on_every_recorded_run(self, ledger):
+    def test_the_python_decoder_won_on_every_comparable_run(self, ledger):
         """
-        Both recorded runs scored the same checkpoint with both decoders,
-        and in both the Python search is better overall and **deletes
-        less** -- 19.1 against 22.2 and 20.3 against 22.9 of the
-        reference words. That is a property of the two searches rather
-        than of one model, and it is the reason the second reading was
-        worth recording as well as the WER.
+        Where both decoders read one checkpoint, the Python search is
+        better overall and **deletes less** -- 19.1 against 22.2 and 20.3
+        against 22.9 of the reference words. That is a property of the
+        two searches rather than of one model.
+
+        **A rescored reading has no `decode-faster` counterpart, and the
+        gate skips it rather than inventing one.** `decode-faster` is
+        `FasterDecoder`: it keeps no lattice, so it cannot produce an
+        n-best list and cannot be rescored at all. Comparing our
+        *rescored* WER with its *unrescored* one would credit the search
+        with a larger grammar -- the error this project already refused
+        when it kept the cross-toolkit table on `tgsmall` rather than
+        putting a `tgmed` reading beside Kaldi's.
+        So the comparison is made on the runs where it exists, and the
+        ledger must say why it does not exist elsewhere. **The skip is
+        bounded in both directions**: an unrescored entry is still
+        *required* to carry the Kaldi figure, so this cannot quietly
+        stop checking everything -- it stops checking exactly the runs
+        where the comparison is undefined.
         """
+        compared = 0
         for run in ledger["other_runs"]:
+            if run.get("rescore_lm"):
+                assert "kaldi_wer" not in run, (
+                    f"{run['run']} is rescored and carries a decode-faster "
+                    f"figure; that decoder keeps no lattice and cannot "
+                    f"rescore, so the figure cannot be of the same thing"
+                )
+                continue
+            assert "kaldi_wer" in run, (
+                f"{run['run']} is unrescored and carries no decode-faster "
+                f"reading, so the cross-check on the graph and search "
+                f"chain is missing where it was available"
+            )
             assert run["wer"] < run["kaldi_wer"], run["run"]
             assert (
                 100.0 * run["breakdown"]["deletions"] / ledger["reference_words"]
                 < run["kaldi_breakdown"]["deletions"]
             ), run["run"]
+            compared += 1
+        if compared == 0:
+            # Every recorded run is rescored, so the claim rests on the
+            # superseded readings -- which must then still carry it.
+            assert ledger["topologies"]["ctc"].get("kaldi_note"), (
+                "no recorded run can be compared with decode-faster and "
+                "the ledger does not say why, so a reader cannot tell a "
+                "considered asymmetry from a lost measurement"
+            )
+
+    def test_the_anchor_was_measured_at_the_recipes_own_grammar(self, ledger):
+        """
+        The ledger anchors on **what the recipe produces by default**, so
+        the anchor's grammar and the recipe's declared default are one
+        fact in two files.
+
+        This is the coupling the order "measure, re-anchor, then change
+        the default" exists to protect, and until now it was written down
+        rather than checked: `--lm`, SpecAugment, the third time mask and
+        speed perturbation were each taken in that order by hand. A
+        default changed without re-anchoring leaves the gate describing
+        something the recipe no longer produces -- which is the quiet
+        half of the failure, since the gate still passes.
+        """
+        import re
+
+        recipe = REPO_ROOT / "egs" / "mini_librispeech" / "asr" / "run.sh"
+        text = recipe.read_text(encoding="utf-8")
+        for name in ("lm", "rescore_lm"):
+            found = re.search(rf"^{name}=(\S*)", text, re.M)
+            assert found, f"run.sh declares no {name}="
+            declared = found.group(1).strip("\"'")
+            recorded = ledger["measured"].get(name) or ""
+            assert declared == recorded, (
+                f"run.sh defaults {name}={declared!r} while the anchor was "
+                f"measured at {name}={recorded!r}; the ledger would gate a "
+                f"configuration the recipe does not produce"
+            )
 
     def test_a_decode_only_anchor_names_its_checkpoint(self, ledger):
         """
@@ -584,12 +648,26 @@ class TestMiniLibrispeech:
                 f"reading that beats the anchor means either the anchor "
                 f"or the reason for superseding it is wrong"
             )
-            assert run["kaldi_wer"] >= entry["kaldi_wer"], (
-                f"{run['run']}'s decode-faster reading {run['kaldi_wer']}% "
-                f"beats the anchor's {entry['kaldi_wer']}%; decode-faster "
-                f"reads the posteriors and never sees our graph, so this is "
-                f"the half of the claim that cannot be our search"
-            )
+            # The Kaldi half, where it exists. A reading superseded by a
+            # *default* rather than by a defect can be unrescored while
+            # the anchor is rescored, and then there is no comparable
+            # figure -- `decode-faster` keeps no lattice. What is
+            # required instead is that the entry says which it was, so
+            # an absent figure cannot be mistaken for a lost one.
+            if "kaldi_wer" in run:
+                assert run["kaldi_wer"] >= entry["kaldi_wer"], (
+                    f"{run['run']}'s decode-faster reading "
+                    f"{run['kaldi_wer']}% beats the anchor's "
+                    f"{entry['kaldi_wer']}%; decode-faster reads the "
+                    f"posteriors and never sees our graph, so this is the "
+                    f"half of the claim that cannot be our search"
+                )
+            else:
+                assert "rescore_lm" in run, (
+                    f"{run['run']} carries no decode-faster figure and "
+                    f"does not say whether it was rescored, so it cannot "
+                    f"be told from a reading whose cross-check was lost"
+                )
             for key in ("run", "date", "note"):
                 assert run.get(key), f"{run['run']}: {key}"
 

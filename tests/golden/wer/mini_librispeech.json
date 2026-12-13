@@ -89,13 +89,13 @@
   "topologies": {
     "ctc": {
       "reference_wer": null,
-      "max_wer": 33.0,
-      "measured_wer": 30.05,
-      "measured_errors": 6052,
+      "max_wer": 31.5,
+      "measured_wer": 28.56,
+      "measured_errors": 5752,
       "measured_breakdown": {
-        "substitutions": 4255,
-        "deletions": 1450,
-        "insertions": 347
+        "substitutions": 4025,
+        "deletions": 1390,
+        "insertions": 337
       },
       "kaldi_wer": 30.6,
       "kaldi_breakdown": {
@@ -104,7 +104,8 @@
         "deletions": 8.3,
         "insertions": 1.7,
         "sentence_error": 93.8
-      }
+      },
+      "kaldi_note": "`decode-faster` keeps no lattice, so it cannot rescore at all -- the figure beside this one is its **unrescored** reading of the same checkpoint, kept as the cross-check on the graph and search chain it still is, and not comparable with `measured_wer` any more. That asymmetry is the point rather than a gap: the anchor now does something the dependency being removed cannot do."
     }
   },
   "training": {
@@ -175,78 +176,47 @@
     "note": "**The checkpoint's own training, on two Kaggle T4s at commit 3970a23, and the schedule the recipe should be read as having.** `trainer.warmup_steps=500` and `num_time_masks: 2`, 6,817,883 parameters, and the warmup is visible in the curve: epochs 2 to 6 barely move, 4.602 to 4.572, and then it breaks to 4.346 and 3.570, because 500 updates at four accumulation steps is 2,000 batches. The minimum is **epoch 59** rather than 60 -- so the release named ep60 holds epoch 59's `best.pt`, step 26,432 at 2.3407466727144577 -- and the curve wanders up to 0.0725 nats above its running minimum on the way down, oscillating without trend from about epoch 45. **Its loss is worse than the 100-epoch run's 2.2800 while its WER is 0.30 points better**, which is the third time on this corpus that a validation loss has moved opposite to a WER; the ledger gates the one that matters. These losses are the two-rank figures, so the steps an epoch are 448 rather than 894 and the curve is not comparable epoch for epoch with a single-rank run."
   },
   "measured": {
-    "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/48480845413",
-    "date": "2026-12-10",
+    "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/49051471650",
+    "date": "2026-12-13",
     "image": "ghcr.io/zhaozeyu1995/bennevis-kaldi@sha256:2966c80fb4122ebf5f43b6d2bccbf0586a7af3dcedd2124520b48a0ec8382c1a",
-    "runner": "Intel Xeon 6973P-C, 4 cores, 16GiB",
+    "runner": "Intel Xeon Platinum 8573C, 4 cores, 16GiB",
     "decode_only": true,
     "checkpoint": "https://github.com/ZhaoZeyu1995/BenNevis/releases/download/models/mini-librispeech-zoo-ctc-ep60/mini-librispeech-zoo-ctc-ep60.pt",
-    "note": "**Re-anchored to the 60-epoch schedule, which is cheaper and better than the 100-epoch one it replaces.** 30.05% against 30.35% on the same configuration, the same grammar and the same decoder, with deletions 1,450 against 1,579 -- so forty epochs of GPU bought 60 extra word errors. The reading came free: this run is the topology zoo's `ctc` dispatch, whose point was to place `ctc` against the other seven, and it is the best of the eight by 9.9 points. **It is an Intel reading of a checkpoint that reads 30.06% on AMD**, one substitution away, which is the cross-vendor feature residual and the reason `spread` is no longer 0.00; see the two runs in `other_runs`, which also exonerate #208's collapse of the decode job. `decode-faster` scored 30.6% on the same posteriors in all three runs, so our margin over it is 0.55 points and it is again a deletion margin -- 7.2% of the reference words against 8.3%.",
-    "lm": "tgmed"
+    "lm": "tgmed",
+    "rescore_lm": "tglarge",
+    "lm_scale": 1,
+    "note": "**Re-anchored to the rescored reading, which is what the recipe now produces by default.** The 60-epoch conformer's own posteriors, decoded against the `tgmed` graph and then re-ranked over a 20-best list by the unpruned `tglarge`: 28.56% against 30.05% unrescored on this same checkpoint. 695 of 1,089 utterances changed their words, none could not be priced by the old grammar and none held a word the new model does not have.\n\n**The shape of the gain is new for this corpus.** 231 of the 300 errors recovered are substitutions, where every previous improvement here -- SpecAugment, the conformer, the third time mask, our search over `decode-faster` -- won by deleting less. A larger grammar fixes word choice instead, so it stacks with the acoustic work rather than competing with it.\n\n**`lm_scale` is 1 and has never been swept.** That is deliberate: the only test set this corpus has is the one every reading is taken on, and tuning a scale on it is exactly what the acoustic-scale sweep was refused for. The figure is therefore an untuned one, which is the honest kind.\n\n**Nothing was composed.** The unpruned 3-gram exceeds a 16GiB runner for Kaldi's `fstdeterminizestar` and for our graph build alike; rescoring reads only the n-grams the hypotheses ask for -- 89,036 of them here, in 82 seconds -- so this is a grammar the decoding lane could not otherwise use at all."
   },
   "other_runs": [
     {
       "topology": "ctc",
-      "wer": 30.06,
-      "errors": 6053,
+      "wer": 28.57,
+      "errors": 5753,
       "breakdown": {
-        "substitutions": 4256,
-        "deletions": 1450,
-        "insertions": 347
+        "substitutions": 4025,
+        "deletions": 1391,
+        "insertions": 337
       },
-      "kaldi_wer": 30.6,
-      "kaldi_breakdown": {
-        "correct": 71.1,
-        "substitutions": 20.6,
-        "deletions": 8.3,
-        "insertions": 1.7,
-        "sentence_error": 93.8
-      },
-      "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/48913923284",
+      "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/49028825049",
       "date": "2026-12-12",
       "image": "ghcr.io/zhaozeyu1995/bennevis-kaldi@sha256:2966c80fb4122ebf5f43b6d2bccbf0586a7af3dcedd2124520b48a0ec8382c1a",
-      "runner": "AMD EPYC 9V74, 4 cores, 16GiB",
+      "runner": "AMD EPYC 9V45, 4 cores, 16GiB",
       "decode_only": true,
       "checkpoint": "https://github.com/ZhaoZeyu1995/BenNevis/releases/download/models/mini-librispeech-zoo-ctc-ep60/mini-librispeech-zoo-ctc-ep60.pt",
       "lm": "tgmed",
-      "note": "**The first reading of the decode job after #208 collapsed its two `run.sh` invocations into one**, dispatched to check that the collapse works: `--lm tgmed`, `--topos ctc` and `--kaldi_decode true` all have to reach the single call, and each of those three is a flag that cost a dead nightly by reaching one call of two. It works -- the tgmed `ctc` graph is built and decoded against, `--skip_stages 5` takes the training out of the middle, and the ledger gate passes. It is **one word from the anchor**, which is what the next entry was dispatched to attribute."
-    },
-    {
-      "topology": "ctc",
-      "wer": 30.06,
-      "errors": 6053,
-      "breakdown": {
-        "substitutions": 4256,
-        "deletions": 1450,
-        "insertions": 347
-      },
-      "kaldi_wer": 30.6,
-      "kaldi_breakdown": {
-        "correct": 71.1,
-        "substitutions": 20.6,
-        "deletions": 8.3,
-        "insertions": 1.7,
-        "sentence_error": 93.8
-      },
-      "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/48919620730",
-      "date": "2026-12-12",
-      "image": "ghcr.io/zhaozeyu1995/bennevis-kaldi@sha256:2966c80fb4122ebf5f43b6d2bccbf0586a7af3dcedd2124520b48a0ec8382c1a",
-      "runner": "AMD EPYC 9V74, 4 cores, 16GiB",
-      "decode_only": true,
-      "checkpoint": "https://github.com/ZhaoZeyu1995/BenNevis/releases/download/models/mini-librispeech-zoo-ctc-ep60/mini-librispeech-zoo-ctc-ep60.pt",
-      "lm": "tgmed",
-      "note": "**The control, and the entry that makes the one word attributable.** It decodes the same checkpoint with the pre-#208 two-invocation job -- dispatched from a short-lived branch at 3abee25 -- on the same processor model as the run above, so the code is old and the hardware is held still. Both decoders' hypotheses are **byte-identical** to the collapsed job's, md5 `ff134766` for our search and `e9bb2e3a` for `decode-faster`. So the collapse reproduces the old job exactly and the single substitution between these and the anchor is the Intel-against-AMD residual. Of 1,089 utterances, **two** differ from the anchor's under our search and **one** under `decode-faster`, on an utterance both decoders move -- which is the half that cannot be our graph."
+      "rescore_lm": "tglarge",
+      "lm_scale": 1,
+      "note": "The first rescored reading, on an AMD part where the anchor is Intel. **One deletion of 20,138 between them**, with the substitutions and insertions identical to the error -- which is the cross-vendor residual this project already has on record: a median of 1e-6 and a maximum of 9.2e-05 in the per-utterance likelihoods, just able to flip a word. So the two readings are one measurement taken twice, and the difference is the feature noise rather than anything about the grammar.\n\nIt also predates the `(state, label)` index in the grammar probe, and is the reading that showed the index changed nothing: pricing 19,677 hypotheses went from **38 minutes to 1.0 second** between these two runs while the answers stayed put."
     }
   ],
   "spread": {
-    "runs": 3,
+    "runs": 2,
     "wer": [
-      30.05,
-      30.06,
-      30.06
+      28.56,
+      28.57
     ],
     "points": 0.01,
-    "note": "**Three decode-only readings of one checkpoint: one word of 20,138 between the best and the worst.** The two AMD readings agree byte for byte on both decoders and the Intel one differs by a single substitution, so 0.01 points is the cross-microarchitecture feature residual and nothing else -- the quantity recorded when the dropout defect was fixed, at a median of 1e-6 per likelihood, there measured on two AMD parts and written up as moving no word. What this is **not** is a measurement of training variation, which remains unmeasured on the conformer: all three readings decode the same `best.pt`. Two end-to-end runs are what would measure that, and what could then tighten `max_wer` below its present 2.95 points."
+    "note": "**Two rescored decode-only readings of one checkpoint, one word of 20,138 apart, on different CPU vendors.** That is the narrowest statement this corpus can make and it describes the *decode* alone: both readings load the same published `best.pt`, so training variation is not in it. mini-librispeech's training spread under the dropout fix remains **unmeasured**, which is the thing that could tighten `max_wer` honestly -- and is why 31.5 is the anchor plus 2.95 rather than a gate sized to 0.01."
   },
   "features": {
     "measured_at": "fbank, 80 dimensions",
@@ -254,8 +224,83 @@
     "note": "The first ledger entry in this project measured on the features the recipe actually has. yesno's predates dropping pitch and says so; this one does not need the caveat."
   },
   "superseded_runs": {
-    "reason": "Three generations of reading, each superseded for a different reason, kept because each is the evidence for a decision.\n\n**The three oldest were measured before #161**, so with dropout active at prediction time: `F.dropout`'s `training` argument defaults to True and the functional form never consults the module's mode, so every prediction ran with 10% of the encoder's inter-layer activations zeroed and redrawn each run. Those readings are of a quantity that no longer exists.\n\n**The next two were measured on the untuned recipe** -- lr 1e-4, no gradient clipping, no SpecAugment, 8 epochs of `rnnp`. They are superseded by a deliberate change rather than by a defect, and the arithmetic of that change is in `egs/mini_librispeech/asr/conf/`: 46.56% to 35.22%, with the negative results beside the values they rule out.\n\n**And the last two are the 100-epoch conformer**, superseded by a *shorter* schedule that scores better: 30.35% against the anchor's 30.05% on the same configuration, the same grammar and the same decoder. Nothing is wrong with them -- they are two decodes of one checkpoint agreeing to the word, and they are what established that the decode repeats. They are superseded because the recipe's schedule is 60 epochs' worth of training and the ledger anchors on what the recipe produces.",
+    "reason": "**The unrescored readings are superseded by a default, not by a defect, and every one of them is above the new anchor on both decoders -- which is what this list is gated on.** 30.05% and 30.06% were the anchor and its two repeats until 13 December, when `rescore_lm` became `tglarge` and the recipe started producing 28.56%. They are kept because they are the evidence for that change: same checkpoint, same acoustics, same decoder, 1.50 points from the grammar alone.\n\nThey are **not** in `other_runs`, deliberately. `spread` is derived from that list, and a spread computed over a rescored and an unrescored reading would be a measurement of rescoring rather than of run-to-run variation -- which is the same reason the dropout re-anchoring refused to mix its two generations.\n\nThree generations of reading, each superseded for a different reason, kept because each is the evidence for a decision.\n\n**The three oldest were measured before #161**, so with dropout active at prediction time: `F.dropout`'s `training` argument defaults to True and the functional form never consults the module's mode, so every prediction ran with 10% of the encoder's inter-layer activations zeroed and redrawn each run. Those readings are of a quantity that no longer exists.\n\n**The next two were measured on the untuned recipe** -- lr 1e-4, no gradient clipping, no SpecAugment, 8 epochs of `rnnp`. They are superseded by a deliberate change rather than by a defect, and the arithmetic of that change is in `egs/mini_librispeech/asr/conf/`: 46.56% to 35.22%, with the negative results beside the values they rule out.\n\n**And the last two are the 100-epoch conformer**, superseded by a *shorter* schedule that scores better: 30.35% against the anchor's 30.05% on the same configuration, the same grammar and the same decoder. Nothing is wrong with them -- they are two decodes of one checkpoint agreeing to the word, and they are what established that the decode repeats. They are superseded because the recipe's schedule is 60 epochs' worth of training and the ledger anchors on what the recipe produces.",
     "runs": [
+      {
+        "topology": "ctc",
+        "wer": 30.05,
+        "errors": 6052,
+        "breakdown": {
+          "substitutions": 4255,
+          "deletions": 1450,
+          "insertions": 347
+        },
+        "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/48480845413",
+        "date": "2026-12-10",
+        "decode_only": true,
+        "checkpoint": "https://github.com/ZhaoZeyu1995/BenNevis/releases/download/models/mini-librispeech-zoo-ctc-ep60/mini-librispeech-zoo-ctc-ep60.pt",
+        "lm": "tgmed",
+        "rescore_lm": null,
+        "note": "the anchor of 10 to 13 December, unrescored",
+        "kaldi_wer": 30.6,
+        "kaldi_breakdown": {
+          "correct": 71.1,
+          "substitutions": 20.6,
+          "deletions": 8.3,
+          "insertions": 1.7,
+          "sentence_error": 93.8
+        }
+      },
+      {
+        "topology": "ctc",
+        "wer": 30.06,
+        "errors": 6053,
+        "breakdown": {
+          "substitutions": 4256,
+          "deletions": 1450,
+          "insertions": 347
+        },
+        "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/48913923284",
+        "date": "2026-12-12",
+        "decode_only": true,
+        "checkpoint": "https://github.com/ZhaoZeyu1995/BenNevis/releases/download/models/mini-librispeech-zoo-ctc-ep60/mini-librispeech-zoo-ctc-ep60.pt",
+        "lm": "tgmed",
+        "rescore_lm": null,
+        "note": "an AMD reading of the same checkpoint, unrescored",
+        "kaldi_wer": 30.6,
+        "kaldi_breakdown": {
+          "correct": 71.1,
+          "substitutions": 20.6,
+          "deletions": 8.3,
+          "insertions": 1.7,
+          "sentence_error": 93.8
+        }
+      },
+      {
+        "topology": "ctc",
+        "wer": 30.06,
+        "errors": 6053,
+        "breakdown": {
+          "substitutions": 4256,
+          "deletions": 1450,
+          "insertions": 347
+        },
+        "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/48919620730",
+        "date": "2026-12-12",
+        "decode_only": true,
+        "checkpoint": "https://github.com/ZhaoZeyu1995/BenNevis/releases/download/models/mini-librispeech-zoo-ctc-ep60/mini-librispeech-zoo-ctc-ep60.pt",
+        "lm": "tgmed",
+        "rescore_lm": null,
+        "note": "the pre-#208 control, unrescored",
+        "kaldi_wer": 30.6,
+        "kaldi_breakdown": {
+          "correct": 71.1,
+          "substitutions": 20.6,
+          "deletions": 8.3,
+          "insertions": 1.7,
+          "sentence_error": 93.8
+        }
+      },
       {
         "topology": "ctc",
         "wer": 46.56,
