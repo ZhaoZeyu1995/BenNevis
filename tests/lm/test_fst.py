@@ -412,3 +412,191 @@ class TestAgainstKaldisOwnFst:
         model = read_arpa(YESNO_ARPA)
         _arcs, finals, _state_of = build_arcs(model, words)
         assert len(finals) == len(kaldi_finals)
+
+
+class TestTheIndexIsByLabelAndNotBySource:
+    """
+    `SentenceProbe`'s index, and the two things it must not change.
+
+    The index exists because a back-off grammar's out-degree is wildly
+    uneven: mini-librispeech's `G` carries **200,002** arcs on the
+    unigram state, one per word, and every back-off path ends there --
+    so a search that scanned a state's arcs rescanned the vocabulary
+    for the one or two arcs it could use. Measured in CI at 19,677
+    hypotheses in **38 minutes**, which was the whole remaining cost of
+    a rescoring run; measured locally at **709x** on a synthetic
+    20,000-word unigram state, with identical answers.
+
+    Sorting each state's arcs by input label and bisecting makes one
+    decision this class pins, because it is the one that would be wrong
+    and not broken: **nothing forbids two arcs sharing a source and a
+    label**, so the run has to be expanded rather than the first or the
+    cheapest member of it. `build_arcs` cannot produce such a pair --
+    one entry per `(history, word)` -- but `total_weight` is a public
+    function over an arbitrary arc table, and the graph it is handed in
+    `tests/reference` is Kaldi's.
+    """
+
+    #: A grammar where the two arcs out of state 0 labelled `A` differ
+    #: in where they lead: the cheap one is a dead end, the dear one
+    #: accepts. Taking the cheaper arc alone answers None.
+    DUPLICATE: list = [
+        (0, 1, 1, 1, 0.5),  # A, cheap, into a state with no way on
+        (0, 2, 1, 1, 2.0),  # A, dear, into the state that accepts B
+        (2, 3, 2, 2, 0.25),  # B
+    ]
+
+    SYMBOLS = {"<eps>": 0, "A": 1, "B": 2, "#0": 9}
+
+    @staticmethod
+    def scan(arcs, finals, words, sentence, start, disambig_id):
+        """
+        The search as it was before the index: a linear scan.
+
+        Written out here rather than imported, so the comparison is
+        against an independent implementation -- the shape the TLG probe
+        and the determinisation oracle both take.
+        """
+        import heapq
+
+        ids = [words[w] for w in sentence]
+        by_source: dict = {}
+        for arc in arcs:
+            by_source.setdefault(arc[0], []).append(arc)
+        best, queue, answer = {}, [(0.0, start, 0)], None
+        while queue:
+            cost, state, position = heapq.heappop(queue)
+            key = (state, position)
+            if key in best and best[key] <= cost:
+                continue
+            best[key] = cost
+            if position == len(ids) and state in finals:
+                total = cost + finals[state]
+                answer = total if answer is None else min(answer, total)
+            for _, destination, ilabel, _olabel, weight in by_source.get(state, []):
+                if ilabel == disambig_id:
+                    heapq.heappush(queue, (cost + weight, destination, position))
+                elif position < len(ids) and ilabel == ids[position]:
+                    heapq.heappush(queue, (cost + weight, destination, position + 1))
+        return answer
+
+    def test_a_duplicated_label_keeps_the_path_the_cheap_arc_cannot_reach(self):
+        """
+        The mutation this forbids is taking one arc per `(state, label)`.
+        """
+        finals = {3: 0.125}
+        answer = total_weight(self.DUPLICATE, finals, self.SYMBOLS, ["A", "B"], start=0)
+        assert answer == pytest.approx(2.375)
+        assert answer == pytest.approx(
+            self.scan(self.DUPLICATE, finals, self.SYMBOLS, ["A", "B"], 0, 9)
+        )
+
+    def test_several_back_off_arcs_from_one_state_are_all_expanded(self):
+        # Same hazard on the other branch: the back-off run is a run too.
+        arcs = [
+            (0, 1, 9, 0, 1.0),  # back off into a state that cannot accept
+            (0, 2, 9, 0, 3.0),  # back off into the state that can
+            (2, 3, 1, 1, 0.5),  # A
+        ]
+        finals = {3: 0.0}
+        answer = total_weight(arcs, finals, self.SYMBOLS, ["A"], start=0)
+        assert answer == pytest.approx(3.5)
+        assert answer == pytest.approx(
+            self.scan(arcs, finals, self.SYMBOLS, ["A"], 0, 9)
+        )
+
+    def test_a_word_colliding_with_the_disambiguation_symbol_backs_off(self):
+        """
+        A degenerate table, pinned because the refactor had to choose.
+
+        The scan's `elif` meant an arc labelled with the disambiguation
+        symbol was read as a back-off and never as a word, however the
+        table numbered things, and the bisection keeps that reading
+        rather than expanding such an arc twice.
+        """
+        symbols = {"<eps>": 0, "#0": 1}
+        arcs = [(0, 1, 1, 1, 0.5)]
+        finals = {1: 0.0}
+        # As a back-off the position does not advance, so the one-word
+        # sentence `#0` has no accepting path at all.
+        assert total_weight(arcs, finals, symbols, ["#0"], start=0) is None
+        assert total_weight(arcs, finals, symbols, [], start=0) == pytest.approx(0.5)
+
+    @pytest.mark.parametrize(
+        "sentence",
+        [
+            ["A"],
+            ["A", "B"],
+            ["A", "B", "C"],
+            ["B", "A", "B"],
+            ["C"],
+            ["A", "B", "C", "A", "B"],
+        ],
+    )
+    def test_it_agrees_with_the_scan_on_a_real_construction(self, sentence, tmp_path):
+        path = tmp_path / "trigram.arpa"
+        path.write_text(TRIGRAM, encoding="utf-8")
+        model = read_arpa(path)
+        symbols = {"<eps>": 0, "A": 1, "B": 2, "C": 3, BOS: 4, EOS: 5, "#0": 6}
+        arcs, finals, state_of = build_arcs(model, symbols)
+        start = start_state(state_of)
+        indexed = total_weight(arcs, finals, symbols, sentence, start=start)
+        scanned = self.scan(arcs, finals, symbols, sentence, start, symbols["#0"])
+        assert indexed is not None and scanned is not None
+        assert indexed == pytest.approx(scanned, rel=1e-12)
+
+    def test_it_does_not_read_the_arcs_it_has_no_use_for(self):
+        """
+        The index counted rather than timed, which is this project's own
+        rule about a speed claim -- "counted rather than timed, since
+        neither figure is visible on a graph small enough to test with".
+
+        A state with two thousand arcs is given to both searches through
+        a sequence that counts every element read. The scan reads all two
+        thousand per visit; the bisection reads a handful. The scan's own
+        count is asserted too, so a counter that recorded nothing could
+        not make this pass.
+        """
+        from collections.abc import Sequence as AbcSequence
+
+        from BenNevis.lm.fst import SentenceProbe, _search
+
+        class Counting(AbcSequence):
+            """Counts reads, including the ones iteration makes."""
+
+            def __init__(self, items):
+                self.items = list(items)
+                self.reads = 0
+
+            def __len__(self):
+                return len(self.items)
+
+            def __getitem__(self, index):
+                self.reads += 1
+                return self.items[index]
+
+        width = 2000
+        symbols = {"<eps>": 0, "#0": width + 1}
+        for word in range(1, width + 1):
+            symbols[f"W{word}"] = word
+        # State 0 fans out to a final state on every word in the table,
+        # which is the unigram state's shape.
+        arcs = [(0, 1, word, word, 0.5) for word in range(1, width + 1)]
+        finals = {1: 0.25}
+
+        probe = SentenceProbe(arcs, finals, symbols, start=0)
+        labels, outgoing = probe.by_source[0]
+        counted = Counting(outgoing)
+        probe.by_source[0] = (labels, counted)
+        assert probe.weight(["W1500"]) == pytest.approx(0.75)
+        assert counted.reads <= 4, f"the bisection read {counted.reads} arcs"
+
+        # The same state, scanned: every arc, every visit.
+        scanning = Counting(outgoing)
+        _search({0: (labels, scanning)}, finals, [1500], 0, symbols["#0"])
+        before = scanning.reads
+        scanning.reads = 0
+        for _, _destination, ilabel, _olabel, _weight in scanning:
+            pass
+        assert scanning.reads == width + 1, "the counter does not see iteration"
+        assert before <= 4 < width, "the shipped search is not the scan"

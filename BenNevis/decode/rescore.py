@@ -74,6 +74,7 @@ Authors:
 """
 
 import logging
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
@@ -141,8 +142,26 @@ def graph_weights(
     # hypotheses at that rate is an hour and a half, in the parent,
     # after the decode -- so the measurement this module exists for
     # could not be taken at all.
+    #
+    # **The two halves are timed apart because they scale with different
+    # things, and one run's log could not tell them apart.** The read and
+    # the arc build are proportional to the *model*, the pricing to the
+    # number of hypotheses, and the first measurement of this lane
+    # reported 38 minutes for the two together -- which left no way to
+    # say whether the fix for the pricing had worked. CLAUDE.md's own
+    # rule, a ratio is not attributable until something is held still,
+    # applied to a log line.
+    started = time.monotonic()
     arcs, finals, state_of = build_arcs(read_arpa(Path(arpa)), words)
     probe = SentenceProbe(arcs, finals, words, start_state(state_of))
+    logging.info(
+        "indexed %d arcs over %d states of %s in %.1fs",
+        len(arcs),
+        len(state_of),
+        arpa,
+        time.monotonic() - started,
+    )
+    started = time.monotonic()
     answers: Dict[Tuple[str, ...], Optional[float]] = {}
     for sequence in sequences:
         if sequence in answers:
@@ -152,6 +171,12 @@ def graph_weights(
         # either, so it is reported instead of scored as though the
         # grammar allowed it.
         answers[sequence] = probe.weight(sequence)
+    logging.info(
+        "priced %d distinct word sequences against %s in %.1fs",
+        len(answers),
+        arpa,
+        time.monotonic() - started,
+    )
     return answers
 
 

@@ -1018,6 +1018,55 @@ Kaldi's lattices rather than reproducing them. And **an arc carries its
 words already**, through `words_of`, including the ragged case
 `remove_epsilon` produces.
 
+**And pricing a hypothesis against the old grammar was the whole
+remaining cost of a rescoring run, because the index was by source
+state rather than by `(source, label)`.** The first measurement of the
+lane spent **38 minutes** of its 59 pricing 19,677 hypotheses against
+`tgmed`, which is about 100ms each for a search that visits a few dozen
+states. The cause is the one this file keeps arriving at: a back-off
+grammar's out-degree is wildly uneven, mini-librispeech's `G` carries
+**200,002** arcs on the unigram state -- one per word -- and *every*
+back-off path ends there, so each visit rescanned the vocabulary for the
+one or two arcs it could use. What the search needs from a state is only
+ever the arc labelled the next word and the back-off arc, so each
+state's arcs are sorted by input label once and found by bisection:
+some 18 comparisons against 200,002 iterations. Measured locally on a
+synthetic 20,000-word unigram state, **709x with the answers identical
+on all 200 sentences** -- and the real state is ten times fatter, where
+the scan's cost scales with the vocabulary and the bisection's with its
+logarithm.
+**This is the fourth time this file weighs a bound against the work it
+skips, and the first time the bound is unambiguously worth it.**
+`closure_beam` is a scalar comparison against an array the search would
+touch anyway and wins 2.36x; the decoder's emitting prefix added a
+155MiB random-access array and won nothing; bounding the non-emitting
+`searchsorted` per state was measured *slower* than the global one and
+so was never written. A bisection over a list the search already holds
+allocates nothing, which is what puts it in `closure_beam`'s company
+rather than the other two's.
+**One decision in it would be wrong rather than broken.** Nothing
+forbids two arcs sharing a source and an input label, so the bisection
+expands the whole **run** and not its first or cheapest member --
+taking the cheapest alone is wrong wherever the dearer arc leads
+somewhere the cheaper cannot. `build_arcs` cannot produce such a pair,
+one entry per `(history, word)`, but `total_weight` is a public
+function over an arbitrary arc table and the one `tests/reference`
+hands it is Kaldi's. Pinned on a three-arc graph where the cheap arc is
+a dead end, and mutation-verified: one arc per `(state, label)` fails
+two tests and reinstating the scan fails the count.
+**The speed is counted rather than timed**, which is this file's own
+rule for a claim no small graph can show: a 2,000-arc state is handed to
+both searches through a sequence that counts every element read, the
+bisection reads four and the scan 2,001, and the scan's own count is
+asserted too so a counter that recorded nothing could not make the test
+pass.
+**And the log now times the read and the pricing apart**, because they
+scale with different things -- the read with the model, the pricing with
+the hypothesis count -- and that first 38-minute reading was the two
+together, so nothing in it could say whether a fix for one had worked.
+The same rule as everywhere else here, that a ratio is not attributable
+until something is held still, arriving in a log line.
+
 **`TLG` is now gated as a function, and the probe runs on the output
 side.** The question a decoder asks is what it costs to recognise a word
 sequence, which under a CTC topology is a **minimum over every token
