@@ -108,12 +108,26 @@ lm=tgmed
 # a fixed checkpoint, so the direction is established and the size is
 # not.
 #
-# Empty by default because the ledger anchors at 30.05% without it, and
-# a default that changes the WER is a re-anchoring rather than a knob --
-# the order `--lm` and `--speed_perturb` were both taken in: measure,
-# re-anchor, then change the default. Setting it also makes stage 0
-# fetch that model, which for `tglarge` is 731MiB.
-rescore_lm=""
+# **`tglarge` by default, and the ledger is anchored on it.** This was
+# empty while nothing had measured it; the order is measure, re-anchor,
+# then change the default, and all three have now happened. Two
+# decode-only readings of the published 60-epoch checkpoint, one Intel
+# and one AMD, give 28.56% and 28.57% against 30.05% and 30.06%
+# unrescored -- 1.50 points from the grammar alone, on the same
+# acoustics, with 695 of 1,089 utterances changing their words and the
+# gain mostly in substitutions rather than deletions.
+#
+# What it costs: stage 0 fetches 759MB it would not otherwise, and the
+# decode step grows by about ten minutes -- 31 of the 120 a CI decode
+# job has. What it does **not** cost is a tuned knob: `lm_scale` stays
+# at 1 and has never been swept, deliberately, because the only test
+# set this corpus has is the one every reading is taken on and tuning a
+# scale on it is what the acoustic-scale sweep was refused for.
+#
+# `decode-faster` cannot do this at all -- it keeps no lattice -- so the
+# Kaldi cross-check in the ledger stays an unrescored figure, and is
+# labelled as one.
+rescore_lm=tglarge
 # How many distinct word sequences to rescore per utterance. Distinct
 # *sequences* and not paths: under a CTC topology one sentence is
 # spelled by astronomically many token paths, so a list of paths would

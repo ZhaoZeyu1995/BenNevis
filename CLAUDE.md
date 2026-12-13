@@ -1080,6 +1080,69 @@ together, so nothing in it could say whether a fix for one had worked.
 The same rule as everywhere else here, that a ratio is not attributable
 until something is held still, arriving in a log line.
 
+**And the ledger anchors on the rescored reading now: 28.56%.**
+`rescore_lm` is `tglarge` by default, which is the third step of the
+order this file prescribes -- measure, re-anchor, then change the
+default -- after two decode-only readings of the published 60-epoch
+checkpoint gave **28.56%** on an Intel Xeon Platinum 8573C and
+**28.57%** on an AMD EPYC 9V45 against 30.05% and 30.06% unrescored.
+One deletion of 20,138 between them, substitutions and insertions
+identical to the error, which is the cross-vendor residual already on
+record rather than anything about the grammar. `max_wer` goes 33.0 to
+**31.5**, the same 2.95 points of allowance over a better anchor.
+
+| | WER | errors | sub | del | ins |
+| --- | --- | --- | --- | --- | --- |
+| `tgmed` graph | 30.06% | 6,053 | 4,256 | 1,450 | 347 |
+| **+ `tglarge` rescoring** | **28.56%** | 5,752 | 4,025 | 1,390 | 337 |
+
+**231 of the 300 errors recovered are substitutions**, where every
+previous improvement on this corpus won by deleting less -- SpecAugment,
+the conformer, the third time mask, our search over `decode-faster`. A
+larger grammar fixes word choice instead, so it stacks with the acoustic
+work rather than competing with it, and it is the first result here that
+does.
+**`lm_scale` stays at 1 and has never been swept**, deliberately: the
+only test set this corpus has is the one every reading is taken on, and
+tuning a scale on it is exactly what the acoustic-scale sweep was
+refused for. The anchor is therefore an untuned figure.
+**Three consequences, and the first is a gate that had to be narrowed
+rather than satisfied.** `decode-faster` is `FasterDecoder` and keeps no
+lattice, so it cannot produce an n-best list and **cannot be rescored at
+all** -- there is no counterpart figure for a rescored reading, and
+comparing our rescored WER with its unrescored one would credit the
+search with a larger grammar, the error this file already refused when
+it kept the cross-toolkit table on `tgsmall`. So
+`test_the_python_decoder_won_on_every_recorded_run` became
+`..._on_every_comparable_run`: it skips a rescored entry, **requires**
+the figure on an unrescored one so the skip cannot quietly cover
+everything, and requires the ledger to say why where no comparison
+exists. That is the per-stage retirement this file prescribes, taken
+because the comparison stopped existing rather than because it became
+inconvenient. The asymmetry is worth stating plainly: **the anchor now
+does something the dependency being removed cannot do.**
+**The second is that the coupling is machine-checked for the first
+time.** "A ledger anchors on what the recipe produces by default" has
+been applied by hand four times -- `--lm`, SpecAugment, the third time
+mask, speed perturbation -- and nothing compared the recipe's declared
+default with the anchor's configuration.
+`test_the_anchor_was_measured_at_the_recipes_own_grammar` reads `lm` and
+`rescore_lm` out of `run.sh` and requires them to equal what `measured`
+records, so a default changed without re-anchoring fails rather than
+leaving the gate describing a configuration the recipe no longer
+produces -- the quiet half of that failure, since the gate still passes.
+**The third is a download the training lane declines.** Stage 0 fetches
+exactly the models `--lms` names, so `tglarge` as a default adds 759MB
+to every preparation -- including `tools/kaggle/train.py`, which runs
+stages 0 to 3 and stage 5 and never opens it, on a platform with no
+cache and an openslr mirror measured here at 68 KB/s in the bad case.
+That is the all-or-nothing waste `--lms` was introduced to remove,
+arriving from the other direction as a default. The kernel passes
+`--rescore_lm ""` on its preparation call alone, which is the opposite
+of the `--lm` defect's shape and safe for the same reason it was unsafe
+there: the flag acts in stage 0 and stage 10, and that lane runs neither
+stage 10 nor any decode.
+
 **`TLG` is now gated as a function, and the probe runs on the output
 side.** The question a decoder asks is what it costs to recognise a word
 sequence, which under a CTC topology is a **minimum over every token
