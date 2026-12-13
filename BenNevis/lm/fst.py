@@ -37,6 +37,8 @@ Authors:
 
 from __future__ import annotations
 
+import bisect
+import heapq
 from typing import Dict, Iterable, List, Optional, Sequence, Tuple
 
 from BenNevis.lm.arpa import BOS, EOS, LOG10_TO_NAT, ArpaModel
@@ -246,6 +248,11 @@ def build_fst_text(
     return "\n".join(lines) + "\n"
 
 
+#: What a state with no outgoing arcs indexes to. A module constant so
+#: the search's `get` has nothing to allocate per visit.
+_NO_ARCS: Tuple[List[int], List[Arc]] = ([], [])
+
+
 class SentenceProbe:
     """
     The arc table indexed once, so many sentences can be priced.
@@ -257,6 +264,31 @@ class SentenceProbe:
     hypothesis of a thousand utterances, and paying the grouping per
     question is the shape `LabelProbe` already exists to avoid one level
     up: "the pack is per graph, not per question".
+
+    **The index is by `(source, input label)` and not by source alone,
+    which is the difference between pricing a hypothesis in
+    milliseconds and in a tenth of a second.** Grouping by source made
+    each visit to a state scan all of its arcs, and a back-off grammar's
+    out-degree is not uniform: mini-librispeech's `G` has **200,002**
+    arcs on the unigram state, one per word, and *every* back-off path
+    ends there -- so the search rescanned two hundred thousand arcs for
+    the one or two it could use, on every back-off, of every position, of
+    every hypothesis. Measured in CI: 19,677 hypotheses took **38
+    minutes** to price that way, which was the whole remaining cost of a
+    rescoring run.
+    What the search needs from a state is only ever two things: the arc
+    labelled the next word, and the back-off arc. So the arcs of each
+    state are sorted by input label once and found by bisection, which
+    is some 18 comparisons against 200,002 iterations.
+    Note this is the project's own rule about bounds arriving for the
+    fourth time, and the first in which the bound is unambiguously worth
+    it: `closure_beam` is a scalar comparison against an array the
+    search would touch anyway and wins 2.36x, the decoder's emitting
+    prefix added a 155MiB random-access array and won nothing, and
+    bounding the non-emitting `searchsorted` per state was measured
+    *slower* than the global one. A bisection over a list the search
+    already holds allocates nothing and skips work proportional to the
+    vocabulary.
 
     The search itself is `total_weight`'s, which is also the oracle the
     FST construction is checked against -- so this is an index in front
@@ -288,9 +320,16 @@ class SentenceProbe:
         start: int = 0,
         disambig: str = DISAMBIG,
     ) -> None:
-        self.by_source: Dict[int, List[Arc]] = {}
+        grouped: Dict[int, List[Arc]] = {}
         for arc in arcs:
-            self.by_source.setdefault(arc[0], []).append(arc)
+            grouped.setdefault(arc[0], []).append(arc)
+        #: Each state's arcs sorted by input label, beside the labels on
+        #: their own so the bisection compares integers in C rather than
+        #: calling a key function per probe.
+        self.by_source: Dict[int, Tuple[List[int], List[Arc]]] = {}
+        for source, outgoing in grouped.items():
+            outgoing.sort(key=lambda arc: arc[2])
+            self.by_source[source] = ([arc[2] for arc in outgoing], outgoing)
         self.finals = finals
         self.symbols = symbols
         self.start = start
@@ -320,7 +359,7 @@ class SentenceProbe:
 
 
 def _search(
-    by_source: Dict[int, List[Arc]],
+    by_source: Dict[int, Tuple[List[int], List[Arc]]],
     finals: Dict[int, float],
     words: Sequence[int],
     start: int,
@@ -333,9 +372,15 @@ def _search(
     without advancing the position -- which is why this is a search
     rather than a walk, and why a back-off FST can give a sentence a
     total cheaper than the back-off rule's.
-    """
-    import heapq
 
+    Each state's arcs arrive sorted by input label, so the two kinds the
+    search can use are found by bisection rather than by a scan -- see
+    `SentenceProbe`. **Both are expanded as a run and not as a single
+    arc**, because nothing forbids two arcs sharing a source and a
+    label: taking the cheaper of them alone would be wrong wherever the
+    dearer one leads somewhere the cheaper cannot.
+    """
+    length = len(words)
     best: Dict[Tuple[int, int], float] = {}
     queue: List[Tuple[float, int, int]] = [(0.0, start, 0)]
     answer: Optional[float] = None
@@ -347,15 +392,30 @@ def _search(
             continue
         best[key] = cost
 
-        if position == len(words) and state in finals:
+        if position == length and state in finals:
             total = cost + finals[state]
             answer = total if answer is None else min(answer, total)
 
-        for _, destination, ilabel, _olabel, weight in by_source.get(state, []):
-            if ilabel == disambig_id:
-                heapq.heappush(queue, (cost + weight, destination, position))
-            elif position < len(words) and ilabel == words[position]:
-                heapq.heappush(queue, (cost + weight, destination, position + 1))
+        labels, outgoing = by_source.get(state, _NO_ARCS)
+        count = len(labels)
+
+        # The back-off arcs, which consume no word.
+        index = bisect.bisect_left(labels, disambig_id)
+        while index < count and labels[index] == disambig_id:
+            weight = outgoing[index][4]
+            heapq.heappush(queue, (cost + weight, outgoing[index][1], position))
+            index += 1
+
+        # The arcs labelled the next word. Skipped when that word *is* the
+        # disambiguation symbol, so a table where the two collide keeps the
+        # back-off reading it had when this was a scan with an `elif`.
+        if position < length and words[position] != disambig_id:
+            label = words[position]
+            index = bisect.bisect_left(labels, label)
+            while index < count and labels[index] == label:
+                weight = outgoing[index][4]
+                heapq.heappush(queue, (cost + weight, outgoing[index][1], position + 1))
+                index += 1
 
     return answer
 
