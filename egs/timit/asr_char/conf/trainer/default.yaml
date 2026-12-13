@@ -12,3 +12,20 @@ log_every_n_steps: 50
 # makes different. An attention encoder effectively needs one; a BLSTM
 # trains without.
 warmup_steps: 0
+
+# **Mixed precision for the encoder's forward pass, with the graph loss
+# still in fp32.** Off, because the ledger was measured without it and a
+# default that changes the model is a re-anchoring rather than a knob --
+# the order `--lm`, SpecAugment and speed perturbation were all taken
+# in: measure, re-anchor, then change the default.
+#
+# It is declared here, at zero effect, for the reason `warmup_steps` is:
+# Hydra's struct mode refuses `trainer.amp=true` for a key the config
+# does not hold, so a setting absent from every recipe is a setting no
+# recipe can reach -- "a replacement nothing calls is not a
+# replacement", arriving in a config rather than at a call site.
+#
+# CUDA only. `Trainer` raises on another device rather than running
+# bfloat16 on the CPU, which is slower than the fp32 it would replace,
+# and MPS has no autocast at all.
+amp: false

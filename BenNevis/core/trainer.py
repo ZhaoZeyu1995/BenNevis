@@ -76,6 +76,10 @@ class Trainer:
     grad_max_norm: Optional[float]
         The maximum norm of the gradients, default is None.
         torch.nn.utils.clip_grad_norm_ will be used if this is set.
+    amp: bool
+        Whether to run the **encoder's forward pass** in mixed
+        precision, with the graph loss still computed in fp32. Off by
+        default; see `_autocast` for what it does and does not cover.
     warmup_steps: Optional[int]
         Raise the learning rate linearly from zero to the configured one
         over this many **optimiser updates**, default None for no
@@ -95,6 +99,7 @@ class Trainer:
         optimizers: Optional[List[torch.optim.Optimizer]] = None,
         schedulers: Optional[List[torch.optim.lr_scheduler._LRScheduler]] = None,
         warmup_steps: Optional[int] = None,
+        amp: bool = False,
         loss_func: Optional["GraphLoss"] = None,
         spec_augment: Optional[Dict[str, Any]] = None,
         exp_dir: Optional[str] = None,
@@ -246,6 +251,26 @@ class Trainer:
         self.log_every_n_steps = log_every_n_steps
         self.accum_grad_steps = accum_grad_steps
         self.grad_max_norm = grad_max_norm
+
+        # **Mixed precision is CUDA-only here, and asked for rather than
+        # detected.** `torch.autocast` accepts a CPU device type and
+        # would run the encoder in bfloat16 there, which is slower than
+        # fp32 on every machine this project has measured; MPS has no
+        # autocast at all. So a request on another device is refused
+        # loudly rather than downgraded silently -- the rule
+        # `resolve_device` already follows, because a run that asked for
+        # something and quietly got something else wastes hours before
+        # anyone notices.
+        self.amp = bool(amp)
+        if self.amp and self.device.type != "cuda":
+            raise ValueError(
+                f"amp=True needs a CUDA device and this Trainer is on "
+                f"{self.device}; autocast on the CPU is bfloat16 and "
+                f"slower than fp32, and MPS has no autocast"
+            )
+        # `GradScaler` only where it does something: fp16 gradients
+        # underflow without it, and it is a no-op when disabled.
+        self.scaler = torch.amp.GradScaler("cuda", enabled=self.amp)
 
         # DDP is applied wherever the device supports it, including at
         # world_size 1, so that a single-process run exercises the same code
@@ -532,8 +557,31 @@ class Trainer:
         if self.spec_augment is not None and "feats" in batch:
             inputs = self.spec_augment(inputs, input_lens)
 
-        outputs = self.model(inputs, input_lens)
+        with self._autocast():
+            outputs = self.model(inputs, input_lens)
         log_probs, log_prob_lens = outputs[0], outputs[1]
+        # **The fp32 boundary, and it is the whole of what makes mixed
+        # precision safe here.** CLAUDE.md's rule is exact: "Do not put
+        # the k2 graph loss inside `torch.autocast`. FST intersection and
+        # score accumulation are numerically delicate; autocast the
+        # encoder forward and compute the loss in fp32." The cast is
+        # explicit rather than left to autocast's own fp32 list, because
+        # whether the encoder's last operation upcasts depends on the
+        # encoder -- a log_softmax does and a bare linear does not -- so
+        # relying on it would make the boundary a property of the model
+        # rather than of this line. It is a no-op when `amp` is off,
+        # `log_probs` already being fp32, so nothing changes for a run
+        # that did not ask for this.
+        #
+        # **`_predict_batch` is deliberately not autocast**, which is the
+        # other half of the boundary. It writes the posteriors the
+        # decoder reads, so running it in fp16 would move every WER in
+        # both ledgers -- and this project has already paid once for a
+        # prediction path that silently differed from what was intended,
+        # when `F.dropout` left dropout on at decode time for 0.96
+        # points. Inference precision is its own decision, taken at
+        # `run/predict.py`, not inherited from a training flag.
+        log_probs = log_probs.float()
 
         target_lengths = batch["target_lengths"].to(
             self.device, non_blocking=pin_memory
@@ -545,6 +593,37 @@ class Trainer:
             target_lengths,
         )
         return loss
+
+    def _autocast(self):
+        """
+        The encoder's forward pass in mixed precision, or nothing.
+
+        **What it covers is deliberately narrow.** `torch.autocast` is
+        entered around the model's forward and left before the loss, so
+        the k2 intersection and the score accumulation stay in fp32.
+
+        It is reached from `_compute_loss`, so training, validation and
+        the test pass run the encoder at the same precision -- a
+        validation loss computed at a different precision from the
+        training forward would wander against the model rather than with
+        it. `_predict_batch` is **not** covered, deliberately: see the
+        boundary comment there.
+
+        **fp16 rather than bfloat16**, because the free GPU this project
+        measures on is a T4: Turing has fp16 tensor cores and no native
+        bfloat16, so bf16 there is emulated and slower than the fp32 it
+        would replace. That makes `GradScaler` necessary rather than
+        optional, fp16 gradients underflowing without it.
+
+        Returns
+        -------
+        context: ContextManager
+            `torch.autocast` when `amp` is on, else a null context, so
+            the call site carries no branch.
+        """
+        if not self.amp:
+            return contextlib.nullcontext()
+        return torch.autocast(device_type="cuda", dtype=torch.float16)
 
     def _mean_over_ranks(self, loss: torch.Tensor) -> float:
         """
@@ -672,9 +751,20 @@ class Trainer:
         # size. Without this the effective learning rate scales with
         # accum_grad_steps.
         with holding:
-            (loss / self.accum_grad_steps).backward()
+            # `scale` multiplies the loss by a large constant so that
+            # fp16 gradients do not underflow to zero on the way back.
+            # It is the identity when `amp` is off.
+            self.scaler.scale(loss / self.accum_grad_steps).backward()
         if last_of_group:
             if self.grad_max_norm:
+                # **Unscaled first, or the clip is applied to the scaled
+                # gradient and so against a threshold thousands of times
+                # the configured one** -- not an error, just a
+                # `grad_max_norm` that silently stops binding, which on
+                # this recipe is the setting that makes its learning
+                # rate usable at all.
+                for opt in self.optimizers:
+                    self.scaler.unscale_(opt)
                 torch.nn.utils.clip_grad_norm_(
                     self.model.parameters(), self.grad_max_norm
                 )
@@ -682,8 +772,12 @@ class Trainer:
             # be at the warmed rate or there is nothing being warmed up.
             self._warm_up()
             for opt in self.optimizers:
-                opt.step()
+                # `scaler.step` skips the update entirely on a step whose
+                # gradients overflowed and `update` then lowers the
+                # scale; both are no-ops when `amp` is off.
+                self.scaler.step(opt)
                 opt.zero_grad(set_to_none=True)
+            self.scaler.update()
         return self._mean_over_ranks(loss)
 
     def _valid_batch(self, batch: Dict[str, Any], pin_memory: bool = False) -> float:
