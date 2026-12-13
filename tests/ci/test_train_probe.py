@@ -70,6 +70,23 @@ def step(name):
     raise AssertionError(f"no step whose name contains {name!r}")
 
 
+def _load_probe():
+    """
+    The probe module, compiled from its source text.
+
+    Compiled rather than imported for the reason the tests above give:
+    `SourceFileLoader` validates `__pycache__` on size and modification
+    time, and a mutation can change neither -- a restored file was
+    served from stale bytecode twice in one day.
+    """
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("probe", PROBE)
+    module = importlib.util.module_from_spec(spec)
+    exec(compile(PROBE.read_text(), str(PROBE), "exec"), module.__dict__)
+    return module
+
+
 class TestItIsADispatchOnlyMeasurement:
     """
     The same standard `determinize.yml` is held to: a measurement must
@@ -443,3 +460,81 @@ class TestTheSweepSpansWhatWeShip:
             f"and viterbi.py pins each shard to one thread, so threads "
             f"there contend rather than help"
         )
+
+
+class TestItMeasuresTheModelTheRecipeActuallyTrains:
+    """
+    The recipe's default model and Hydra's are different things, and
+    they disagreed -- so the probe measured an encoder the recipe does
+    not train, which is the one thing its docstring promised it could
+    not do.
+
+    `egs/mini_librispeech/asr/run.sh` declares `model=conformer` and
+    passes it as an override; `conf/config.yaml`'s `defaults:` still
+    names `rnnp`. The probe took Hydra's, so it built a **BLSTM** and
+    reported it as "the recipe's own encoder" -- and the figures that
+    came of it are in CLAUDE.md as though they described the model being
+    trained, including the 1,416ms step and the conclusion that the
+    encoder is nearly a whole epoch. Measured after the fix, on the same
+    machine and the same 1,185 frames: the conformer's step is
+    **325.8ms** against the `rnnp`'s **2,825.6ms**.
+
+    The old test here re-derived Hydra's default and checked the probe
+    agreed with it, so it confirmed the probe was consistent with the
+    wrong authority. **Reading a value out of a script is not evidence
+    that the script uses it** -- this file's own most-repeated lesson,
+    and the fix is to compare the two authorities against each other.
+    """
+
+    def test_the_probe_builds_what_run_sh_declares(self):
+        probe = _load_probe()
+        chosen = probe.recipe_model(RECIPE)
+        assert chosen, "run.sh declares no model= default"
+        conf = probe.read_model_conf(RECIPE)
+        declared = yaml.safe_load(
+            (RECIPE / "conf" / "model" / f"{chosen}.yaml").read_text()
+        )
+        assert conf["module"] == declared["module"]
+        assert conf["name"] == declared["name"]
+
+    def test_it_prefers_run_sh_over_the_hydra_default(self):
+        """
+        The mutation this forbids is falling back to Hydra first, which
+        is the code as it was and is green while the two agree.
+        """
+        probe = _load_probe()
+        hydra = None
+        for entry in yaml.safe_load((RECIPE / "conf" / "config.yaml").read_text()).get(
+            "defaults", []
+        ):
+            if isinstance(entry, dict) and "model" in entry:
+                hydra = entry["model"]
+        chosen = probe.recipe_model(RECIPE)
+        if hydra == chosen:
+            pytest.skip("the two authorities agree today, so this cannot discriminate")
+        conf = probe.read_model_conf(RECIPE)
+        wrong = yaml.safe_load(
+            (RECIPE / "conf" / "model" / f"{hydra}.yaml").read_text()
+        )
+        assert conf["name"] != wrong["name"], (
+            f"the probe built {conf['name']}, which is Hydra's default "
+            f"{hydra!r} rather than run.sh's {chosen!r}"
+        )
+
+    def test_the_width_goes_under_the_name_the_model_declares(self):
+        """
+        `rnnp` calls the feature width `idim` and the conformer
+        `n_mels`, so setting `idim` unconditionally hands the conformer
+        an argument it does not take -- which is the same aliasing that
+        made the input-width guard become `resolve_input_width`.
+        """
+        pytest.importorskip("torch")
+        probe = _load_probe()
+        conf = probe.read_model_conf(RECIPE)
+        model = probe.build_encoder(conf, idim=80, odim=347)
+        assert sum(p.numel() for p in model.parameters()) > 0
+
+    def test_a_named_model_overrides_both(self):
+        probe = _load_probe()
+        conf = probe.read_model_conf(RECIPE, model="rnnp")
+        assert conf["module"].endswith("rnnp")

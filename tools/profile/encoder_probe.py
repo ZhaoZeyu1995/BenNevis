@@ -75,12 +75,26 @@ import contextlib
 import importlib
 import json
 import platform
+import re
 import sys
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import torch
+
+#: **torch is imported inside the functions that need it, not at module
+#: scope.** `read_model_conf` and `recipe_model` are a `yaml` read and a
+#: regular expression, and the tests that pin which encoder this probe
+#: builds are the cheapest and most valuable it has -- so they belong in
+#: tier 1, which installs pytest and pyyaml and nothing else. With the
+#: import up here they could not run there: `exec`ing this file to reach
+#: those two functions pulled in torch and failed on five jobs at once,
+#: which is the same mistake `decoder_probe.py` already records ("`--
+#: compare` is arithmetic over two JSON files and has no business
+#: needing torch, so the heavy imports are behind a function").
+#: It was made again here because tier 1 was run locally, in a venv that
+#: has torch, which is precisely what CLAUDE.md says that check cannot
+#: tell you.
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -127,7 +141,43 @@ def mib(value: Optional[int]) -> Optional[int]:
     return round(value / 2**20)
 
 
-def read_model_conf(recipe: Path) -> Dict[str, Any]:
+def recipe_model(recipe: Path) -> Optional[str]:
+    """
+    The model a recipe trains by default, read from `run.sh`.
+
+    **The recipe's default and Hydra's are different things, and they
+    disagree today.** `egs/mini_librispeech/asr/run.sh` declares
+    `model=conformer` and passes it as an override, while
+    `conf/config.yaml`'s `defaults:` still names `rnnp` -- so a probe
+    taking the Hydra default built a **BLSTM** while this recipe has
+    trained a conformer since the re-anchoring, and reported it as "the
+    recipe's own encoder". The figures that came of it are in CLAUDE.md
+    as though they described the model being trained: 1,416ms a step,
+    and the conclusion that the encoder is nearly a whole epoch.
+    That is this file's own stated reason for reading the config rather
+    than restating it -- "a probe measuring a shape the recipe does not
+    train would be worse than no probe" -- defeated by reading the
+    *wrong* authority rather than by hardcoding anything.
+
+    Arguments
+    ---------
+    recipe: Path
+        The recipe directory.
+
+    Returns
+    -------
+    model: Optional[str]
+        The `model=` default in `run.sh`, or None where the recipe has
+        no such variable, in which case Hydra's default is the answer.
+    """
+    script = recipe / "run.sh"
+    if not script.is_file():
+        return None
+    found = re.search(r"^model=(\S+)", script.read_text(), re.M)
+    return found.group(1) if found else None
+
+
+def read_model_conf(recipe: Path, model: Optional[str] = None) -> Dict[str, Any]:
     """
     Read a recipe's model configuration.
 
@@ -140,6 +190,9 @@ def read_model_conf(recipe: Path) -> Dict[str, Any]:
     ---------
     recipe: Path
         The recipe directory, for example `egs/mini_librispeech/asr`.
+    model: Optional[str]
+        A model to read instead of the recipe's default, for measuring
+        one the recipe does not currently train.
 
     Returns
     -------
@@ -150,10 +203,13 @@ def read_model_conf(recipe: Path) -> Dict[str, Any]:
     default = recipe / "conf" / "config.yaml"
     if not default.is_file():
         raise SystemExit(f"{default} does not exist")
-    chosen: Optional[str] = None
-    for entry in yaml.safe_load(default.read_text()).get("defaults", []):
-        if isinstance(entry, dict) and "model" in entry:
-            chosen = entry["model"]
+    # `run.sh` first, because that is what a dispatch runs; Hydra's
+    # default is the fallback for a recipe that declares no `model=`.
+    chosen: Optional[str] = model or recipe_model(recipe)
+    if chosen is None:
+        for entry in yaml.safe_load(default.read_text()).get("defaults", []):
+            if isinstance(entry, dict) and "model" in entry:
+                chosen = entry["model"]
     if chosen is None:
         raise SystemExit(f"{default} names no model in its defaults")
     path = recipe / "conf" / "model" / f"{chosen}.yaml"
@@ -162,7 +218,7 @@ def read_model_conf(recipe: Path) -> Dict[str, Any]:
     return yaml.safe_load(path.read_text())
 
 
-def build_encoder(conf: Dict[str, Any], idim: int, odim: int) -> torch.nn.Module:
+def build_encoder(conf: Dict[str, Any], idim: int, odim: int) -> "Any":
     """
     Instantiate the encoder the configuration names.
 
@@ -180,8 +236,22 @@ def build_encoder(conf: Dict[str, Any], idim: int, odim: int) -> torch.nn.Module
     model: torch.nn.Module
         The encoder, called as `model(inputs, input_lens)`.
     """
+    import torch
+
     kwargs = dict(conf.get("kwargs") or {})
-    kwargs["idim"] = idim
+    # **The feature width's name is the model's to choose.** `rnnp` and
+    # the conformer call it `idim` and `n_mels` respectively, for the
+    # same quantity -- which is why the input-width guard became
+    # `resolve_input_width`, keyed on whichever alias a model declares,
+    # after `TransformerModel` carried an unchecked literal 80 under the
+    # second name. Setting `idim` unconditionally here would hand the
+    # conformer an argument it does not take.
+    for alias in ("idim", "n_mels"):
+        if alias in kwargs:
+            kwargs[alias] = idim
+            break
+    else:
+        kwargs["idim"] = idim
     kwargs["odim"] = odim
     module = importlib.import_module(conf["module"])
     torch.manual_seed(0)
@@ -189,7 +259,7 @@ def build_encoder(conf: Dict[str, Any], idim: int, odim: int) -> torch.nn.Module
 
 
 def time_steps(
-    model: torch.nn.Module,
+    model: "Any",
     batch: int,
     frames: int,
     idim: int,
@@ -236,6 +306,8 @@ def time_steps(
         resident-size reads succeeded, so an undersampled row is visible
         rather than passing as a measurement.
     """
+    import torch
+
     from BenNevis.utils.memory import PeakRss, rss_bytes, trim_malloc
 
     # Before the baseline, not after: the previous configuration's freed
@@ -270,6 +342,8 @@ def time_steps(
 
 
 def main() -> None:
+    import torch
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--recipe",
