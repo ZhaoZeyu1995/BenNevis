@@ -4372,11 +4372,40 @@ cannot be asserted in tier 1b and the failure modes can.
   leak with a cache's name on it. Past the cap a transcript is rebuilt
   exactly as before, so a larger corpus degrades to the old behaviour
   for the excess rather than failing.
-  **What it is worth is not yet measured**, and the arithmetic to beat
-  is modest: at batch 2 it should take the step from 106.6ms to about
-  79, and with batch 8 the two together are roughly 2x rather than the
-  4x this file was reaching for an hour earlier. The figure wants the
-  probe re-run, not this paragraph.
+  **It is measured now, and it is worth 1.34x at the recipe's own batch
+  and almost nothing at a large one.** The same probe, same T4 class,
+  same 1,185 frames, master before and after the cache:
+
+  | batch | step before | after | gain | `num_graph` | per utterance |
+  | --- | --- | --- | --- | --- | --- |
+  | **2**, the recipe's own | 106.6ms | **79.5** | **1.34x** | 29.2 -> **0.68** | 39.7ms |
+  | 4 | 156.9 | 132.6 | 1.18x | 29.6 -> 0.76 | 33.1 |
+  | 8 | 265.4 | 245.9 | 1.08x | 30.4 -> 0.88 | 30.7 |
+  | 16 | 482.1 | 461.2 | 1.05x | 33.4 -> 0.94 | 28.8 |
+  | 32 | 920.4 | 900.6 | 1.02x | 37.4 -> 1.09 | 28.1 |
+
+  `compile_training_graph` fell **43x**, 29.2ms to 0.68, and the
+  predicted "about 79ms" at batch 2 came out at 79.5 -- which is the
+  one prediction in this stretch of work that held.
+  **The finding is that the cache and a larger batch are substitutes
+  rather than complements**, and nothing in this file said so before it
+  was measured. They attack one cost from two directions: a fixed 28ms
+  is either removed or spread, and doing both does not remove it twice.
+  Per utterance against the shipped configuration, the batch alone at 32
+  is **1.85x**, the batch and the cache together **1.89x** -- so once
+  the batch is raised the cache contributes about 2%, and at the
+  recipe's own batch it is the whole of what is available.
+  It is kept because it is exact, costs nothing, and helps most exactly
+  where the recipe is today and where a memory-constrained run would
+  stay. But **the two training changes of 13 December do not
+  compound**, and reading the 1.34x and the 1.85x as 2.5x would be the
+  arithmetic this file keeps warning about -- a ratio is not a
+  measurement of what changed until something is held still, and here
+  the thing held still is the fixed cost both levers aim at.
+  **So the honest ceiling for the training lane is about 1.9x**, of
+  which the batch is nearly all, and that is the figure to plan
+  against rather than the 3 to 4x this file reached for before any of it
+  was measured.
 
   **`persistent_workers` was considered and refused**, which is worth
   recording because it is the obvious next line in the dataloader and it
