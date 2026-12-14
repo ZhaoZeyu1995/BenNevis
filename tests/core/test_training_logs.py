@@ -92,9 +92,21 @@ class TestEachEpochIsLogged:
             for record in caplog.records
             if record.message.startswith("Epoch ")
         ]
-        assert len(lines) == 3, lines
-        assert lines[0].startswith("Epoch 1/3:")
-        assert lines[-1].startswith("Epoch 3/3:")
+        # **Two kinds of line an epoch, and the test names both rather
+        # than counting them.** It asserted exactly one, which was the
+        # whole contract until the epoch gained a timing line -- and a
+        # count is the loosest way to state "the log is readable and the
+        # loss line is parseable". So the losses are counted as losses,
+        # the timings as timings, and anything else beginning "Epoch "
+        # fails: a third kind added without a decision is what this
+        # guards, since `tqdm` off-terminal once wrote thousands.
+        losses = [line for line in lines if "train loss" in line]
+        timings = [line for line in lines if " timing:" in line]
+        assert len(losses) == 3, losses
+        assert len(timings) == 3, timings
+        assert len(losses) + len(timings) == len(lines), lines
+        assert losses[0].startswith("Epoch 1/3:")
+        assert losses[-1].startswith("Epoch 3/3:")
 
     def test_the_line_carries_the_losses_and_the_step(
         self, process_group, dataset_for_logs, tmp_path, monkeypatch, caplog
@@ -251,3 +263,155 @@ class TestTheHeapIsTrimmedEachEpoch:
             trainer.fit(loader, valid)
         assert len(calls) == 2, calls
         assert not [r for r in caplog.records if r.message.startswith("memory")]
+
+
+class TestTheEpochSaysWhereItsTimeWent:
+    """
+    The counters that closed a 40% hole in the arithmetic.
+
+    `tools/profile/train_step_probe.py` puts a training step at 106.6ms
+    on a T4 at this recipe's batch, and 448 of those is 48 seconds
+    against epochs measured at **81** -- so about 40% of an epoch was
+    outside the thing every optimisation of this lane has aimed at, and
+    nothing measured it. Data loading, validation and the per-epoch
+    `malloc_trim` all live in that gap.
+
+    **These tests pin the accounting, not the figures.** A timing is a
+    timing; what can be asserted is that the epoch reports one, that the
+    counters separate waiting from computing, and that the loss line --
+    which `tools/kaggle/train.py` selects on and the ledger's curve is
+    read out of -- was not widened to carry them.
+    """
+
+    def test_a_trained_epoch_records_its_timing(
+        self, process_group, dataset_for_logs, tmp_path, monkeypatch, caplog
+    ):
+        from omegaconf import OmegaConf
+
+        monkeypatch.setenv("WANDB_MODE", "disabled")
+        trainer, loader, valid = dataset_for_logs(
+            tmp_path,
+            max_epochs=1,
+            config=OmegaConf.create({"logger": {"project": None, "name": "t"}}),
+        )
+        with caplog.at_level(logging.INFO):
+            trainer.fit(loader, valid)
+
+        timing = trainer.last_epoch_timing
+        assert timing, "the epoch recorded no timing"
+        for key in ("waiting", "computing", "batches"):
+            assert key in timing, key
+        assert timing["batches"] > 0
+        assert timing["computing"] > 0
+        assert timing["waiting"] >= 0
+
+    def test_the_wait_is_really_the_dataloaders(
+        self, process_group, dataset_for_logs, tmp_path, monkeypatch, caplog
+    ):
+        """
+        A deliberately slow loader, because `waiting >= 0` is satisfied
+        by a counter that is never advanced.
+
+        That is what the first version of the test above asserted, and
+        deleting the accumulation passed it -- the fixture's dataset is
+        in memory, so the real wait is microseconds and indistinguishable
+        from zero. **A test of a timer has to make the thing it times
+        take time.** Fifty milliseconds a batch against a four-dimensional
+        toy model's forward is three orders of magnitude, so this is a
+        discrimination rather than a race.
+        """
+        import time as timing_module
+
+        from omegaconf import OmegaConf
+
+        class Slow:
+            """The loader, with a stall before each batch."""
+
+            def __init__(self, inner, delay):
+                self.inner = inner
+                self.delay = delay
+
+            def __getattr__(self, name):
+                return getattr(self.inner, name)
+
+            def __iter__(self):
+                for item in self.inner:
+                    timing_module.sleep(self.delay)
+                    yield item
+
+        monkeypatch.setenv("WANDB_MODE", "disabled")
+        trainer, loader, valid = dataset_for_logs(
+            tmp_path,
+            max_epochs=1,
+            config=OmegaConf.create({"logger": {"project": None, "name": "t"}}),
+        )
+        with caplog.at_level(logging.INFO):
+            trainer.fit(Slow(loader, 0.05), valid)
+
+        timing = trainer.last_epoch_timing
+        assert timing["waiting"] > timing["computing"], (
+            f"a loader stalled 50ms a batch reported {timing['waiting']:.4f}s "
+            f"waiting against {timing['computing']:.4f}s computing, so the "
+            f"wait is not being accumulated"
+        )
+        assert timing["waiting"] >= 0.05 * timing["batches"] * 0.8, timing
+
+    def test_a_trainer_that_has_not_trained_has_a_shape(self, trainer_factory):
+        # Empty rather than absent, so a caller reads a shape and not an
+        # AttributeError -- the `num_batches` lesson from the samplers,
+        # where declaring the attribute alone was not enough but having
+        # none at all was worse.
+        assert trainer_factory().last_epoch_timing == {}
+
+    def test_the_loss_line_was_not_widened(
+        self, process_group, dataset_for_logs, tmp_path, monkeypatch, caplog
+    ):
+        """
+        Two things parse that line, so the timing goes beside it.
+        """
+        from omegaconf import OmegaConf
+
+        monkeypatch.setenv("WANDB_MODE", "disabled")
+        trainer, loader, valid = dataset_for_logs(
+            tmp_path,
+            max_epochs=1,
+            config=OmegaConf.create({"logger": {"project": None, "name": "t"}}),
+        )
+        with caplog.at_level(logging.INFO):
+            trainer.fit(loader, valid)
+
+        losses = [
+            record.message
+            for record in caplog.records
+            if record.message.startswith("Epoch ") and "train loss" in record.message
+        ]
+        assert len(losses) == 1, losses
+        for word in ("computing", "waiting", "validating"):
+            assert word not in losses[0], (
+                f"the loss line now carries {word!r}; tools/kaggle/train.py "
+                f"selects on this line and the ledger's curve is read out "
+                f"of it"
+            )
+
+    def test_the_timing_line_separates_waiting_from_computing(
+        self, process_group, dataset_for_logs, tmp_path, monkeypatch, caplog
+    ):
+        from omegaconf import OmegaConf
+
+        monkeypatch.setenv("WANDB_MODE", "disabled")
+        trainer, loader, valid = dataset_for_logs(
+            tmp_path,
+            max_epochs=1,
+            config=OmegaConf.create({"logger": {"project": None, "name": "t"}}),
+        )
+        with caplog.at_level(logging.INFO):
+            trainer.fit(loader, valid)
+
+        timings = [
+            record.message
+            for record in caplog.records
+            if record.message.startswith("Epoch ") and " timing:" in record.message
+        ]
+        assert len(timings) == 1, timings
+        for word in ("computing", "waiting on data", "validating", "a step"):
+            assert word in timings[0], f"{word!r} missing from {timings[0]!r}"

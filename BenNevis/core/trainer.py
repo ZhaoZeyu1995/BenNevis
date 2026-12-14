@@ -11,6 +11,7 @@ Authors:
 
 import contextlib
 import os
+import time
 import torch
 import math
 from torch.utils.data import DataLoader
@@ -251,6 +252,10 @@ class Trainer:
         self.log_every_n_steps = log_every_n_steps
         self.accum_grad_steps = accum_grad_steps
         self.grad_max_norm = grad_max_norm
+
+        #: Where the last training epoch's time went. Empty until one
+        #: has run, so a caller reads a shape rather than a crash.
+        self.last_epoch_timing: Dict[str, float] = {}
 
         # **Mixed precision is CUDA-only here, and asked for rather than
         # detected.** `torch.autocast` accepts a CPU device type and
@@ -910,11 +915,30 @@ class Trainer:
         if isinstance(self.train_sampler, DistributedSampler):
             epoch_num_batches = len(self.train_dl.batch_sampler)
 
+        # **Where an epoch's time goes, because the arithmetic did not
+        # close.** `tools/profile/train_step_probe.py` puts a training
+        # step at 106.6ms on a T4 at this recipe's batch, and 448 of
+        # those is 48 seconds against epochs measured at 81 -- so about
+        # 40% of an epoch was outside the thing every optimisation so
+        # far has aimed at, and nothing measured it. These two counters
+        # are the cheapest instrument that closes it: `waiting` is the
+        # time the loop sits on the dataloader, which is feature reading
+        # and collation not overlapped with compute, and `computing` is
+        # the time inside `_train_batch`. A `malloc_trim`, a mid-epoch
+        # validation and a checkpoint save all fall outside both and so
+        # show up as the remainder.
+        waiting = 0.0
+        computing = 0.0
+        arrived = time.monotonic()
+
         for batch in self.train_dl:
+            waiting += time.monotonic() - arrived
             if epoch_num_batches is None:
                 epoch_num_batches = getattr(self.train_sampler, "num_batches", None)
             batch_size = batch["batch_size"]
+            started = time.monotonic()
             loss_value = self._train_batch(batch, pin_memory=self.train_dl.pin_memory)
+            computing += time.monotonic() - started
             num_steps += 1
             if self.gpu_id == 0:
                 progress_bar.update(batch_size * self.world_size)
@@ -980,7 +1004,18 @@ class Trainer:
                         step=self.step,
                     )
 
+            arrived = time.monotonic()
+
         train_loss = loss_value_sum / num_steps
+        # Recorded on the instance rather than returned, so the epoch
+        # line in `fit` can report it without changing this method's
+        # signature -- which `_train_epoch`'s three callers would all
+        # have to learn about for a figure only one of them prints.
+        self.last_epoch_timing = {
+            "waiting": waiting,
+            "computing": computing,
+            "batches": num_steps,
+        }
         if self.gpu_id == 0:
             self.metrics_dict["loss_epoch"] = train_loss
             progress_bar.set_postfix(self.metrics_dict)
@@ -1257,19 +1292,42 @@ class Trainer:
             self.epoch += 1
 
             self.model.eval()
+            validating = time.monotonic()
             with torch.no_grad():
                 valid_loss = self._valid_epoch()
+            validating = time.monotonic() - validating
 
             # One line per epoch, which is what a log needs: with the bars
             # disabled there is otherwise nothing between "training started"
             # and "training finished", and with them enabled there is far too
             # much. This is how a reader tells a slow run from a stuck one.
             if self.gpu_id == 0:
+                timing = self.last_epoch_timing
                 logging.info(
                     f"Epoch {self.epoch}/{self.max_epochs}: "
                     f"train loss {train_loss:.6f}, valid loss {valid_loss:.6f}, "
                     f"step {self.step}"
                 )
+                # **Beside it rather than in it**, because the loss line
+                # is parsed: `tools/kaggle/train.py` selects on "valid
+                # loss" and the ledger's curve is read out of it, so
+                # widening that line would be a change to a format two
+                # things depend on. A second line costs nothing and says
+                # where the epoch went -- which the arithmetic could not,
+                # 448 steps at 106.6ms being 48 seconds against epochs
+                # measured at 81.
+                if timing:
+                    total = timing["computing"] + timing["waiting"] + validating
+                    logging.info(
+                        f"Epoch {self.epoch} timing: "
+                        f"{timing['computing']:.1f}s computing, "
+                        f"{timing['waiting']:.1f}s waiting on data, "
+                        f"{validating:.1f}s validating, over "
+                        f"{timing['batches']} batches "
+                        f"({1000 * timing['computing'] / max(timing['batches'], 1):.0f}"
+                        f"ms a step, {100 * timing['waiting'] / max(total, 1e-9):.0f}% "
+                        f"of this accounting spent waiting)"
+                    )
             # Beside the loss line, because a run that is killed leaves
             # only its log: three mini-librispeech runs were SIGKILLed on a
             # 15.6GiB runner with the trainer at 9.3GiB, and nothing in the
