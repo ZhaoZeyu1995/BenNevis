@@ -4482,6 +4482,50 @@ cannot be asserted in tier 1b and the failure modes can.
   with the batch sweep -- a step that is latency bound has little for
   faster arithmetic to win, so the two measurements are not independent.
 
+- **An epoch says where its time went now, because the arithmetic did
+  not close.** `train_step_probe.py` puts a training step at 106.6ms on
+  a T4 at this recipe's batch, and 448 of those is **48 seconds against
+  epochs measured at 81** -- so about 40% of an epoch was outside the
+  thing every optimisation of this lane has aimed at, and nothing
+  measured it. `_train_epoch` keeps two counters, the time the loop sits
+  on the dataloader and the time inside `_train_batch`, `fit` times the
+  validation pass, and a second line an epoch reports all three with the
+  milliseconds a step and the share spent waiting.
+  **Beside the loss line and not in it.** `tools/kaggle/train.py` selects
+  on "valid loss" and the ledger's `training` curve is read out of that
+  line, so widening it would be a change to a format two things depend
+  on; a second line costs nothing. Pinned in both directions -- the
+  timing line must carry the three figures, and the loss line must not.
+  **And the test that counted lines is now a test that names them.** It
+  asserted exactly one line an epoch, which was the whole contract until
+  there were two, and a count is the loosest way to say "the log is
+  readable and the loss line is parseable". It counts losses as losses
+  and timings as timings and fails on anything else beginning `Epoch `,
+  which is stronger than what it replaced: a third kind of line added
+  without a decision is what the `tqdm` entry above exists to prevent.
+  **And it broke tier 1b on Windows, by the clock.** `time.monotonic` has
+  about **15.6ms of granularity** there, and these intervals are shorter
+  than that -- so `computing` measured **exactly 0.0** on
+  `windows-latest` against a toy model whose step is under a
+  millisecond, and positive on every other platform. `perf_counter` is
+  the highest-resolution clock available everywhere and is what
+  `train_step_probe.py` already used; the trainer did not. It is pinned
+  as a rule about the module rather than about one call, since the next
+  timer added here would have the same defect and the same
+  single-platform symptom, and the detector is paired with a sample it
+  must flag so a scan matching nothing cannot make it vacuous. **That is
+  the sixth Windows-only tier failure in this file's collection**, after
+  `as_posix()`, the executable bit, the `bash` probe, `resource` and a
+  path compared by its slashes -- and the first about a clock.
+  **One of these tests could not fail at first**, in the shape this file
+  collects: it asserted `waiting >= 0`, which a counter that is never
+  advanced satisfies. The fixture's dataset is in memory, so the real
+  wait is microseconds and indistinguishable from zero. The replacement
+  wraps the loader to stall 50ms a batch and requires the wait to exceed
+  the compute -- three orders of magnitude on a four-dimensional toy
+  model, so a discrimination rather than a race. **A test of a timer has
+  to make the thing it times take time.**
+
 - **Progress bars are off when stderr is not a terminal, and every epoch
   logs a line.** `tqdm` writes a fresh line per update off-terminal, so a
   nightly run produced thousands of near-identical lines with no epoch
