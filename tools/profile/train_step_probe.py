@@ -347,6 +347,18 @@ def profile(
                 trainer.step = step
                 trainer._train_batch(batch_dict)
             phases.reset()
+            # **The peak is reset here, or a row inherits the largest
+            # configuration run before it.**
+            # `max_memory_allocated` is a high-water mark for the
+            # process and never falls, so a sweep reported
+            # 491/491/1402/1402/5003/5003 MiB over six
+            # configurations -- each fp16 row exactly equal to the
+            # fp32 row before it, which reads as 'mixed precision
+            # changed nothing' and is in fact the previous row's
+            # number. The AMP sweep of 14 December carries that
+            # defect and its memory column should be ignored.
+            if device.type == "cuda":
+                torch.cuda.reset_peak_memory_stats(device)
 
             synchronise(device)
             started = time.perf_counter()

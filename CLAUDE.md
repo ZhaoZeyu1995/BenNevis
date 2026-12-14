@@ -4334,6 +4334,51 @@ cannot be asserted in tier 1b and the failure modes can.
   anything that does not touch the encoder cannot move a training run".
   That sentence is true of the CPU it was measured on and false of the
   device that now trains.
+  **Mixed precision is measured now, and it is worth nothing at this
+  recipe's batch and 1.6x at a larger one.** Each batch size run twice
+  on one T4, master with the numerator cache in:
+
+  | batch | fp32 step | fp16 step | **step** | encoder fwd | backward |
+  | --- | --- | --- | --- | --- | --- |
+  | **2**, the recipe's own | 78.7ms | 73.3ms | **1.07x** | **0.90x** | 1.14x |
+  | 8 | 244.2 | 156.8 | **1.56x** | 1.77x | 1.72x |
+  | 32 | 890.4 | 551.9 | **1.61x** | 1.85x | 1.82x |
+
+  **At batch 2 the encoder's forward gets *slower*** -- 12.4ms to 13.8,
+  0.90x -- because the casts cost more than Turing's tensor cores
+  return on a tensor that small, and the whole step moves 7%. At batch 8
+  the same encoder is 1.77x quicker. So AMP is not a share of the step
+  that can be quoted at all: it is a function of how much arithmetic the
+  GPU has to do.
+  **And that makes AMP and a larger batch complements, where the cache
+  and a larger batch were substitutes.** The cache removes a fixed cost
+  that a bigger batch would have amortised anyway, so the two do not
+  stack; AMP needs the device busy before faster arithmetic helps, so it
+  only pays once the batch has made it busy. Per utterance against the
+  53.3ms this recipe ships: batch 8 with fp16 and the cache is **19.6ms,
+  2.72x**, and batch 32 with fp16 **17.2ms, 3.10x**. That is the honest
+  ceiling for this lane, and it is reached by two changes that must be
+  made **together** -- either alone is worth about 1.6x and the pair is
+  worth 3.
+  **The estimate this replaced was wrong about where rather than about
+  the mechanism.** It put AMP's reach at 47% of the step at batch 2 and
+  65% at 32, from the encoder's forward plus a presumed 2x backward --
+  and the backward figures above are 1.72x and 1.82x, so the mechanism
+  was right and the *conclusion* for batch 2 was wrong by a factor of
+  eight, because nothing in the estimate knew that a small tensor's
+  casts cost more than its tensor cores save. **Three estimates in two
+  days, each off by more than a factor of two, every one corrected by a
+  measurement that took ten minutes of GPU time.**
+  **One column of that sweep is invalid and the probe has been fixed.**
+  `torch.cuda.max_memory_allocated` is a high-water mark for the process
+  and never falls, and the probe did not reset it between
+  configurations -- so six rows reported 491/491/1402/1402/5003/5003
+  MiB, each fp16 row exactly equal to the fp32 row before it. That reads
+  as "mixed precision changed nothing" and is in fact the previous row's
+  number. `reset_peak_memory_stats` now runs before each configuration's
+  timed steps; **the memory column of the 14 December AMP sweep should
+  be ignored**, and whether fp16 lets a larger batch fit is unmeasured.
+
   **The paragraph that used to sit here priced AMP at 6% of a step and
   was wrong, in the same shape as everything else this file records
   about partial measurements.** It reasoned from the encoder's
