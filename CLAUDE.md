@@ -4503,6 +4503,20 @@ cannot be asserted in tier 1b and the failure modes can.
   and timings as timings and fails on anything else beginning `Epoch `,
   which is stronger than what it replaced: a third kind of line added
   without a decision is what the `tqdm` entry above exists to prevent.
+  **And it broke tier 1b on Windows, by the clock.** `time.monotonic` has
+  about **15.6ms of granularity** there, and these intervals are shorter
+  than that -- so `computing` measured **exactly 0.0** on
+  `windows-latest` against a toy model whose step is under a
+  millisecond, and positive on every other platform. `perf_counter` is
+  the highest-resolution clock available everywhere and is what
+  `train_step_probe.py` already used; the trainer did not. It is pinned
+  as a rule about the module rather than about one call, since the next
+  timer added here would have the same defect and the same
+  single-platform symptom, and the detector is paired with a sample it
+  must flag so a scan matching nothing cannot make it vacuous. **That is
+  the sixth Windows-only tier failure in this file's collection**, after
+  `as_posix()`, the executable bit, the `bash` probe, `resource` and a
+  path compared by its slashes -- and the first about a clock.
   **One of these tests could not fail at first**, in the shape this file
   collects: it asserted `waiting >= 0`, which a counter that is never
   advanced satisfies. The fixture's dataset is in memory, so the real

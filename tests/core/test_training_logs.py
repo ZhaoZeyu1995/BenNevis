@@ -415,3 +415,53 @@ class TestTheEpochSaysWhereItsTimeWent:
         assert len(timings) == 1, timings
         for word in ("computing", "waiting on data", "validating", "a step"):
             assert word in timings[0], f"{word!r} missing from {timings[0]!r}"
+
+
+class TestTheClockIsTheHighResolutionOne:
+    """
+    `time.monotonic` is ~15.6ms granular on Windows, and these intervals
+    are shorter than that.
+
+    This arrived as a tier 1b failure on `windows-latest` alone:
+    `computing` measured **exactly 0.0** against a toy model whose step is
+    under a millisecond, while every other platform reported a positive
+    figure. `perf_counter` is the highest-resolution clock available on
+    every platform, and `train_step_probe.py` already used it -- the
+    trainer did not, and the difference is invisible anywhere but
+    Windows.
+
+    Pinned as a rule about the module rather than about one call, because
+    the next timer added here would have the same problem and the same
+    single-platform symptom.
+    """
+
+    def test_the_trainer_times_with_perf_counter(self):
+        from pathlib import Path
+
+        source = (
+            Path(__file__).resolve().parent.parent.parent
+            / "BenNevis"
+            / "core"
+            / "trainer.py"
+        ).read_text(encoding="utf-8")
+        code = "\n".join(
+            line for line in source.splitlines() if not line.lstrip().startswith("#")
+        )
+        assert "time.monotonic" not in code, (
+            "the trainer times an interval with time.monotonic, whose "
+            "granularity on Windows is about 15.6ms -- longer than the "
+            "intervals here, which then read as exactly zero"
+        )
+        assert "time.perf_counter" in code, (
+            "the trainer no longer times anything, so the epoch cannot "
+            "say where its time went"
+        )
+
+    def test_the_detector_would_see_the_defect(self):
+        # Paired, so a scan that matched nothing could not make the test
+        # above vacuous -- the shape `tests/ci/test_posix_paths.py` needs.
+        sample = "        started = time.monotonic()\n"
+        code = "\n".join(
+            line for line in sample.splitlines() if not line.lstrip().startswith("#")
+        )
+        assert "time.monotonic" in code

@@ -927,18 +927,27 @@ class Trainer:
         # the time inside `_train_batch`. A `malloc_trim`, a mid-epoch
         # validation and a checkpoint save all fall outside both and so
         # show up as the remainder.
+        #
+        # **`perf_counter` and not `monotonic`**, which is a platform fact
+        # rather than a preference: Windows's monotonic clock has about
+        # 15.6ms of granularity, so an interval shorter than that reads as
+        # exactly zero elapsed. That is how this arrived -- `computing`
+        # measured 0.0 on `windows-latest` against a toy model whose step
+        # is under a millisecond, and positive on every other platform.
+        # `perf_counter` is the highest-resolution clock available
+        # everywhere, and is what `train_step_probe.py` already used.
         waiting = 0.0
         computing = 0.0
-        arrived = time.monotonic()
+        arrived = time.perf_counter()
 
         for batch in self.train_dl:
-            waiting += time.monotonic() - arrived
+            waiting += time.perf_counter() - arrived
             if epoch_num_batches is None:
                 epoch_num_batches = getattr(self.train_sampler, "num_batches", None)
             batch_size = batch["batch_size"]
-            started = time.monotonic()
+            started = time.perf_counter()
             loss_value = self._train_batch(batch, pin_memory=self.train_dl.pin_memory)
-            computing += time.monotonic() - started
+            computing += time.perf_counter() - started
             num_steps += 1
             if self.gpu_id == 0:
                 progress_bar.update(batch_size * self.world_size)
@@ -1004,7 +1013,7 @@ class Trainer:
                         step=self.step,
                     )
 
-            arrived = time.monotonic()
+            arrived = time.perf_counter()
 
         train_loss = loss_value_sum / num_steps
         # Recorded on the instance rather than returned, so the epoch
@@ -1292,10 +1301,10 @@ class Trainer:
             self.epoch += 1
 
             self.model.eval()
-            validating = time.monotonic()
+            validating = time.perf_counter()
             with torch.no_grad():
                 valid_loss = self._valid_epoch()
-            validating = time.monotonic() - validating
+            validating = time.perf_counter() - validating
 
             # One line per epoch, which is what a log needs: with the bars
             # disabled there is otherwise nothing between "training started"
