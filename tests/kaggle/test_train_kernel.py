@@ -1341,3 +1341,20 @@ class TestTheStepProbePhase:
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
         ]
         assert "probe_command" in calls
+
+    def test_the_sweep_can_measure_mixed_precision(self, kernel, monkeypatch):
+        """
+        `--amp` must reach the probe, because the share AMP reaches
+        cannot be read off the phase table: the backward is not split
+        between the encoder and k2, and estimating from the forward
+        alone understated it by a factor of several.
+        """
+        monkeypatch.setattr(kernel, "PROBE_AMP", "both")
+        command = kernel.probe_command("/work/recipe")
+        index = command.index("--amp")
+        assert command[index + 1] == "both"
+
+    def test_mixed_precision_is_off_in_the_sweep_by_default(self, kernel):
+        # The sweep's own default stays off so a dispatch measures the
+        # shipped configuration unless it says otherwise.
+        assert kernel.PROBE_AMP == "off"
