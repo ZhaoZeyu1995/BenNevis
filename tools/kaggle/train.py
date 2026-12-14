@@ -293,6 +293,19 @@ PROBE_WARMUP = 5
 #: mini-librispeech's mean utterance at a 10ms shift, so a row is
 #: directly comparable with an epoch.
 PROBE_FRAMES = 1185
+
+#: Whether the sweep also measures mixed precision: "off", "on" or
+#: "both".
+#:
+#: **"both" is the only form that measures it**, and that is a
+#: correction rather than a preference. AMP's reach was first estimated
+#: at 6% of a step from the encoder's *forward* alone -- 12.3ms of 79.5
+#: -- which ignored the encoder's **backward**, a pass AMP accelerates
+#: equally and which is 51% to 55% of the step. The phase table does not
+#: split the backward between the encoder and k2's intersection, so the
+#: share cannot be read off it at any batch size; running each size
+#: twice and dividing is the whole measurement.
+PROBE_AMP = "off"
 SWEEP_NJ = ()
 SWEEP_UTTERANCES = 64
 
@@ -562,6 +575,8 @@ def probe_command(recipe: str) -> List[str]:
         str(PROBE_STEPS),
         "--warmup",
         str(PROBE_WARMUP),
+        "--amp",
+        PROBE_AMP,
         "--json",
         os.path.join(PUBLISHED, "step-cost.json"),
     ]

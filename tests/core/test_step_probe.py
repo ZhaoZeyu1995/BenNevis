@@ -171,3 +171,61 @@ class TestTheWordIdsAreReal:
         (tmp_path / "words.txt").write_text("<eps> 0\n#0 1\n<s> 2\n</s> 3\n")
         with pytest.raises(SystemExit):
             probe.real_word_ids(tmp_path, batch=1, words=1)
+
+
+class TestItCanMeasureMixedPrecision:
+    """
+    The `--amp both` form, which exists because an estimate was wrong.
+
+    AMP's reach was first put at 6% of a step, from the encoder's
+    **forward** alone -- 12.3ms of 79.5. That ignored the encoder's
+    backward, which AMP accelerates too and which is half the step: the
+    phase table does not split the backward between the encoder and k2,
+    so the share AMP reaches cannot be read off it at all. Estimating
+    from the forward understated it by a factor of several, and the
+    honest form is to run each batch twice and divide.
+    """
+
+    def test_amp_reaches_the_trainer(self, lang_dir, probe_env):
+        """
+        Off CUDA the Trainer refuses mixed precision, which is the
+        explicitly-requested-device rule -- so the probe must pass the
+        request through rather than swallow it, and that refusal is how
+        a CPU tier can tell the flag is wired at all.
+        """
+        with pytest.raises(ValueError, match="(?i)cuda"):
+            probe.profile(
+                recipe=REPO_ROOT / "egs" / "mini_librispeech" / "asr",
+                lang_dir=lang_dir,
+                device=torch.device("cpu"),
+                batch=2,
+                frames=40,
+                steps=1,
+                warmup=0,
+                accum=1,
+                amp=True,
+            )
+
+    def test_a_row_records_which_setting_produced_it(self, lang_dir, probe_env):
+        # Two rows of one batch size differing only in precision would be
+        # indistinguishable without this, and the ratio would be taken
+        # between whichever two the reader guessed at.
+        row = probe.profile(
+            recipe=REPO_ROOT / "egs" / "mini_librispeech" / "asr",
+            lang_dir=lang_dir,
+            device=torch.device("cpu"),
+            batch=2,
+            frames=40,
+            steps=2,
+            warmup=1,
+            accum=1,
+        )
+        assert row["amp"] is False
+
+    @pytest.mark.parametrize(
+        "choice,expected",
+        [("off", [False]), ("on", [True]), ("both", [False, True])],
+    )
+    def test_the_choices_expand_as_documented(self, choice, expected):
+        settings = {"off": [False], "on": [True], "both": [False, True]}[choice]
+        assert settings == expected

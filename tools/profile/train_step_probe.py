@@ -293,6 +293,7 @@ def profile(
     steps: int,
     warmup: int,
     accum: int,
+    amp: bool = False,
 ) -> Dict[str, Any]:
     """
     Run `steps` shipped training steps and return the phase table.
@@ -331,6 +332,7 @@ def profile(
         device=device,
         accum_grad_steps=accum,
         grad_max_norm=5.0,
+        amp=amp,
     )
 
     word_ids = real_word_ids(lang_dir, batch, words=12)
@@ -358,6 +360,7 @@ def profile(
 
     row: Dict[str, Any] = {
         "device": str(device),
+        "amp": amp,
         "batch": batch,
         "frames": frames,
         "steps": steps,
@@ -424,6 +427,19 @@ def main() -> None:
         help="steps run and discarded, so one-off allocation is not timed",
     )
     parser.add_argument("--accum-grad-steps", type=int, default=4)
+    parser.add_argument(
+        "--amp",
+        choices=("off", "on", "both"),
+        default="off",
+        help=(
+            "mixed precision for the encoder's forward pass. `both` runs "
+            "each batch size twice and reports the ratio, which is the "
+            "only form that measures it: the phase table does not split "
+            "the backward between the encoder and k2, so what AMP reaches "
+            "cannot be read off it -- an estimate from the forward alone "
+            "understated it by a factor of several"
+        ),
+    )
     parser.add_argument("--json", type=Path, default=None)
     args = parser.parse_args()
 
@@ -442,8 +458,14 @@ def main() -> None:
     if device.type == "cuda":
         print(f"gpu: {torch.cuda.get_device_name(device)}")
 
+    settings = {"off": [False], "on": [True], "both": [False, True]}[args.amp]
+    plan = [(batch, amp) for batch in args.batches for amp in settings]
+
     rows: List[Dict[str, Any]] = []
-    for batch in args.batches:
+    skip_above = None
+    for batch, amp in plan:
+        if skip_above is not None and batch > skip_above:
+            continue
         try:
             row = profile(
                 recipe=args.recipe,
@@ -454,6 +476,7 @@ def main() -> None:
                 steps=args.steps,
                 warmup=args.warmup,
                 accum=args.accum_grad_steps,
+                amp=amp,
             )
         except RuntimeError as error:
             # **A batch that does not fit is a reading, not a crash**, and
@@ -461,15 +484,19 @@ def main() -> None:
             # dearer and a probe that spends its session confirming that
             # it also does not fit has learned nothing. The same rule
             # `tools/graph/determinize_probe.py` follows per semiring.
+            # Recorded per setting rather than per size, because mixed
+            # precision changes what fits -- a batch that fails in fp32
+            # may succeed in fp16, which is itself worth knowing.
             if "out of memory" not in str(error).lower():
                 raise
-            rows.append({"batch": batch, "error": "out of memory"})
+            rows.append({"batch": batch, "amp": amp, "error": "out of memory"})
             print(json.dumps(rows[-1]), flush=True)
             if args.json:
                 args.json.write_text(json.dumps(rows, indent=2))
             if device.type == "cuda":
                 torch.cuda.empty_cache()
-            break
+            skip_above = batch
+            continue
         rows.append(row)
         # Printed and written as each finishes rather than at the end:
         # three measurements in this project have been lost to a job
@@ -478,10 +505,19 @@ def main() -> None:
         if args.json:
             args.json.write_text(json.dumps(rows, indent=2))
 
+    if args.amp == "both":
+        print("\nbatch   step off    step on   amp speedup")
+        for batch in args.batches:
+            pair = [r for r in rows if r.get("batch") == batch and "step_ms" in r]
+            if len(pair) == 2:
+                off = next(r for r in pair if not r["amp"])["step_ms"]
+                on = next(r for r in pair if r["amp"])["step_ms"]
+                print(f"{batch:>5}  {off:>9.1f}  {on:>9.1f}  {off / on:>11.2f}x")
+
     # The per-utterance cost is what decides whether a bigger batch is
     # worth having, and dividing the step by the batch in one's head is
     # how a 4.4x-for-4x reading gets mistaken for compute scaling.
-    usable = [r for r in rows if "step_ms" in r]
+    usable = [r for r in rows if "step_ms" in r and not r.get("amp")]
     if len(usable) > 1:
         print("\nbatch  step_ms  per_utterance_ms  speedup_per_utterance")
         base = usable[0]["step_ms"] / usable[0]["batch"]

@@ -4334,13 +4334,23 @@ cannot be asserted in tier 1b and the failure modes can.
   anything that does not touch the encoder cannot move a training run".
   That sentence is true of the CPU it was measured on and false of the
   device that now trains.
-  **It also prices AMP honestly, and against what was claimed for it
-  here.** Mixed precision accelerates the encoder's forward pass; that
-  is 12ms of 107, so halving it is worth about 6% of a step. It was
-  called "the one lever with a mechanism big enough to explain a 10x
-  gap" before this measurement existed, and it is not. It stays
-  implemented and off, and it becomes worth measuring once the graph
-  cost is gone and the encoder is a larger share.
+  **The paragraph that used to sit here priced AMP at 6% of a step and
+  was wrong, in the same shape as everything else this file records
+  about partial measurements.** It reasoned from the encoder's
+  **forward** alone -- 12.3ms of 79.5 -- and ignored the encoder's
+  **backward**, which mixed precision accelerates equally. The backward
+  is **51% of the step at batch 2 and 55% at batch 32**, and the phase
+  table does **not** split it between the encoder and k2's
+  intersection, so the share AMP reaches cannot be read off it at any
+  batch size. If the encoder's backward is the usual twice its forward,
+  the reach is 47% of the step at batch 2 rising to 65% at 32 -- an
+  estimate, and the third estimate in two days to be off by more than a
+  factor of two, which is the argument for measuring rather than for a
+  better estimate.
+  So `train_step_probe.py` takes `--amp off|on|both` and the Kaggle
+  kernel `PROBE_AMP`, and `both` runs each batch size twice and divides.
+  **Until that dispatch lands, AMP's value is unmeasured and no figure
+  for it in this file should be trusted**, this paragraph's included.
 
 - **The numerator graph is compiled once per transcript now, and it was
   once per epoch.** `compile_training_graph` is the 29.2ms above, nearly
