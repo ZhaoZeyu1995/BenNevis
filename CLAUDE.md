@@ -4590,6 +4590,45 @@ cannot be asserted in tier 1b and the failure modes can.
   already iterated by the time training starts — which hides whether the
   trainer learns the batch count for itself. That masked a real bug until the
   two were separated.
+- **The denominator graph is off for `ctc` and on for every other
+  topology, and that is arithmetic rather than a tuning choice.**
+  `egs/mini_librispeech/asr/run.sh` stage 5 passes
+  `loss.kwargs.use_den=false` for `ctc` alone, overriding the
+  `use_den: true` every recipe's `conf/loss/graph.yaml` has carried
+  since #30 -- with no comment, and with `use_den` appearing nowhere in
+  this file, so it read as an inconsistency to tidy away.
+  **A free topology's denominator is identically zero.** The CTC
+  topology accepts every token sequence, so the sum over its paths is
+  the whole probability mass a per-frame softmax already normalises to
+  one, and the log of that is nought. Measured on a four-token fixture
+  at 30 frames: `ctc` **-2.2e-07**, which is float noise, against
+  `2state` 26.34, `mmictc` 10.52 and `3state-skip` 41.93. So for `ctc`
+  the subtraction is `num - 0`, and computing it would not be cheap
+  waste either -- the denominator graph over this corpus's 364 phones is
+  **133,590 arcs**, intersected against the dense scores every batch.
+  **Two things follow that are worth more than the flag.** The topology
+  zoo's eight readings **are** like for like on the objective, which
+  looked doubtful the moment the override was found: `num - den` is
+  `num` for `ctc` to float32, so nothing about that table is confounded.
+  And "we train CTC without a denominator" is **not** the gap to Kaldi's
+  LF-MMI that it sounds like: Kaldi's denominator is a **4-gram phone
+  language model**, a graph that *constrains*, which is why its
+  denominator carries information where a free topology's cannot.
+  Closing that gap means building a phone-LM denominator graph, which is
+  a real piece of work; it does not mean setting this flag.
+  **The flag is pinned now**, in
+  `tests/recipes/test_denominator_is_where_it_matters.py`, together with
+  the arithmetic it rests on -- that `ctc` scores nought *and* that a
+  constrained topology does not, because if both were nought the flag
+  would be vacuous everywhere and the first assertion would prove
+  nothing. Deleting the override fails two tests.
+  **This is also what an hour of GPU time looks like when it is not
+  spent.** The experiment proposed was to train `ctc` with the
+  denominator on and compare; a thirty-second local measurement shows it
+  would have measured a difference of 1e-7. *Check what an experiment
+  would measure before dispatching it* is the cheaper half of this
+  file's standing rule about measuring before theorising.
+
 - **Keep `use_double_scores=True`** in `k2` `get_tot_scores`. With `False`,
   NaNs have occurred, particularly in the denominator computation.
 - **k2 and torch define the CTC gradient differently with respect to log
