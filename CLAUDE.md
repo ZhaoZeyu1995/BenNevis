@@ -4461,6 +4461,65 @@ cannot be asserted in tier 1b and the failure modes can.
   which the batch is nearly all, and that is the figure to plan
   against rather than the 3 to 4x this file reached for before any of it
   was measured.
+  **That ceiling was itself too low, and the end-to-end run is 3.3x.**
+  60 epochs at `max_sum_dur=120`, `accum_grad_steps=1` and `amp=true`
+  took **1,474 seconds, 24.6 an epoch**, against about 81 for the
+  shipped configuration at the same two ranks. The per-*utterance*
+  prediction held -- 20.6ms measured against 19.6 predicted -- and the
+  epoch beat it because the optimiser updates fall fourfold as well,
+  which a per-utterance figure does not see. The pairing is deliberate:
+  `max_sum_dur=120` with `accum_grad_steps=1` gives the **same effective
+  batch** as the anchor's 2.5 at four accumulation steps, about ten
+  utterances an update, so the model is comparable rather than merely
+  cheaper.
+
+- **An epoch's 40% gap is not the dataloader, and the prediction that it
+  was is the fourth of this stretch to be wrong.** The new timing line
+  on the fast run reads `15.6s computing, 0.3s waiting on data, 5.7s
+  validating, over 85 batches` -- so the wait is **1%**, and
+  `num_workers: 4` with `pin_memory` was already doing its job. What the
+  gap is instead: **validation is now 23% of an epoch**, because the
+  training half got 3.3x faster and the validation pass did not. That is
+  the next lever if one is wanted -- validating every second epoch saves
+  about 12% -- and it trades model-selection granularity, so it is a
+  decision rather than a free win.
+
+- **And the fast configuration is 0.21 points worse, so the ledger was
+  not re-anchored.** Decoded from the published
+  `mini-librispeech-fast-conformer-ep56` under the recipe's own
+  defaults, which now rescore:
+
+  | | anchor | fast |
+  | --- | --- | --- |
+  | WER | **28.56%** | **28.77%** |
+  | errors | 5,752 | 5,793 |
+  | sub / del / ins | 4,025 / 1,390 / 337 | 4,039 / 1,409 / 345 |
+  | best valid loss | 2.340747 | **2.268073** |
+  | epoch | ~81s | **24.6s** |
+
+  41 word errors of 20,138, spread across all three columns rather than
+  concentrated in one, so it is a slightly worse model and not a
+  failure mode. The run succeeded and 28.77% is well inside the 31.5
+  gate -- but an anchor moved *upward* to admit a run is the gate being
+  raised to make a run pass, which this file calls the way a ledger
+  stops meaning anything. **So the defaults stand and the 3.3x is not
+  taken.**
+  **This is the validation-loss trap for the fifth time and the first
+  from something that is not a regulariser.** The fast model's loss is
+  **0.073 nats better** and its WER 0.21 points worse. SpecAugment, the
+  third time mask, the eight topologies and speed perturbation were all
+  regularisers or objectives, where a loss moving against a WER has at
+  least a story; a batch size and a precision have no business touching
+  that relationship at all, and they do.
+  **What the 0.21 points is remains unknown, and the reading cannot
+  settle it.** mini-librispeech's **training** spread has never been
+  measured -- the 0.01-point spread on record is a *decode* spread of
+  one fixed checkpoint -- and 41 errors is well inside what a second run
+  of the same configuration might differ by. So this does not establish
+  that the fast configuration is worse; it fails to establish that it is
+  as good, which is weaker. Repeating it is now cheap, 25 minutes rather
+  than 121, and would give this corpus the training spread it has wanted
+  since the first ledger entry.
 
   **`persistent_workers` was considered and refused**, which is worth
   recording because it is the obvious next line in the dataloader and it
