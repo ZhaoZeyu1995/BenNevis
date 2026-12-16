@@ -857,6 +857,42 @@ two stages.
 mini-librispeech one runs. Re-capturing it is the cheap way to close that,
 and worth doing before relying on either corpus alone.
 
+**And the WER gate scored the wrong decoder for two runs, because a
+default renamed the directory it looked in.** Stage 10 writes
+`dec_k2_${x}${cb_tag}${as_tag}${rs_tag}`, so making `rescore_lm` default
+to `tglarge` moved its output to `dec_k2_dev_clean_2_rstglarge` --
+and `decode_outputs` named `dec_k2_dev_clean_2` exactly. It missed, fell
+through to Kaldi's hypotheses, and gated **`decode-faster`'s** reading
+instead of ours: passing once by luck and then failing run 49671337331
+at 31.74% while our own output scored 30.03% and was never looked at.
+Same family as `"G.fst" in name` matching `LG.fst.txt`, from the other
+side -- there a substring matched too much, here an exact name matched
+too little.
+**The second half of that failure is a ceiling the decoder cannot
+reach.** `max_wer` became the anchor plus an allowance over a
+**rescored** figure, and `decode-faster` keeps no lattice so it cannot
+rescore at all -- its reading of the same posteriors is systematically
+about a point and a half worse. 31.5 was sized for 28.56%; Kaldi's
+31.74% could never have cleared it. Where the anchor rescores and only
+Kaldi's hypotheses are present, the allowance is now taken from
+`kaldi_wer`, the quantity that reading is comparable with -- still
+gated, against a figure it can be held to.
+**Both defects are from #219 and both were invisible to every tier.**
+The gate runs only where a recipe has left output, which is tier 3 at
+best, so its *helpers* were exercised by nothing that runs on a push.
+They are tier 1 now, in `tests/recipes/test_recipe_wer_helpers.py`: 20
+tests over planted directories and synthetic ledgers, with five
+mutations failing them.
+**And the first version of that fix introduced a hazard of its own**,
+which is why the tag vocabulary is matched rather than any suffix: a
+bare `dec_k2_{test_set}*` glob also matches a *different* recognition
+set whose name begins with this one, so gating `test` would have taken
+`test_clean`'s hypotheses -- one set's WER judged on another's output.
+The remainder after the set's name must be a sequence of stage 10's own
+three tags, and the pattern is pinned in **both** directions, since one
+matching everything satisfies the positive cases and one matching
+nothing satisfies the negative ones.
+
 **A committed reference that nothing reads is not a test.**
 `tests/reference/test_corpora.py` discovers every corpus under
 `tests/golden/reference/` by its manifest and runs the corpus-agnostic
