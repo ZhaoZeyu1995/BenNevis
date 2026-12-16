@@ -493,10 +493,18 @@ def main(argv=None) -> int:
                 "--rescore-arpa needs --search viterbi; "
                 "`intersect_dense_pruned` keeps no lattice of ours"
             )
-        from BenNevis.decode.rescore import NbestRescorer
+        from BenNevis.decode.rescore import ArpaScorer, NbestRescorer
 
+        # **The scorer is built here and prepares itself in the shard.**
+        # `NbestRescorer` takes a model rather than a path so that the
+        # n-best lane is not an ARPA lane -- a neural model prices the
+        # same sequences and shares none of an n-gram's machinery, and
+        # RNNLM rescoring is the requirement this decoder's shape was
+        # chosen to keep reachable. What crosses the fork is a path and a
+        # scale; the 2.2GB model is read once per shard, sparsely, for
+        # the hypotheses that shard produced.
         rescorer = NbestRescorer(
-            arpa=Path(args.rescore_arpa),
+            scorer=ArpaScorer(path=Path(args.rescore_arpa)),
             old_arpa=Path(args.arpa),
             lang_dir=lang_dir,
             lm_scale=args.lm_scale,

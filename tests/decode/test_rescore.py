@@ -30,7 +30,11 @@ import pytest
 k2 = pytest.importorskip("k2")
 torch = pytest.importorskip("torch")
 
-from BenNevis.decode.rescore import NbestRescorer, graph_weights  # noqa: E402
+from BenNevis.decode.rescore import (  # noqa: E402
+    ArpaScorer,
+    NbestRescorer,
+    graph_weights,
+)
 from BenNevis.decode.viterbi import SearchGraph, decode_archive  # noqa: E402
 from BenNevis.lm.arpa import read_arpa  # noqa: E402
 
@@ -159,7 +163,9 @@ class TestTheRescoredScore:
         # Before: B is the cheaper of the two, by the FST's reckoning.
         assert nbest[1][0] < nbest[0][0]
         rescorer = NbestRescorer(
-            arpa=lang / "small.arpa", old_arpa=lang / "small.arpa", lang_dir=lang
+            scorer=ArpaScorer(path=lang / "small.arpa"),
+            old_arpa=lang / "small.arpa",
+            lang_dir=lang,
         )
         assert rescorer([("utt", nbest)]) == [("utt", ["A"])]
         # And the reason, to the digit: ranking by am_lex + the rule.
@@ -170,7 +176,9 @@ class TestTheRescoredScore:
         nbest = self.nbest(lang, parts)
         assert nbest[0][0] < nbest[1][0], "A is the decode's own answer"
         rescorer = NbestRescorer(
-            arpa=lang / "large.arpa", old_arpa=lang / "small.arpa", lang_dir=lang
+            scorer=ArpaScorer(path=lang / "large.arpa"),
+            old_arpa=lang / "small.arpa",
+            lang_dir=lang,
         )
         chosen = rescorer([("utt", nbest)])
         big = read_arpa(lang / "large.arpa")
@@ -189,7 +197,7 @@ class TestTheRescoredScore:
         parts = [(5.0, ["A"]), (4.0, ["B"])]
         nbest = self.nbest(lang, parts)
         rescorer = NbestRescorer(
-            arpa=lang / "large.arpa",
+            scorer=ArpaScorer(path=lang / "large.arpa"),
             old_arpa=lang / "small.arpa",
             lang_dir=lang,
             lm_scale=0.0,
@@ -198,13 +206,17 @@ class TestTheRescoredScore:
 
     def test_an_empty_alternative_list_is_not_a_crash(self, lang):
         rescorer = NbestRescorer(
-            arpa=lang / "small.arpa", old_arpa=lang / "small.arpa", lang_dir=lang
+            scorer=ArpaScorer(path=lang / "small.arpa"),
+            old_arpa=lang / "small.arpa",
+            lang_dir=lang,
         )
         assert rescorer([("utt", [])]) == [("utt", [])]
 
     def test_nothing_to_do_returns_nothing(self, lang):
         rescorer = NbestRescorer(
-            arpa=lang / "small.arpa", old_arpa=lang / "small.arpa", lang_dir=lang
+            scorer=ArpaScorer(path=lang / "small.arpa"),
+            old_arpa=lang / "small.arpa",
+            lang_dir=lang,
         )
         assert rescorer([]) == []
 
@@ -223,7 +235,9 @@ class TestWhatItRefusesToRescore:
         nbest = TestTheRescoredScore.nbest(lang, parts)
         decoded = min(nbest)[1]
         rescorer = NbestRescorer(
-            arpa=lang / "narrow.arpa", old_arpa=lang / "small.arpa", lang_dir=lang
+            scorer=ArpaScorer(path=lang / "narrow.arpa"),
+            old_arpa=lang / "small.arpa",
+            lang_dir=lang,
         )
         assert rescorer([("utt", nbest)]) == [("utt", decoded)]
         assert rescorer.counters["unscorable"] == 1
@@ -232,7 +246,9 @@ class TestWhatItRefusesToRescore:
     def test_a_sequence_the_old_grammar_cannot_price(self, lang):
         nbest = [(5.0, ["A"]), (4.0, ["NOTAWORD"])]
         rescorer = NbestRescorer(
-            arpa=lang / "small.arpa", old_arpa=lang / "small.arpa", lang_dir=lang
+            scorer=ArpaScorer(path=lang / "small.arpa"),
+            old_arpa=lang / "small.arpa",
+            lang_dir=lang,
         )
         assert rescorer([("utt", nbest)]) == [("utt", ["A"])]
         assert rescorer.counters["unpriced"] == 1
@@ -328,8 +344,193 @@ class TestTheSearchHandsBackTheAlternatives:
         """
         alternatives = self.decode(lattice_beam=1e9, nbest=4)
         rescorer = NbestRescorer(
-            arpa=lang / "large.arpa", old_arpa=lang / "small.arpa", lang_dir=lang
+            scorer=ArpaScorer(path=lang / "large.arpa"),
+            old_arpa=lang / "small.arpa",
+            lang_dir=lang,
         )
         assert rescorer(alternatives) == [("utt1", ["B"])]
         assert rescorer.counters["rescored"] == 1
         assert rescorer.counters["changed"] == 1
+
+
+class TestTheScorerIsAnInterface:
+    """
+    The n-best lane is not an ARPA lane.
+
+    **RNNLM rescoring is the author's standing requirement**, and
+    CLAUDE.md records that `BenNevis/decode/viterbi.py`'s whole shape was
+    chosen to keep it reachable -- "`_recombine` is the extension point,
+    and the only one". This is where that arrives on the scoring side: a
+    neural model prices a word sequence exactly as an n-gram does and
+    shares none of its machinery, so what the rescorer abstracts is the
+    *pricing* rather than the model.
+
+    These pin the contract a second implementation has to meet, which is
+    the part a refactor can get wrong while every existing test passes:
+    the ARPA path's own figures are unchanged -- the exact-value tests
+    above see to that -- so what is left to check is that the interface
+    is really the only thing the rescorer uses.
+    """
+
+    def test_the_rescorer_asks_the_scorer_and_nothing_else(self, lang):
+        """
+        A scorer with no ARPA behind it at all must work, which is the
+        whole claim.
+        """
+
+        class Reversed(ArpaScorer.__mro__[1]):
+            """
+            Prefers one named sequence, by a margin nothing can overturn.
+
+            **The margin is the point of the fixture.** A first version
+            returned `-ord(first letter)`, a one-nat preference, and the
+            old grammar's subtraction -- which differs between these two
+            sequences by more than that -- decided the ranking instead.
+            The test then failed for a reason that had nothing to do
+            with the interface it was written to check. A hundred nats
+            cannot be overturned by anything in a two-word fixture.
+            """
+
+            def __init__(self):
+                self.prepared = None
+
+            def describe(self):
+                return "a test scorer"
+
+            def prepare(self, sequences):
+                self.prepared = list(sequences)
+
+            def weight(self, words):
+                return 0.0 if list(words) == ["B", "A"] else 100.0
+
+        scorer = Reversed()
+        rescorer = NbestRescorer(
+            scorer=scorer, old_arpa=lang / "small.arpa", lang_dir=lang
+        )
+        chosen = rescorer([("utt", [(1.0, ["A", "B"]), (1.1, ["B", "A"])])])
+        assert scorer.prepared is not None, "prepare was never called"
+        assert chosen[0][1] == ["B", "A"], chosen
+        assert rescorer.counters["rescored"] == 1
+
+    def test_prepare_is_given_every_sequence_before_any_is_priced(self, lang):
+        """
+        The ordering the sparse read depends on: a 2.2GB model is read
+        once, for the n-grams the whole shard needs, and a neural scorer
+        batches for the same reason. A scorer asked to price before it
+        is prepared cannot do either.
+        """
+        order = []
+
+        class Recording(ArpaScorer.__mro__[1]):
+            def describe(self):
+                return "recording"
+
+            def prepare(self, sequences):
+                order.append(("prepare", len(list(sequences))))
+
+            def weight(self, words):
+                order.append(("weight", tuple(words)))
+                return 1.0
+
+        rescorer = NbestRescorer(
+            scorer=Recording(), old_arpa=lang / "small.arpa", lang_dir=lang
+        )
+        rescorer([("a", [(1.0, ["A", "B"])]), ("b", [(1.0, ["B", "A"])])])
+        assert order[0][0] == "prepare", order[:3]
+        assert all(step[0] == "weight" for step in order[1:]), order
+
+    def test_prepare_gets_deduplicated_sequences(self, lang):
+        """
+        An n-best list holds one sentence many times across utterances,
+        and a scorer that batched the duplicates would pay for them --
+        20,285 hypotheses came to 20,284 distinct sequences on the last
+        real run, and a corpus with more repetition widens that.
+        """
+        seen = {}
+
+        class Counting(ArpaScorer.__mro__[1]):
+            def describe(self):
+                return "counting"
+
+            def prepare(self, sequences):
+                seen["sequences"] = list(sequences)
+
+            def weight(self, words):
+                return 1.0
+
+        rescorer = NbestRescorer(
+            scorer=Counting(), old_arpa=lang / "small.arpa", lang_dir=lang
+        )
+        rescorer(
+            [
+                ("a", [(1.0, ["A", "B"]), (1.1, ["A", "B"])]),
+                ("b", [(1.0, ["A", "B"])]),
+            ]
+        )
+        assert seen["sequences"] == [("A", "B")], seen["sequences"]
+
+    def test_a_scorer_that_cannot_price_leaves_the_utterance_alone(self, lang):
+        """
+        `KeyError` is the contract for "outside my vocabulary", and it
+        must reach the counters whatever raises it -- an n-gram's missing
+        unigram or a neural model's unknown token.
+        """
+
+        class Refusing(ArpaScorer.__mro__[1]):
+            def describe(self):
+                return "refusing"
+
+            def prepare(self, sequences):
+                return None
+
+            def weight(self, words):
+                raise KeyError(words[0])
+
+        rescorer = NbestRescorer(
+            scorer=Refusing(), old_arpa=lang / "small.arpa", lang_dir=lang
+        )
+        chosen = rescorer([("utt", [(1.0, ["A", "B"]), (2.0, ["B", "A"])])])
+        assert chosen[0][1] == ["A", "B"], "the decode's own choice must stand"
+        assert rescorer.counters["unscorable"] == 1
+        assert rescorer.counters["rescored"] == 0
+
+    def test_the_log_names_the_model_the_scorer_describes(self, lang, caplog):
+        import logging as logging_module
+
+        class Named(ArpaScorer.__mro__[1]):
+            def describe(self):
+                return "a neural language model"
+
+            def prepare(self, sequences):
+                return None
+
+            def weight(self, words):
+                return 1.0
+
+        rescorer = NbestRescorer(
+            scorer=Named(), old_arpa=lang / "small.arpa", lang_dir=lang
+        )
+        with caplog.at_level(logging_module.INFO):
+            rescorer([("utt", [(1.0, ["A", "B"])])])
+        assert any("a neural language model" in r.message for r in caplog.records), [
+            r.message for r in caplog.records
+        ]
+
+
+class TestTheArpaScorerKeepsItsContract:
+    def test_pricing_before_preparing_is_refused(self, lang):
+        """
+        Loudly, because the sparse read is the whole point: a scorer that
+        answered anyway would be reading a model it had not loaded.
+        """
+        scorer = ArpaScorer(path=lang / "small.arpa")
+        with pytest.raises(RuntimeError, match="prepare"):
+            scorer.weight(["A", "B"])
+
+    def test_it_describes_itself_by_its_path(self, lang):
+        assert "small.arpa" in ArpaScorer(path=lang / "small.arpa").describe()
+
+    def test_it_prices_after_preparing(self, lang):
+        scorer = ArpaScorer(path=lang / "small.arpa")
+        scorer.prepare([("A", "B")])
+        assert scorer.weight(["A", "B"]) > 0

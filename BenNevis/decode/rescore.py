@@ -79,7 +79,12 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
-__all__ = ["NbestRescorer", "graph_weights"]
+__all__ = [
+    "ArpaScorer",
+    "LanguageModelScorer",
+    "NbestRescorer",
+    "graph_weights",
+]
 
 #: What `BenNevis.lm.fst` puts on a back-off arc, and so the label that
 #: consumes no word when `G` is probed. Not 0: `<eps>` is the *output*
@@ -180,6 +185,110 @@ def graph_weights(
     return answers
 
 
+class LanguageModelScorer:
+    """
+    What a rescorer needs of a language model, and nothing more.
+
+    **This exists so that the n-best lane is not an ARPA lane.** Rescoring
+    against a larger n-gram was the first thing it did, and the author's
+    standing requirement is RNNLM rescoring -- a neural model prices a
+    word sequence exactly as an n-gram does and shares none of its
+    machinery, so the thing to abstract is the pricing and not the model.
+    `BenNevis/decode/viterbi.py`'s whole shape was decided by keeping
+    that requirement reachable; this is the point where it arrives.
+
+    Two methods, and the split between them is the load-bearing part.
+    `prepare` is given **every** sequence the shard will ask about,
+    before any of them is priced, because the cheap way to use a 2.2GB
+    model is to read only the n-grams those sequences need -- 89,036 of
+    them in 82 seconds, against a composition that exceeds a 16GiB
+    runner. A neural model will use it differently, to batch what would
+    otherwise be twenty thousand forward passes of one sentence each.
+    Either way the work belongs **in the shard**: a scorer is built in
+    the parent, inherited across a fork as a path and a scale, and
+    prepares itself once it knows what it is being asked.
+
+    `weight` returns a cost in nats, positive, as every weight in this
+    project is -- and **raises `KeyError` for a sequence it cannot
+    price**, which is a vocabulary disagreement rather than a rare event
+    and is counted and reported rather than scored as zero.
+    """
+
+    def describe(self) -> str:
+        """What to call this model in a log line."""
+        raise NotImplementedError
+
+    def prepare(self, sequences: Sequence[Tuple[str, ...]]) -> None:
+        """
+        Load whatever pricing these sequences will need.
+
+        Arguments
+        ---------
+        sequences: Sequence[Tuple[str, ...]]
+            Every word sequence that will be priced, deduplicated by the
+            caller.
+        """
+        raise NotImplementedError
+
+    def weight(self, words: Sequence[str]) -> float:
+        """
+        One sequence's cost in nats.
+
+        Raises
+        ------
+        KeyError
+            If the model cannot price it at all.
+        """
+        raise NotImplementedError
+
+
+@dataclass
+class ArpaScorer(LanguageModelScorer):
+    """
+    An ARPA n-gram, read sparsely for the sequences it is asked about.
+
+    This is `NbestRescorer`'s original body, lifted behind the interface
+    unchanged -- the same header read, the same `needed_ngrams`, the same
+    `read_arpa_subset`, so the exact-value tests that pinned the
+    rescored figures still pin them. The refactor is meant to add a lane,
+    not to move a number.
+
+    Attributes
+    ----------
+    path: Path
+        The model, which is read rather than composed: the unpruned
+        3-gram exceeds a 16GiB runner for Kaldi's `fstdeterminizestar`
+        and for our graph build alike.
+    """
+
+    path: Path
+    _model: Optional[object] = field(default=None, repr=False)
+
+    def describe(self) -> str:
+        return str(self.path)
+
+    def prepare(self, sequences: Sequence[Tuple[str, ...]]) -> None:
+        from BenNevis.lm import needed_ngrams, read_arpa_header, read_arpa_subset
+
+        order = max(read_arpa_header(Path(self.path)))
+        wanted = needed_ngrams(sequences, order)
+        logging.info(
+            "reading %s for %d of its n-grams, asked by %d hypotheses",
+            self.path,
+            len(wanted),
+            len(sequences),
+        )
+        self._model = read_arpa_subset(Path(self.path), wanted)
+
+    def weight(self, words: Sequence[str]) -> float:
+        if self._model is None:
+            raise RuntimeError(
+                "ArpaScorer.weight was called before prepare; the sparse "
+                "read needs to know which n-grams to keep"
+            )
+        return self._model.weight(words)
+
+
 @dataclass
 class NbestRescorer:
     """
@@ -194,8 +303,11 @@ class NbestRescorer:
 
     Attributes
     ----------
-    arpa: Path
-        The larger model, read sparsely.
+    scorer: LanguageModelScorer
+        The model the hypotheses are re-ranked by. An `ArpaScorer` reads
+        an n-gram sparsely; a neural scorer prices the same sequences and
+        shares none of that machinery, which is why this is an interface
+        rather than a path.
     old_arpa: Path
         The model the decoding graph was built from, whose contribution
         is subtracted.
@@ -211,7 +323,7 @@ class NbestRescorer:
         how many changed their words, and how many could not be priced.
     """
 
-    arpa: Path
+    scorer: LanguageModelScorer
     old_arpa: Path
     lang_dir: Path
     lm_scale: float = 1.0
@@ -234,8 +346,6 @@ class NbestRescorer:
         List[Tuple[str, List[str]]]
             One hypothesis per utterance, in the order given.
         """
-        from BenNevis.lm import needed_ngrams, read_arpa_header, read_arpa_subset
-
         sequences = [tuple(words) for _, nbest in alternatives for _, words in nbest]
         self.counters = dict(
             utterances=len(alternatives),
@@ -253,22 +363,19 @@ class NbestRescorer:
                 (uttid, nbest[0][1] if nbest else []) for uttid, nbest in alternatives
             ]
         old = graph_weights(self.old_arpa, self.lang_dir, sequences)
-        order = max(read_arpa_header(Path(self.arpa)))
-        wanted = needed_ngrams(sequences, order)
-        logging.info(
-            "reading %s for %d of its n-grams, asked by %d hypotheses",
-            self.arpa,
-            len(wanted),
-            len(sequences),
-        )
-        model = read_arpa_subset(Path(self.arpa), wanted)
+        # **Deduplicated before the scorer sees them.** An n-best list
+        # holds one sentence many times across utterances -- 20,285
+        # hypotheses came to 20,284 distinct sequences on the last run,
+        # and on a corpus with more repetition the gap is larger -- and a
+        # neural scorer that batched the duplicates would pay for them.
+        self.scorer.prepare(sorted(set(sequences)))
 
         chosen: List[Tuple[str, List[str]]] = []
         for uttid, nbest in alternatives:
             if not nbest:
                 chosen.append((uttid, []))
                 continue
-            best = self._best(nbest, old, model)
+            best = self._best(nbest, old)
             if best is None:
                 # **The whole utterance keeps its decoded hypothesis, not
                 # just the hypothesis that could not be priced.** Leaving
@@ -287,7 +394,7 @@ class NbestRescorer:
             "grammar, %d held a word the new model does not have",
             self.counters["rescored"],
             self.counters["utterances"],
-            self.arpa,
+            self.scorer.describe(),
             self.lm_scale,
             self.counters["changed"],
             self.counters["unpriced"],
@@ -299,7 +406,6 @@ class NbestRescorer:
         self,
         nbest: List[Tuple[float, List[str]]],
         old: Dict[Tuple[str, ...], Optional[float]],
-        model,
     ) -> Optional[List[str]]:
         """
         The cheapest hypothesis under the new model, or None.
@@ -317,12 +423,14 @@ class NbestRescorer:
                 self.counters["unpriced"] += 1
                 return None
             try:
-                now = model.weight(words)
+                now = self.scorer.weight(words)
             except KeyError:
                 # `ArpaModel.logprob` raises for a word that is not even
                 # a unigram, which is a lexicon and a model disagreeing
-                # about the vocabulary rather than a rare event. Loud in
-                # the summary, and the utterance is left alone.
+                # about the vocabulary rather than a rare event; a neural
+                # scorer raises the same way for a word outside its
+                # vocabulary. Loud in the summary, and the utterance is
+                # left alone.
                 self.counters["unscorable"] += 1
                 return None
             scored.append((cost - was + self.lm_scale * now, words))
