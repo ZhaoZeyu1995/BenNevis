@@ -409,21 +409,80 @@ class TestDownload:
 
     def test_the_default_skips_the_models_nothing_reads(self):
         """
-        `lm_tglarge` and `lm_tgmed` have no consumer: `run/format_lm.sh`
-        is called with `--suffix tgsmall` alone. Fetching them is 793MB of
-        a 10GB cache budget and, at the 68 KB/s openslr has been measured
-        at, over three hours.
+        `lm_tglarge` and `lm_tgmed` have no consumer by default:
+        `run/format_lm.sh` is called with `--suffix tgsmall` alone.
+        Fetching them is 793MB of a 10GB cache budget and, at the 68 KB/s
+        openslr has been measured at, over three hours.
+
+        The LM **training text** is skipped for a different reason and is
+        named separately so the two cannot be confused: the n-grams are
+        skipped because this run decodes with a smaller one, while the
+        text is skipped because **no stage of the recipe reads it at
+        all**. It exists for training a neural language model to rescore
+        with, which is a separate lane and a separate 1,437MiB.
         """
         skipped = set(download.LM_FILES) - set(download.NEEDED_LM_FILES)
-        assert skipped == {"3-gram.arpa.gz", "3-gram.pruned.1e-7.arpa.gz"}
+        assert skipped == {
+            "3-gram.arpa.gz",
+            "3-gram.pruned.1e-7.arpa.gz",
+            download.LM_TEXT,
+        }
         saved = sum(download.LM_FILES[name] for name in skipped)
         assert saved > 700 * 2**20
+
+    def test_the_training_text_is_not_an_n_gram(self):
+        """
+        `--all-lms` restores Kaldi's behaviour, which fetched three models
+        and no training text. Sweeping the corpus in with it would make a
+        flag documented as 815MB fetch 2.2GB, so it is excluded there and
+        asked for by `--lm-text` alone.
+        """
+        assert download.LM_TEXT in download.LM_FILES
+        assert download.LM_TEXT not in download.LM_LINKS, (
+            "the training text has a symlink, which would make it look "
+            "like a model `format_lm.sh` could be pointed at"
+        )
+        assert download.LM_TEXT not in download.NEEDED_LM_FILES
+
+    def test_the_training_text_is_asked_for_on_its_own(self, monkeypatch):
+        asked = {}
+        monkeypatch.setattr(download, "fetch_part", lambda *a, **k: True)
+        monkeypatch.setattr(
+            download,
+            "fetch_lms",
+            lambda corpus, url, lm_dir, names: asked.setdefault("names", set(names))
+            is None
+            or True,
+        )
+        base = [
+            "--corpus",
+            "c",
+            "--data-url",
+            "d",
+            "--lm-url",
+            "u",
+            "--lm-dir",
+            "l",
+            "--parts",
+        ]
+        assert download.main(base + ["--lm-text"]) == 0
+        assert download.LM_TEXT in asked["names"]
+
+        asked.clear()
+        assert download.main(base + ["--all-lms"]) == 0
+        assert download.LM_TEXT not in asked["names"], (
+            "--all-lms fetched the 1,437MiB training corpus, which it is "
+            "documented not to"
+        )
 
     @pytest.mark.parametrize(
         "flags, expected",
         (
             ([], set(download.NEEDED_LM_FILES)),
-            (["--all-lms"], set(download.LM_FILES)),
+            (
+                ["--all-lms"],
+                set(download.LM_FILES) - {download.LM_TEXT},
+            ),
             (["--lms", "tgsmall"], set(download.NEEDED_LM_FILES)),
             (["--lms", "tgmed"], set(download.files_for(("tgmed",)))),
             (
