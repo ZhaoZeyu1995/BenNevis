@@ -1116,6 +1116,73 @@ together, so nothing in it could say whether a fix for one had worked.
 The same rule as everywhere else here, that a ratio is not attributable
 until something is held still, arriving in a log line.
 
+**And this corpus has a training spread at last: 1.26 points.** Two
+runs of one configuration, the same commit `ee06246`, the same
+overrides, the same 60 epochs on two T4s, with the kernel files diffed
+and differing only in two comments: **28.77% and 30.03%**, 255 word
+errors apart, from validation losses 0.013 nats apart and almost all of
+it deletions, 1,409 against 1,698.
+**It is the number every comparison in this file has been missing.**
+Each of these was recorded as a finding and is inside the noise: the
+**0.30** points between 60 and 100 epochs, the **0.42** of speed
+perturbation on the conformer, the **0.08** of a third time mask, the
+**0.21** between the large-batch configuration and the one it replaced.
+Rescoring's 1.50 is marginal and the conformer's 3.60 over `rnnp` is
+sound. **Two runs give one observation of the gap rather than an
+estimate of its distribution**, so 1.26 is a lower bound on the noise
+and not a confidence interval -- and separating a 0.21-point effect
+against it would need many runs rather than one more.
+**`spread` has therefore changed meaning, which the field says rather
+than leaves to be inferred.** It was two decode-only readings of one
+fixed `best.pt`, 0.01 points apart, and said the *decode* repeats; it is
+now two separately trained runs of one configuration. A reader comparing
+1.26 with the 0.01 that preceded it is comparing two different
+quantities. This file already warned that "a derived check can stop
+meaning anything when the thing it derives from changes meaning", and
+this is that, taken deliberately.
+
+**And the recipe trains the fast configuration now: `max_sum_dur: 120`,
+`accum_grad_steps: 1`, `amp: true`, anchored at 28.77%.** 24.6 seconds
+an epoch against about 81, which is **3.3x**, with the same effective
+batch -- ten utterances an update either way -- so the model is
+comparable rather than merely cheaper. It is **not** a WER improvement
+and the ledger does not pretend otherwise: 28.77% against 28.56%, which
+is a fifth of the spread above.
+**That forced a gate to be narrowed, and the narrowing is the
+interesting part.** `superseded_runs` required every reading in it to be
+at or above the anchor, on the reasoning that one which beats the anchor
+means either the anchor or the reason is wrong. True for every earlier
+generation -- the dropout fix, the 60-epoch schedule, rescoring -- each
+of which *improved*. False for a change taken for **speed at parity**,
+which leaves a better superseded reading behind by construction. The
+gate now admits a reading better by less than the recorded spread and
+nothing beyond it, so 0.21 passes and two points still fails.
+**The bound is only principled because the spread was measured**, and
+that is the difference between this and widening a gate to make a run
+pass: without a spread the tolerance is nought and the old rule stands,
+which is what yesno still gets.
+**A mutation replacing that tolerance with 99.0 passed every test**, the
+relaxation having been exercised while its *limit* lived in a comment.
+It is `superseded_tolerance` now, asserted directly -- that it follows
+the recorded spread, that a ledger without one admits nothing, and that
+it is not a constant.
+**Two couplings came out of it.** The anchor must record the
+`max_sum_dur`, `accum_grad_steps` and `amp` it was measured at, and they
+must equal what the recipe declares -- the grammar's coupling extended
+to what the recipe *trains* with, so a default changed without
+re-anchoring fails rather than leaving the gate describing a
+configuration nothing produces. And `amp` may be on only where the
+corpus's ledger anchor was measured with it, which replaces the flat
+"off in every recipe" that #218 added: a prohibition that was right
+until the measurement existed, and would then have forbidden the
+measured default rather than protecting it. Both fail the mutation that
+switches `amp` off without re-anchoring.
+**One bug in writing those**: the corpus was derived as `parents[2]`,
+which is the *recipe* -- and both `egs/yesno/asr` and
+`egs/mini_librispeech/asr` yield "asr", so one corpus's ledger would
+have been looked up for the other's recipe. It is `parents[3]`, and the
+test failed loudly rather than passing on the wrong file.
+
 **And the ledger anchors on the rescored reading now: 28.56%.**
 `rescore_lm` is `tglarge` by default, which is the third step of the
 order this file prescribes -- measure, re-anchor, then change the

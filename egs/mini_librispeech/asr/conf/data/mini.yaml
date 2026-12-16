@@ -6,11 +6,31 @@ load_wav: null # decided by the model
 load_feats: null # decided by the model
 sort: ascending
 min_dur: 0.5
-# Equal to max_sum_dur, deliberately. An utterance longer than the batch
-# duration budget gets a batch of its own, which is correct but silently
-# exceeds the budget; keeping them equal means that never happens.
+# `max_dur` must not exceed `max_sum_dur`: an utterance longer than the
+# batch duration budget gets a batch of its own, which is correct but
+# silently exceeds the budget. They were equal at 30 while the budget was
+# 30; the budget is 120 now and the longest utterance is still capped at
+# 30, so the condition holds with room.
 max_dur: 30.0
-max_sum_dur: 30.0
+# **120 rather than 30, which is a measured re-anchoring and not a
+# knob.** At 30 against this corpus's mean utterance of 11.85s a batch
+# held about 2.5 utterances and a Tesla T4 was latency bound: the step
+# probe measured 53.3ms an utterance there against 17.2 at batch 32, and
+# a T4 ran the whole step only 1.8x quicker than a laptop CPU.
+#
+# **Paired with `accum_grad_steps: 1`, which is what keeps the model
+# comparable.** 120 seconds is about ten utterances, so one update sees
+# what four accumulated updates of 2.5 saw -- the same effective batch,
+# in a quarter of the steps. Measured end to end: 24.6 seconds an epoch
+# against about 81, which is **3.3x**, with the validation loss better
+# in both runs of it.
+#
+# What it cost in WER is **not measurable on this corpus**: the two runs
+# of this configuration scored 28.77% and 30.03%, a spread of 1.26
+# points, which is five times the 0.21 that separates it from the
+# configuration it replaced. See `tests/golden/wer/mini_librispeech.json`,
+# whose `spread` is now that training spread.
+max_sum_dur: 120.0
 num_workers: 4
 # **16, and that is now exactly equivalent to 1.** `_valid_epoch`
 # weights each batch by the utterances it holds, so the epoch's loss is

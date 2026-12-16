@@ -274,19 +274,50 @@ class TestTheTrainerConfigs:
         )
 
     @pytest.mark.parametrize("path", TRAINER_CONFIGS)
-    def test_mixed_precision_is_off_in_every_recipe(self, path):
+    def test_mixed_precision_is_on_only_where_the_ledger_says_so(self, path):
         """
-        Off, because every figure in both ledgers was measured without
-        it: a default that changes the model is a re-anchoring and not a
-        knob, which is the order `--lm`, SpecAugment and speed
-        perturbation were all taken in.
+        **A coupling now, where it was a prohibition.** This asserted
+        `amp is False` everywhere, on the reasoning that every figure in
+        both ledgers was measured without it -- true until
+        mini-librispeech's anchor was re-anchored to a run that used it,
+        at which point a flat prohibition would forbid the measured
+        default rather than protecting it.
+
+        What the rule really was, and is now checked as: a recipe may
+        train in mixed precision **only if its ledger's anchor was
+        measured that way**. A recipe with no ledger has nothing to
+        anchor against and keeps it off. That is the same coupling as
+        the grammar's, and it fails in the direction that matters --
+        switching `amp` on without re-anchoring.
         """
+        import json
+
         with open(path, "r", encoding="utf-8") as handle:
             config = yaml.safe_load(handle)
-        assert config["amp"] is False, (
-            f"{path.name} enables amp, which changes what every recipe "
-            "trains; that is a re-anchoring and wants a measurement first"
-        )
+
+        # `parents[3]`, the corpus, not `parents[2]`, the recipe: both
+        # `egs/yesno/asr` and `egs/mini_librispeech/asr` yield "asr", so
+        # the shallower index would look up one corpus's ledger for the
+        # other's recipe. The ledgers are named by corpus.
+        corpus = path.parents[3].name
+        ledger = REPO_ROOT / "tests" / "golden" / "wer" / f"{corpus}.json"
+        anchored = False
+        if ledger.is_file():
+            with open(ledger, "r", encoding="utf-8") as handle:
+                anchored = bool(json.load(handle).get("measured", {}).get("amp"))
+
+        if config["amp"]:
+            assert anchored, (
+                f"{path.name} enables amp while {corpus}'s ledger anchor "
+                f"was not measured with it -- that is a change to what "
+                f"the recipe trains with no reading to judge it by"
+            )
+        else:
+            assert not anchored, (
+                f"{corpus}'s anchor was measured with amp while "
+                f"{path.name} has it off, so the ledger gates a "
+                f"configuration the recipe does not train"
+            )
 
     def test_mixed_precision_is_a_parameter_the_trainer_takes(self):
         from BenNevis.core.trainer import Trainer
