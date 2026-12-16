@@ -75,7 +75,25 @@ LM_FILES: Dict[str, int] = {
     "3-gram.pruned.3e-7.arpa.gz": 13654242,
     "librispeech-lexicon.txt": 5627653,
     "librispeech-vocab.txt": 1737588,
+    # **The LM training text, and nothing in the recipe reads it.** It is
+    # the corpus LibriSpeech's own n-grams were estimated from -- some 40
+    # million sentences -- and it is here for a *neural* language model to
+    # train on, since rescoring with one is the author's standing
+    # requirement and a model trained on this corpus's own 1,519
+    # transcripts would not come close to `tglarge`. Fetched only when
+    # `--lm-text` asks, because 1,437MiB is sixty-five times what a
+    # decoding run needs and this file is the one thing here that no
+    # stage opens.
+    #
+    # The size is from a range request against openslr rather than from
+    # the documentation: `Content-Range: bytes 0-0/1507274412`.
+    "librispeech-lm-norm.txt.gz": 1507274412,
 }
+
+#: The LM training text's name, named once because three places refer to
+#: it -- the table, `--all-lms`'s exclusion and `--lm-text`'s help -- and
+#: a name written out three times is a name that drifts.
+LM_TEXT = "librispeech-lm-norm.txt.gz"
 
 #: The two files every run needs whatever it decodes with: the lexicon
 #: `prepare_dict.py` reads and the vocabulary its guard checks.
@@ -347,6 +365,13 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="fetch every n-gram model, as Kaldi did -- 815MB. Prefer "
         "--lms, which fetches the one being decoded with.",
     )
+    parser.add_argument(
+        "--lm-text",
+        action="store_true",
+        help=f"also fetch {LM_TEXT}, the LM training corpus -- 1,437MiB, "
+        "which no stage of this recipe reads. It is for training a "
+        "neural language model to rescore with.",
+    )
     args = parser.parse_args(argv)
 
     args.corpus.mkdir(parents=True, exist_ok=True)
@@ -354,7 +379,18 @@ def main(argv: Optional[List[str]] = None) -> int:
         if not fetch_part(args.corpus, args.data_url, part):
             return 1
 
-    names = list(LM_FILES) if args.all_lms else list(files_for(args.lms))
+    # **`--all-lms` means every n-gram, not every file in the table.**
+    # It restores Kaldi's behaviour, which fetched three models and no
+    # training text; sweeping the 1,437MiB corpus in with it would make
+    # a flag documented as 815MB fetch 2.2GB. `--lm-text` is its own
+    # request because it is its own purpose.
+    names = (
+        [name for name in LM_FILES if name != LM_TEXT]
+        if args.all_lms
+        else list(files_for(args.lms))
+    )
+    if args.lm_text:
+        names.append(LM_TEXT)
     if not fetch_lms(args.corpus, args.lm_url, args.lm_dir, names):
         return 1
 
