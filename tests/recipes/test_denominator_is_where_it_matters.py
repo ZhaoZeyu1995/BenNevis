@@ -26,15 +26,27 @@ mini-librispeech's 364 phones is **133,590 arcs**, intersected against
 the dense scores on every batch. For the constrained topologies the
 denominator is substantial and is correctly on.
 
-**Two things follow that are worth more than the flag.** The topology
-zoo's eight readings *are* like for like on the objective, which looked
-doubtful once the override was found: `num - den` is `num` for `ctc` to
-float32, so the comparison holds. And "we train CTC without a
-denominator" is not the gap to Kaldi's LF-MMI it appears to be --
-Kaldi's denominator is a **4-gram phone language model**, a graph that
-*constrains*, which is why its denominator carries information where a
-free topology's cannot. Closing that gap means building a phone-LM
-denominator, not setting this flag.
+**What the term is for, which this docstring first got wrong.** It is a
+**normalisation**: it makes the probability of the paths a topology
+*allows* sum to one. Under CTC every path is allowed and a per-frame
+softmax has already done that, so the term is nought; under the others
+the permitted paths are a strict subset whose mass is less than one, and
+without dividing by it the objective is not a likelihood. That
+normalisation is known to be necessary for **convergence**.
+
+So the figures above are that explanation seen from the other side:
+`ctc` reads nought because its topology excludes nothing, and 26.34,
+10.52 and 41.93 are the masses the others exclude. Calling it a
+discriminative term, as this file first did, read `num - den` as
+sequence training when it is a likelihood -- two different things that
+share a shape.
+
+What does follow: the topology zoo's eight readings *are* like for like
+on the objective, since `num - den` is `num` for `ctc` to float32. And
+the experiment worth running is the converse of the one proposed --
+train a **constrained** topology with the normalisation off and see
+whether it converges, which is the claim this flag rests on and which
+nothing here has tested.
 
 Authors:
     * Zeyu Zhao (The University of Edinburgh) 2026
