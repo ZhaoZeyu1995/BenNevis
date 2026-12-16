@@ -4825,16 +4825,37 @@ cannot be asserted in tier 1b and the failure modes can.
   the subtraction is `num - 0`, and computing it would not be cheap
   waste either -- the denominator graph over this corpus's 364 phones is
   **133,590 arcs**, intersected against the dense scores every batch.
-  **Two things follow that are worth more than the flag.** The topology
-  zoo's eight readings **are** like for like on the objective, which
-  looked doubtful the moment the override was found: `num - den` is
-  `num` for `ctc` to float32, so nothing about that table is confounded.
-  And "we train CTC without a denominator" is **not** the gap to Kaldi's
-  LF-MMI that it sounds like: Kaldi's denominator is a **4-gram phone
-  language model**, a graph that *constrains*, which is why its
-  denominator carries information where a free topology's cannot.
-  Closing that gap means building a phone-LM denominator graph, which is
-  a real piece of work; it does not mean setting this flag.
+  **What the denominator is for here, in the author's words, and it is
+  not what this entry first said.** It is a **normalisation** term: it
+  makes the probability of all the paths a topology *allows* sum to one.
+  Under CTC every path is allowed, so a per-frame softmax has already
+  normalised the total and the term is nought; under every other
+  topology the permitted paths are a strict subset, their mass is less
+  than one, and without dividing by it the objective is not a
+  likelihood. That normalisation is **known to be necessary for
+  convergence** -- without it training may not converge at all.
+  So the measurement above is the author's explanation seen from the
+  other side rather than a separate finding: `ctc` reads -2.2e-07
+  *because* its topology constrains nothing, and 26.34, 10.52 and 41.93
+  are the masses the other three topologies exclude.
+  **This entry first called it a discriminative term and framed the gap
+  to Kaldi's LF-MMI as a missing denominator. That was wrong.** A
+  normaliser and a sequence-discriminative criterion are different
+  things that happen to share the shape `num - den`, and reading one for
+  the other had the project's own loss doing something it is not. The
+  mechanical half of what was written -- that an informative denominator
+  must *constrain*, and that Kaldi's is a 4-gram phone language model --
+  is true and is why a phone-LM denominator is a plausible way to put
+  *more* in the term than normalisation needs. Whether that is worth
+  doing is open and has no concrete design behind it yet.
+  **Two things do follow from the measurement.** The topology zoo's
+  eight readings **are** like for like on the objective, which looked
+  doubtful the moment the override was found: `num - den` is `num` for
+  `ctc` to float32, so nothing in that table is confounded. And the
+  obvious experiment is now cheap enough to be worth running -- **train
+  a constrained topology with the normalisation off and see whether it
+  converges at all**, which is the claim the flag rests on and which
+  nothing in this repository has tested.
   **The flag is pinned now**, in
   `tests/recipes/test_denominator_is_where_it_matters.py`, together with
   the arithmetic it rests on -- that `ctc` scores nought *and* that a
