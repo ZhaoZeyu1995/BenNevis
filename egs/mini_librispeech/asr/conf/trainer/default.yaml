@@ -38,7 +38,12 @@ log_every_n_steps: 100
 # scored 43.43% against 44.10% at 1e-4. Lower either and lower the rate
 # with it.
 grad_max_norm: 5.0
-accum_grad_steps: 4
+# **One, because `data.max_sum_dur` is 120 now.** The effective batch is
+# the product: 2.5 utterances at four accumulation steps and ten at one
+# are the same ten an update, so this moved with the budget rather than
+# independently of it. The norm cap above is sized for that effective
+# batch and is unchanged.
+accum_grad_steps: 1
 
 # **Linear learning-rate warmup, in optimiser updates, and it is
 # declared here rather than left to `Trainer`'s default because an
@@ -115,4 +120,11 @@ spec_augment:
 # CUDA only. `Trainer` raises on another device rather than running
 # bfloat16 on the CPU, which is slower than the fp32 it would replace,
 # and MPS has no autocast at all.
-amp: false
+# **On, for this recipe only.** Measured on one T4 at this recipe's own
+# batch it was worth 1.07x and the encoder's forward was *slower* --
+# 12.4ms to 13.8 -- because the casts cost more than Turing's tensor
+# cores return on a tensor that small. At the batch this recipe now uses
+# it is worth 1.56x. So mixed precision and the batch are complements
+# and were taken together; neither is worth much alone. The other
+# recipes keep `false`, their batches being unmeasured.
+amp: true

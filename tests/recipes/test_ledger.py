@@ -50,6 +50,34 @@ def ledgers():
     return sorted(path.stem for path in LEDGER_DIR.glob("*.json"))
 
 
+def superseded_tolerance(ledger):
+    """
+    How far a superseded reading may beat the anchor: the spread, or nought.
+
+    **Nought where no spread is recorded**, which is the half that keeps
+    the relaxation a gate rather than a hole. Without a measured spread
+    there is no principled bound, so the rule stays what it was -- a
+    superseded reading must be at or above the anchor. yesno records no
+    spread and is held to that.
+
+    Extracted so the bound itself can be asserted. It was written inline
+    and a mutation replacing it with 99.0 passed every test in the suite:
+    the relaxation was exercised and that it was *bounded* was only
+    claimed in a comment.
+
+    Arguments
+    ---------
+    ledger: dict
+        The parsed ledger.
+
+    Returns
+    -------
+    float
+        The points by which a superseded reading may beat the anchor.
+    """
+    return float((ledger.get("spread") or {}).get("points", 0.0))
+
+
 def load(name):
     with open(LEDGER_DIR / f"{name}.json", "r", encoding="utf-8") as handle:
         return json.load(handle)
@@ -595,6 +623,44 @@ class TestMiniLibrispeech:
                 f"configuration the recipe does not produce"
             )
 
+    def test_the_anchor_was_measured_at_the_recipes_own_training_settings(self, ledger):
+        """
+        The grammar's coupling, extended to what the recipe *trains*
+        with.
+
+        `max_sum_dur`, `accum_grad_steps` and `amp` decide the model, so
+        a default changed without re-anchoring leaves the gate
+        describing a configuration the recipe does not produce -- the
+        same quiet failure as a grammar changed without re-anchoring,
+        and the one that took the ledger from 30.05% to 28.56% to 28.77%
+        in three deliberate steps rather than by drift.
+        """
+        import yaml as yaml_module
+
+        recipe = REPO_ROOT / "egs" / "mini_librispeech" / "asr"
+        data = yaml_module.safe_load(
+            (recipe / "conf" / "data" / "mini.yaml").read_text(encoding="utf-8")
+        )
+        trainer = yaml_module.safe_load(
+            (recipe / "conf" / "trainer" / "default.yaml").read_text(encoding="utf-8")
+        )
+        measured = ledger["measured"]
+        for key, declared in (
+            ("max_sum_dur", data["max_sum_dur"]),
+            ("accum_grad_steps", trainer["accum_grad_steps"]),
+            ("amp", trainer["amp"]),
+        ):
+            assert key in measured, (
+                f"the anchor does not record {key}, so nothing can say "
+                f"whether it was measured at the settings the recipe "
+                f"trains with"
+            )
+            assert measured[key] == declared, (
+                f"the recipe trains at {key}={declared!r} while the anchor "
+                f"was measured at {measured[key]!r}; the ledger would gate "
+                f"a configuration the recipe does not produce"
+            )
+
     def test_a_decode_only_anchor_names_its_checkpoint(self, ledger):
         """
         The anchor is a decode of the released
@@ -640,13 +706,37 @@ class TestMiniLibrispeech:
             "a superseded reading without a recorded reason is "
             "indistinguishable from one deleted because it was awkward"
         )
+        # **A superseded reading may beat the anchor by less than the
+        # recorded spread, and by no more.** The assertion below used to
+        # be unconditional, on the reasoning that a superseded reading
+        # which beats the anchor means either the anchor or the reason is
+        # wrong. That held for every generation it was written against --
+        # the dropout fix, the 60-epoch schedule, rescoring -- because
+        # each of them *improved* the WER.
+        #
+        # It does not hold for a change taken for **speed** at parity.
+        # The large-batch, mixed-precision configuration is 3.3x quicker
+        # and scores 28.77% where its predecessor scored 28.56%; a gate
+        # that forbade that would forbid ever adopting a faster recipe
+        # whose WER is unchanged within what the corpus can resolve.
+        #
+        # **The bound is the measured training spread and nothing
+        # looser.** 1.26 points, from two runs of one configuration -- so
+        # 0.21 is admitted and a reading better by two points still
+        # fails, which is the half that keeps this a gate. Without a
+        # measured spread there is no principled bound and the assertion
+        # stays unconditional, which is what `tolerance` being nought
+        # means for every ledger that records no spread.
+        tolerance = superseded_tolerance(ledger)
         for run in runs:
             entry = ledger["topologies"][run["topology"]]
-            assert run["wer"] >= entry["measured_wer"], (
-                f"{run['run']} scored {run['wer']}%, which is better than "
-                f"the anchor's {entry['measured_wer']}% -- a superseded "
-                f"reading that beats the anchor means either the anchor "
-                f"or the reason for superseding it is wrong"
+            assert run["wer"] >= entry["measured_wer"] - tolerance, (
+                f"{run['run']} scored {run['wer']}%, which beats the "
+                f"anchor's {entry['measured_wer']}% by more than the "
+                f"{tolerance:.2f}-point spread this ledger records -- a "
+                f"superseded reading that beats the anchor by more than "
+                f"the noise means either the anchor or the reason for "
+                f"superseding it is wrong"
             )
             # The Kaldi half, where it exists. A reading superseded by a
             # *default* rather than by a defect can be unrescored while

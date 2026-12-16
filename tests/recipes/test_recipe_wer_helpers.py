@@ -205,3 +205,56 @@ class TestTheCeilingMatchesTheDecoder:
         ledger = {"topologies": {"ctc": {"max_wer": 1.29, "measured_wer": 0.43}}}
         ceiling, _ = gate.ceiling_for(ledger, "ctc", "kaldi")
         assert ceiling == 1.29
+
+
+class TestTheSupersededToleranceIsBounded:
+    """
+    The half of the relaxation that keeps it a gate.
+
+    `test_every_superseded_reading_is_worse_than_the_anchor` admits a
+    reading that beats the anchor by less than the recorded training
+    spread -- because a change taken for speed at parity leaves a better
+    superseded reading behind, and 0.21 points against a measured 1.26
+    is not evidence of anything wrong.
+
+    **The bound was claimed in a comment and tested by nothing.** A
+    mutation replacing it with 99.0 passed every test in the suite: the
+    relaxation was exercised, its limit was not. These assert the
+    derivation itself.
+    """
+
+    @pytest.fixture(scope="module")
+    def gate(self):
+        import importlib.util
+
+        path = REPO_ROOT / "tests" / "recipes" / "test_ledger.py"
+        spec = importlib.util.spec_from_file_location("ledger_gate", path)
+        module = importlib.util.module_from_spec(spec)
+        exec(
+            compile(path.read_text(encoding="utf-8"), str(path), "exec"),
+            module.__dict__,
+        )
+        return module
+
+    def test_it_is_the_recorded_spread(self, gate):
+        assert gate.superseded_tolerance({"spread": {"points": 1.26}}) == 1.26
+
+    def test_a_ledger_with_no_spread_admits_nothing(self, gate):
+        """
+        yesno records no spread, and its superseded readings must still
+        be held to the unrelaxed rule -- the relaxation is a consequence
+        of having measured the noise, not a general licence.
+        """
+        assert gate.superseded_tolerance({}) == 0.0
+        assert gate.superseded_tolerance({"spread": None}) == 0.0
+
+    def test_it_is_not_a_constant(self, gate):
+        # The mutation that survived: a hardcoded tolerance passes every
+        # test about the relaxation while admitting any reading at all.
+        wide = gate.superseded_tolerance({"spread": {"points": 0.01}})
+        narrow = gate.superseded_tolerance({"spread": {"points": 2.5}})
+        assert wide != narrow, (
+            "the tolerance does not follow the recorded spread, so it "
+            "admits a superseded reading however far it beats the anchor"
+        )
+        assert wide == 0.01 and narrow == 2.5
