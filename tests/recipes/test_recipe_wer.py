@@ -30,6 +30,7 @@ Authors:
 
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -43,6 +44,13 @@ LEDGER_DIR = TESTS_DIR / "golden" / "wer"
 
 #: `decode_faster.sh`'s default parameters, which name its output
 #: directory. `decode_k2.py`'s is `aw_1.0` alone.
+#: The suffixes stage 10 appends to its output directory, as `run.sh`
+#: composes them: `_cb<closure beam>`, `_as<acoustic scale>` and
+#: `_rs<rescoring model>`, in that order and any of them absent. Named
+#: here so the gate matches the recipe's vocabulary rather than any
+#: trailing characters -- see `decode_outputs`.
+DECODE_TAGS = re.compile(r"(_cb[^_]+|_as[^_]+|_rs[^_]+)+")
+
 KALDI_DECODE_DIR = "aw_1.0-ma_5000-bm_32"
 K2_DECODE_DIR = "aw_1.0"
 
@@ -143,11 +151,98 @@ def decode_outputs(recipe: Path, model: str, topology: str, test_set: str):
         `"python"` and/or `"kaldi"` to a `hyp.wrd.trn` that exists.
     """
     experiment = recipe / "exp" / f"{model}-{topology}"
-    candidates = {
-        "python": experiment / f"dec_k2_{test_set}" / K2_DECODE_DIR / "hyp.wrd.trn",
-        "kaldi": experiment / f"dec_{test_set}" / KALDI_DECODE_DIR / "hyp.wrd.trn",
-    }
-    return {name: path for name, path in candidates.items() if path.is_file()}
+    candidates = {}
+
+    # **Globbed, because stage 10's directory carries the tuning in its
+    # name and a default change renames it.** `run.sh` writes
+    # `dec_k2_${x}${cb_tag}${as_tag}${rs_tag}`, so making `rescore_lm`
+    # default to `tglarge` in #219 moved the output from
+    # `dec_k2_dev_clean_2` to `dec_k2_dev_clean_2_rstglarge` -- and this
+    # function, which named the first exactly, stopped finding it. The
+    # gate then fell through to Kaldi's hypotheses and scored the wrong
+    # decoder: it passed once by luck and then failed a run whose own
+    # output was well inside the ledger.
+    #
+    # That is this file's own most-repeated shape -- a path or a name
+    # written out in two places and kept in step by hand -- and the same
+    # defect as `"G.fst" in name` matching `LG.fst.txt` from the other
+    # direction: there a substring matched too much, here an exact name
+    # matched too little.
+    #
+    # **Matched against the recipe's own tag vocabulary, not against any
+    # suffix.** A bare `dec_k2_{test_set}*` glob would also match another
+    # recognition set whose name begins with this one -- `dec_k2_test`
+    # would take `dec_k2_test_clean`'s hypotheses -- and gating one set's
+    # WER on another's output is the same "wrong rather than broken"
+    # shape as every path defect in this repository. `run.sh` composes
+    # the suffix from exactly three tags, `_cb<beam>`, `_as<scale>` and
+    # `_rs<model>`, so the remainder after the set's name must be a
+    # sequence of those and nothing else.
+    #
+    # Sorted and last, so a sweep that writes several directories yields
+    # the most tuned rather than one chosen by filesystem order; a run
+    # with a single directory is unaffected.
+    for directory in sorted(experiment.glob(f"dec_k2_{test_set}*")):
+        suffix = directory.name[len(f"dec_k2_{test_set}") :]
+        if suffix and not DECODE_TAGS.fullmatch(suffix):
+            continue
+        hypothesis = directory / K2_DECODE_DIR / "hyp.wrd.trn"
+        if hypothesis.is_file():
+            candidates["python"] = hypothesis
+
+    kaldi = experiment / f"dec_{test_set}" / KALDI_DECODE_DIR / "hyp.wrd.trn"
+    if kaldi.is_file():
+        candidates["kaldi"] = kaldi
+    return candidates
+
+
+def ceiling_for(ledger: dict, topology: str, which: str):
+    """
+    The WER this reading is held to, and why it is not always `max_wer`.
+
+    **`decode-faster` cannot reach a rescored anchor's ceiling, and
+    judging it against one is a gate that can only fail.** It keeps no
+    lattice, so it has no n-best list to rescore: its reading of a set of
+    posteriors is systematically about a point and a half worse than
+    ours, while `max_wer` is the anchor plus an allowance measured on the
+    **rescored** figure. Run 49671337331 failed on exactly that -- 31.74%
+    from `decode-faster` against a 31.5 ceiling sized for 28.56% -- while
+    our own output scored 30.03% and the gate never looked at it.
+
+    So where the anchor rescores and only Kaldi's hypotheses are present,
+    the allowance is taken from `kaldi_wer`, the quantity this reading is
+    comparable with. **The reading is still gated** -- a `decode-faster`
+    that collapsed would still fail -- against the figure it can actually
+    be held to. Everything else keeps `max_wer`.
+
+    Arguments
+    ---------
+    ledger: dict
+        The parsed ledger.
+    topology: str
+        The topology being gated.
+    which: str
+        `"python"` or `"kaldi"`, the decoder the hypotheses came from.
+
+    Returns
+    -------
+    Tuple[float, str]
+        The ceiling, and a note naming why it differs from `max_wer`.
+    """
+    entry = ledger["topologies"][topology]
+    ceiling = entry["max_wer"]
+    if which != "kaldi" or not ledger.get("measured", {}).get("rescore_lm"):
+        return ceiling, ""
+    allowance = ceiling - entry["measured_wer"]
+    return (
+        entry["kaldi_wer"] + allowance,
+        (
+            f" (judged against kaldi_wer {entry['kaldi_wer']}% plus the "
+            f"ledger's {allowance:.2f}-point allowance, because "
+            f"decode-faster keeps no lattice and cannot rescore, while "
+            f"the anchor does)"
+        ),
+    )
 
 
 def cases():
@@ -217,12 +312,13 @@ def test_wer_is_within_the_ledger(corpus, path, topology):
     counts = score(reference, hypothesis)
 
     entry = ledger["topologies"][topology]
-    assert counts.wer <= entry["max_wer"], (
+    ceiling, note = ceiling_for(ledger, topology, which)
+    assert counts.wer <= ceiling, (
         f"{corpus} {model}-{topology} on {test_set}, scored from the "
         f"{which} decoder: WER {counts.wer:.2f}% ({counts.errors} errors in "
         f"{counts.reference_words} words: {counts.substitutions} sub, "
-        f"{counts.deletions} del, {counts.insertions} ins) is above the "
-        f"ledger's {entry['max_wer']}%. measured_wer is "
+        f"{counts.deletions} del, {counts.insertions} ins) is above "
+        f"{ceiling:.2f}%{note}. measured_wer is "
         f"{entry['measured_wer']}%. Judge the change against that, not "
         f"against max_wer -- raising max_wer to make a run pass is how a "
         f"ledger stops meaning anything."
