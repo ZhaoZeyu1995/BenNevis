@@ -1122,13 +1122,25 @@ overrides, the same 60 epochs on two T4s, with the kernel files diffed
 and differing only in two comments: **28.77% and 30.03%**, 255 word
 errors apart, from validation losses 0.013 nats apart and almost all of
 it deletions, 1,409 against 1,698.
-**It is the number every comparison in this file has been missing.**
-Each of these was recorded as a finding and is inside the noise: the
-**0.30** points between 60 and 100 epochs, the **0.42** of speed
-perturbation on the conformer, the **0.08** of a third time mask, the
-**0.21** between the large-batch configuration and the one it replaced.
-Rescoring's 1.50 is marginal and the conformer's 3.60 over `rnnp` is
-sound. **Two runs give one observation of the gap rather than an
+**It is the number every comparison in this file has been missing**,
+and three conclusions have been amended where they are made rather than
+only noted here:
+
+| comparison | gap | status |
+| --- | --- | --- |
+| a third time mask on the conformer | 0.08 | **demoted**, amended at its entry |
+| the large-batch configuration vs its predecessor | 0.21 | inside the noise, and said so in the ledger |
+| speed perturbation on the conformer | 0.24 | **demoted**, amended at its entry |
+| 60 against 100 epochs | 0.30 | **demoted**, amended at its entry |
+| rescoring | 1.50 | marginal |
+| the conformer over `rnnp` | 3.60 | sound |
+
+Each demoted entry keeps its reasoning and its error shape, which are
+weaker claims than a WER and survive; what goes is the magnitude. Two of
+the three keep their *conclusion* for a reason that never needed a WER
+-- forty extra epochs cost 80 minutes of GPU, and perturbation costs
+three times the data -- which is worth noticing: a decision can be right
+while the number offered for it was noise. **Two runs give one observation of the gap rather than an
 estimate of its distribution**, so 1.26 is a lower bound on the noise
 and not a confidence interval -- and separating a 0.21-point effect
 against it would need many runs rather than one more.
@@ -2116,7 +2128,16 @@ count:
 | 3 time masks | 30.13% | 4,278 | **1,410** | 380 | 2.4771 |
 
 **16 word errors of 20,138 apart**, in the wrong direction, where on
-`rnnp` the same change was worth 1.08 points. So `num_time_masks`
+`rnnp` the same change was worth 1.08 points.
+**That is 0.08 points against a training spread measured at 1.26, so it
+is not a reading at all** -- see the spread entry above. The paragraph
+below hedged this as "16 errors is far inside any spread this corpus has
+measured" while the spread was unmeasured, which was the right caution
+with nothing behind it; there is something behind it now, and the
+honest statement is **no measurable difference** rather than 0.08 points
+worse. The *conclusion* stands for a different reason: `num_time_masks`
+stays at 2 because nothing argues for changing it, not because 3 was
+shown to be worse. So `num_time_masks`
 stays at 2 and the question is closed rather than deferred -- and the
 entry above, which recorded the reading and said the change "waits for
 a run that measures both", was right to wait: had the default been
@@ -2392,11 +2413,17 @@ is better.** The topology zoo's `ctc` batch is the same configuration
 at 60 epochs, decoded with `tgmed` in CI run 48480845413:
 **30.05% [6052/20138, 4255 sub, 1450 del, 347 ins]** against the
 anchor's 30.35% [6112/20138, 4196 sub, 1579 del, 337 ins]. So forty
-extra epochs cost 0.30 points, 60 word errors, and 80 minutes of GPU
--- and the deletion column is again where it moves, 1,450 against
-1,579, with substitutions slightly up. What it settles is that the
-100-epoch default is not buying anything, which is the question the
-entry above left open.
+extra epochs moved 60 word errors and cost 80 minutes of GPU -- and the
+deletion column is again where it moves, 1,450 against 1,579, with
+substitutions slightly up.
+**The 0.30 points is below this corpus's measured training spread of
+1.26 and is therefore not a difference**, which is the opposite of how
+this entry first read: it said "60 epochs is not merely nearly as good
+-- it is better". It is not better and it is not worse; the two
+schedules are indistinguishable on one run each. What survives is the
+part that never needed a WER: **forty epochs cost 80 minutes of GPU for
+nothing demonstrable**, so the cheaper schedule is right on cost alone,
+and that is why the 100-epoch default went.
 **And the ledger anchors on it now, on the author's decision rather
 than on new evidence.** This entry read "the anchor is deliberately not
 re-anchored on it", on the grounds that 0.30 points is inside nothing
@@ -2798,6 +2825,36 @@ unperturbed one and not "a little under". And the frame count is
 `1/0.9 + 1 + 1/1.1`. The resampler is tested to the sample, so the
 suspect figure is the 1.79M rather than the code, and it is worth
 re-reading before anything is computed from it.
+
+**And on the conformer it is indistinguishable, which was never
+recorded here and is the third conclusion the spread demotes.** The
+60-epoch unperturbed anchor against the 40-epoch perturbed conformer,
+both decoded from published checkpoints under the recipe's own defaults
+with `tglarge` rescoring:
+
+| conformer, rescored | WER | errors | sub | del | ins |
+| --- | --- | --- | --- | --- | --- |
+| unperturbed | **28.77%** | 5,793 | 4,039 | 1,409 | 345 |
+| + 3-fold perturbation | **29.01%** | 5,843 | 4,120 | **1,295** | 428 |
+
+**50 word errors, 0.24 points, against a spread of 1.26** -- a fifth of
+the noise. The first reading of this pair was taken before rescoring
+became the default and gave 30.48% against 30.06%, which was like for
+like at the time and is not comparable with the anchor now; the decode
+was repeated rather than left as a figure measuring something else.
+**So the recommendation is unchanged and its reason is not.**
+Perturbation is not *worse* on the conformer -- that cannot be shown --
+it buys nothing demonstrable at three times the data and three times the
+epoch cost. On `rnnp` it lost **5.28 points**, four times the floor, and
+that reading stands.
+The error shape survives the demotion even though the magnitude does
+not: deletions fall 1,409 to 1,295 while substitutions and insertions
+rise, which is the over-emitting direction rather than the
+blank-dominant one. A shape is a weaker claim than a WER and this one is
+consistent across both encoders.
+**Rescoring was worth 1.47 points on this checkpoint against 1.50 on the
+anchor's**, which is an incidental confirmation worth keeping: the
+grammar's gain is a property of the grammar rather than of one model.
 
 **Speed perturbation was the first item in this file's own account of
 what the 17-point gap to `tri3b` is made of, and it is now the first one
