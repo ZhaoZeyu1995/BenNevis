@@ -281,6 +281,50 @@ class TestTheModelsShape:
             "-- only its shape is"
         )
 
+    def test_the_initial_logits_are_of_order_one(self):
+        """
+        **The gate for a defect that a mutation found surviving, and
+        that running the trainer found in the first place.** With tied
+        embeddings the table *is* the output projection, so its
+        initialisation scale sets the logits. `nn.Embedding`'s default of
+        one gives an untrained model logits whose spread grows with the
+        width -- 5.98, 14.45 and 42.86 at widths 32, 128 and 512 -- so it
+        starts wildly overconfident about a vocabulary it has never seen
+        and spends its first thousand steps undoing that. The trainer's
+        loss sat at 31 nats a token and barely moved.
+
+        At `n_state ** -0.5` the same measurements are 1.06, 1.19 and
+        1.65. **The growth is the mechanism and the level is the
+        symptom**, so both are asserted: a bound the default exceeds by
+        14x at width 512, and the flatness that says why.
+
+        Not gated on the loss at step zero, which is *not* near
+        `log(vocabulary)` however well this is scaled: the residual
+        stream carries the input embedding, so the tied projection gives
+        the current token a large logit on every row and that outlier
+        dominates the normaliser.
+        """
+        spreads = {}
+        for width in (32, 512):
+            torch.manual_seed(0)
+            built = SubwordLanguageModel(
+                vocabulary=200, n_state=width, n_head=4, n_layer=2, n_ctx=32
+            )
+            built.eval()
+            with torch.no_grad():
+                spreads[width] = float(built(torch.randint(3, 200, (4, 16))).std())
+
+        assert spreads[512] < 4.0, (
+            f"initial logits have a standard deviation of {spreads[512]:.2f} "
+            f"at width 512; the embedding is initialised too wide and, "
+            f"being tied, that is the output projection too"
+        )
+        assert spreads[512] / spreads[32] < 3.0, (
+            f"the logit scale grew {spreads[512] / spreads[32]:.1f}x over a "
+            f"16x width, so it is tracking sqrt(n_state) rather than being "
+            f"cancelled by the sqrt(n_state) input scaling"
+        )
+
     def test_heads_must_partition_the_width(self, tokeniser):
         with pytest.raises(ValueError, match="divisible"):
             SubwordLanguageModel(

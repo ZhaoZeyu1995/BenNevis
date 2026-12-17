@@ -271,6 +271,32 @@ class SubwordLanguageModel(nn.Module):
         self.n_state = n_state
         self.n_ctx = n_ctx
         self.embedding = nn.Embedding(vocabulary, n_state)
+        # **Initialised at `n_state ** -0.5`, not at torch's default of
+        # one, and with tied embeddings that is not a nicety.** The input
+        # is multiplied by `sqrt(n_state)`, so a table of this scale
+        # arrives at unit scale -- which is the whole reason that
+        # multiplication exists. The same table is the output
+        # projection, so the scale decides the logits too: at the
+        # default the initial logits have a standard deviation of
+        # **7.18** and a maximum near 37, and at this one **1.03**. An
+        # untrained model is therefore wildly overconfident about a
+        # vocabulary it has never seen, and spends its first thousand
+        # steps undoing that rather than learning anything.
+        #
+        # **Found by running the trainer, not by reading it.** The loss
+        # sat at 31 nats a token and barely moved. Nothing about the
+        # code looks wrong -- the default is in `nn.Embedding`, as the
+        # dropout defect's was in `F.dropout`.
+        #
+        # One thing not to conclude from it: an untrained model's
+        # cross-entropy is **not** near `log(vocabulary)` however well
+        # this is scaled, because the residual stream carries the input
+        # embedding and the tied projection therefore gives the *current*
+        # token a large logit on every row. That outlier dominates the
+        # normaliser -- 17.2 nats against a uniform 8.5 at width 512 over
+        # 5,000 pieces -- so the scale of the logits is the gate and the
+        # loss at step zero is not.
+        nn.init.normal_(self.embedding.weight, mean=0.0, std=n_state**-0.5)
         self.register_buffer("positions", sinusoids(n_ctx, n_state), persistent=False)
         self.input_dropout = nn.Dropout(dropout)
         self.blocks = nn.ModuleList(
@@ -324,6 +350,48 @@ class SubwordLanguageModel(nn.Module):
         # so the softmax costs no parameters of its own.
         return self.norm(xs) @ self.embedding.weight.transpose(0, 1)
 
+    def sequence_logprobs(
+        self,
+        tokens: torch.Tensor,
+        lengths: torch.Tensor,
+    ) -> torch.Tensor:
+        """
+        The log probability of each sequence, in nats, differentiably.
+
+        **One definition, used by training and by scoring.** The two must
+        agree exactly or a model is optimised for one quantity and read
+        for another -- the same hazard the shared token table exists to
+        prevent, one level up. `sequence_costs` is this negated under
+        `no_grad`, and `run/train_lm.py` maximises this directly, so
+        neither can drift from the other.
+
+        **Padding is excluded by the sum rather than by a mask**, which
+        is what makes a batch's answer independent of how it was batched.
+
+        Arguments
+        ---------
+        tokens: torch.Tensor
+            `(batch, time)`, each row `<s>` then the pieces then `</s>`.
+        lengths: torch.Tensor
+            `(batch,)`, how many positions are real, both boundary
+            symbols counted.
+
+        Returns
+        -------
+        torch.Tensor
+            `(batch,)` of log probabilities, negative.
+        """
+        logits = self(tokens)
+        logprobs = torch.log_softmax(logits.float(), dim=-1)
+        # Position t predicts token t+1, so the last position predicts
+        # nothing and the targets are the input shifted left.
+        targets = tokens[:, 1:]
+        picked = logprobs[:, :-1].gather(2, targets.unsqueeze(2)).squeeze(2)
+        steps = torch.arange(targets.shape[1], device=tokens.device)
+        # `lengths - 1` predictions are real: one per token after `<s>`.
+        keep = steps.unsqueeze(0) < (lengths - 1).unsqueeze(1)
+        return (picked * keep).sum(dim=1)
+
     @torch.no_grad()
     def sequence_costs(
         self,
@@ -361,16 +429,9 @@ class SubwordLanguageModel(nn.Module):
             `(batch,)` of costs in nats, positive.
         """
         del eos, padding  # Both are accounted for by `lengths`.
-        logits = self(tokens)
-        logprobs = torch.log_softmax(logits.float(), dim=-1)
-        # Position t predicts token t+1, so the targets are the input
-        # shifted left and the last position predicts nothing.
-        targets = tokens[:, 1:]
-        picked = logprobs[:, :-1].gather(2, targets.unsqueeze(2)).squeeze(2)
-        steps = torch.arange(targets.shape[1], device=tokens.device)
-        # `lengths - 1` predictions are real: one per token after `<s>`.
-        keep = steps.unsqueeze(0) < (lengths - 1).unsqueeze(1)
-        return -(picked * keep).sum(dim=1)
+        # Negated `sequence_logprobs`, so training and scoring cannot
+        # compute two different things.
+        return -self.sequence_logprobs(tokens, lengths)
 
 
 class NeuralScorer(LanguageModelScorer):
