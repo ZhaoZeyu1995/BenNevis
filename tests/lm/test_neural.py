@@ -139,7 +139,28 @@ class TestTheCostDoesNotDependOnTheBatch:
             scorer.prepare(sequences)
             prices.append([scorer.weight(words) for words in sequences])
         for other in prices[1:]:
-            assert other == pytest.approx(prices[0], abs=1e-5)
+            # **Relative, and the first version was absolute at 1e-5,
+            # which failed on macOS alone.** A batch is padded to a
+            # different width per batch size, so the matmuls run at
+            # different shapes and float32 reduces them in a different
+            # order. The readings differed by 1.53e-05 on a cost of
+            # 106.13 nats -- a relative 1.4e-07, which is **two ULPs**,
+            # float32's resolution at that magnitude being 7.6e-06. So
+            # the old bound asked two different summation orders to agree
+            # to 1.3 ULP.
+            #
+            # This is the feature gate's third correction arriving here:
+            # *an absolute bound on a quantity whose own resolution is
+            # coarser than the bound*. 1e-6 relative is some 14 ULPs of
+            # slack, and still catches a real error by orders of
+            # magnitude -- a padding actually decoded as audio moves a
+            # whole token's log probability, which is nats rather than
+            # microns.
+            #
+            # It passed locally on the same architecture under a
+            # different torch, which is the standing lesson that a green
+            # suite on a developer's machine is not evidence about CI.
+            assert other == pytest.approx(prices[0], rel=1e-6)
 
 
 class TestWhatItRefusesToPrice:
