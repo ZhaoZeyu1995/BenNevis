@@ -1405,6 +1405,54 @@ class TestTheLanguageModelLane:
         index = command.index("--lms")
         assert command[index + 1] == "tgsmall"
 
+    def test_the_text_is_read_where_the_download_puts_it(self, kernel):
+        """
+        **The test that was missing, and its absence cost a 29-minute
+        download.** The lane asserted every flag it passes and never that
+        the *path* in one command is the path the other command produces.
+        `--text data/local/lm/...` was wrong -- every other
+        language-model file is symlinked into `--lm-dir`, so that looked
+        obvious, but `LM_LINKS` deliberately omits the training text,
+        since it is training data rather than a model. It lands in the
+        corpus directory alone, and the run died in one second having
+        spent 1,779s fetching 1,437MiB.
+
+        So the two commands are compared against each other, and the
+        expected location is derived from `download.py` rather than
+        written out a third time.
+        """
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "download",
+            Path(__file__).resolve().parents[2]
+            / "egs"
+            / "mini_librispeech"
+            / "asr"
+            / "local"
+            / "download.py",
+        )
+        download = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(download)
+
+        assert kernel.LM_TEXT_NAME == download.LM_TEXT, (
+            "the kernel's filename for the training text no longer matches "
+            "download.py's, so it would fetch one file and read another"
+        )
+        # The corpus directory the fetch names, so the two cannot drift.
+        fetch = kernel.lm_text_command()
+        corpus = fetch[fetch.index("--corpus") + 1]
+        train = kernel.lm_training_command()
+        text = train[train.index("--text") + 1]
+        assert text == f"{corpus}/{download.LM_TEXT}", (
+            f"the fetch puts the text in {corpus}/ and the trainer reads " f"{text}"
+        )
+        assert download.LM_TEXT not in download.LM_LINKS, (
+            "the training text is symlinked into --lm-dir now, so this "
+            "test's premise has changed; read "
+            "test_the_training_text_is_not_an_n_gram before changing it"
+        )
+
     def test_the_training_command_carries_every_setting(self, kernel):
         """
         The one that would otherwise fail in a session: a setting the

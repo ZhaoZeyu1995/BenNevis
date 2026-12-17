@@ -348,6 +348,20 @@ SCORE_NJ = 4
 #: `librispeech-lm-norm.txt.gz` and a GPU.
 TRAIN_LM = False
 
+#: The training text's filename, and **where it is not**.
+#:
+#: `local/download.py` puts it in the *corpus* directory, not in
+#: `--lm-dir`: every other language-model file is symlinked into the
+#: latter, and `LM_LINKS` deliberately omits this one because it is
+#: training data rather than a model, and a symlink beside the n-grams
+#: would make it look like something `format_lm.sh` could be pointed at.
+#:
+#: Written out here because this kernel is one standalone file and cannot
+#: import `download.py`, whose repository is cloned at run time -- so the
+#: coupling is pinned by a test instead, which is the arrangement
+#: `PINNED_TORCH` and the recipe's own flags already use.
+LM_TEXT_NAME = "librispeech-lm-norm.txt.gz"
+
 #: How many sentences of the corpus to read. **Not a quality knob so much
 #: as a memory one**: `run/train_lm.py` holds the encoded corpus,
 #: measured at 272 bytes a sentence, so a million cost 0.3GB, five
@@ -731,7 +745,19 @@ def lm_training_command() -> List[str]:
         "-m",
         "BenNevis.run.train_lm",
         "--text",
-        "data/local/lm/librispeech-lm-norm.txt.gz",
+        # **`corpus/`, not `data/local/lm/`, and that mistake cost a
+        # 29-minute download.** Every *other* language-model file is
+        # symlinked into `--lm-dir`, so the path looked obvious -- but
+        # `LM_LINKS` deliberately omits the training text, and
+        # `test_the_training_text_is_not_an_n_gram` says why: it is not a
+        # model, and a symlink beside the n-grams would make it look like
+        # one `format_lm.sh` could be pointed at. It is training data and
+        # lives where bulk downloads live.
+        #
+        # So the path is derived from `download.py` rather than written
+        # out again -- two spellings of one location is how the two come
+        # to disagree, and this is already the disagreement.
+        f"corpus/{LM_TEXT_NAME}",
         "--out",
         f"{PUBLISHED}/lm/subword-lm.pt",
         "--sentences",
