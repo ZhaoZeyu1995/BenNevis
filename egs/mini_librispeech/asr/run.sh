@@ -128,6 +128,17 @@ lm=tgmed
 # Kaldi cross-check in the ledger stays an unrescored figure, and is
 # labelled as one.
 rescore_lm=tglarge
+# **A neural language model to rescore with instead, as
+# `run/train_lm.py` wrote it.** Empty by default and an *alternative* to
+# `rescore_lm` rather than an addition: the n-best list is rescored once,
+# so two models would subtract the graph's grammar contribution and add
+# two, which is not any model's score of anything.
+#
+# Empty because the ledger anchors at 28.56% with `tglarge`, and a
+# default that changes the model is a re-anchoring rather than a knob --
+# the order `--lm`, SpecAugment and speed perturbation were all taken in:
+# measure, re-anchor, then change the default.
+rescore_nn=
 # How many distinct word sequences to rescore per utterance. Distinct
 # *sequences* and not paths: under a CTC topology one sentence is
 # spelled by astronomically many token paths, so a list of paths would
@@ -613,12 +624,37 @@ if want_stage 10; then
                     # is what keeps that unreachable.
                     rs_opt=""
                     rs_tag=""
+                    if [ -n "${rescore_lm}" ] && [ -n "${rescore_nn}" ]; then
+                        echo "$0: rescore_lm and rescore_nn are alternatives:" \
+                            "the n-best list is rescored once, and" \
+                            "interpolating two models would be a third kind" \
+                            "of scorer rather than both of these" 1>&2
+                        exit 1
+                    fi
                     if [ -n "${rescore_lm}" ]; then
                         rs_opt="--rescore-arpa"
                         rs_opt="${rs_opt} data/local/lm/lm_${rescore_lm}.arpa.gz"
                         rs_opt="${rs_opt} --nbest ${nbest}"
                         rs_opt="${rs_opt} --lattice-beam ${lattice_beam}"
                         rs_tag="_rs${rescore_lm}"
+                    elif [ -n "${rescore_nn}" ]; then
+                        if [ ! -f "${rescore_nn}" ]; then
+                            echo "$0: ${rescore_nn} does not exist;" \
+                                "discovering that after a twenty-minute" \
+                                "decode is the avoidable half of this" 1>&2
+                            exit 1
+                        fi
+                        rs_opt="--rescore-lm ${rescore_nn}"
+                        rs_opt="${rs_opt} --nbest ${nbest}"
+                        rs_opt="${rs_opt} --lattice-beam ${lattice_beam}"
+                        # **`_rsnn` and not `_nn`.** The WER gate finds a
+                        # decode directory by matching stage 10's own tag
+                        # vocabulary -- `_cb`, `_as`, `_rs` -- and a tag
+                        # outside it would leave `decode_outputs` unable
+                        # to see this run's hypotheses, which is #219's
+                        # defect exactly: the gate then falls through to
+                        # Kaldi's and scores the wrong decoder.
+                        rs_tag="_rsnn"
                     fi
                     out="exp/${model}-${topo}/dec_k2_${x}${cb_tag}${as_tag}${rs_tag}"
                     echo "$0: stage 10: k2 decode, closure beam ${cb}, acoustic scale ${as}"

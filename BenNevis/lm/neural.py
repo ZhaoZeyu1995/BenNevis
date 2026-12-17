@@ -72,6 +72,7 @@ __all__ = [
     "PIECE_OFFSET",
     "SubwordLanguageModel",
     "encode_for_lm",
+    "load_scorer",
     "vocabulary_size",
 ]
 
@@ -569,3 +570,71 @@ class NeuralScorer(LanguageModelScorer):
                 f"advance and cannot answer for anything else"
             )
         return self._costs[key]
+
+
+def load_scorer(
+    path,
+    device: Optional["torch.device"] = None,
+    batch_size: int = 64,
+) -> NeuralScorer:
+    """
+    Rebuild a scorer from a checkpoint `run/train_lm.py` wrote.
+
+    **The checkpoint is self-contained, and that is the point.** It
+    carries the tokeniser's merges and alphabet beside the weights and
+    the shape, so nothing here has to be told how the model was built or
+    which text it was learned from. A piece's index is a row of the
+    embedding: a model paired with a tokeniser learned from a different
+    sample reads one piece as another, silently, and reports a plausible
+    perplexity for nothing. The same reason `k2/tokens.txt` is read and
+    never recomputed.
+
+    Arguments
+    ---------
+    path: Path or str
+        The checkpoint.
+    device: Optional[torch.device]
+        Where to score. The CPU by default, because a decode shard is a
+        forked process.
+    batch_size: int
+        Sequences a forward pass.
+
+    Returns
+    -------
+    NeuralScorer
+        Ready to `prepare`.
+
+    Raises
+    ------
+    KeyError
+        If the checkpoint is missing a section, which is what a model
+        saved by something else looks like.
+    """
+    from BenNevis.lm.subword import BpeTokeniser
+
+    saved = torch.load(str(path), map_location="cpu", weights_only=False)
+    for section in ("MODEL_STATE", "SHAPE", "TOKENISER"):
+        if section not in saved:
+            raise KeyError(
+                f"{path} has no {section!r}; it does not look like a "
+                f"language model this project wrote"
+            )
+    tokeniser = BpeTokeniser(
+        [tuple(pair) for pair in saved["TOKENISER"]["merges"]],
+        alphabet=set(saved["TOKENISER"]["alphabet"]),
+    )
+    model = SubwordLanguageModel(**saved["SHAPE"])
+    model.load_state_dict(saved["MODEL_STATE"])
+    steps = saved.get("STEPS")
+    return NeuralScorer(
+        model=model,
+        tokeniser=tokeniser,
+        device=device,
+        batch_size=batch_size,
+        # Named so a log line says which model priced a WER, the way the
+        # ledger records which grammar an anchor was measured at.
+        name=(
+            f"a subword language model from {path}"
+            + (f", {steps} steps" if steps is not None else "")
+        ),
+    )
