@@ -120,13 +120,39 @@ jobs:
   # Tier 1b: needs torch, but still no k2, no Kaldi and no GPU. Split from
   # tier 1 so that the dependency-free tests stay instant and cannot be held
   # up by a ~200MB wheel download.
+  #
+  # **macOS is gone from this tier, and the reason is allocation rather
+  # than coverage** -- the same reason tier 1 left it, now measured again
+  # and more sharply. On 17 December the macOS pool failed to assign a
+  # runner to *this job* twelve times in one day, across five pull
+  # requests, each time leaving it `cancelled` with `runner_name: ""`,
+  # zero steps and about 15m02s of queueing, and each time costing a
+  # re-run before a green pull request could merge. Twelve faults, twelve
+  # re-runs, some three hours of wall time, and **no real defect found by
+  # any of them**.
+  #
+  # What made this tier the one to give up is an asymmetry the faults
+  # themselves showed: on four consecutive pushes `Tier 2 tests (k2,
+  # macos-latest)` was assigned and passed while *this* job's runner never
+  # arrived. So tier 2 still covers macOS, carrying torch **and** k2,
+  # which is where a platform difference can actually bite -- and the one
+  # genuine Darwin risk this project has recorded, a k2 wheel missing for
+  # macOS at a given torch pin, is tier 2's to catch and not this tier's.
+  # Windows is **not** interchangeable with either: it has found six real
+  # tier failures that no other platform showed -- `as_posix()`, the
+  # execute bit, the `bash` probe, `resource`, a path compared by its
+  # slashes, and `time.monotonic`'s 15.6ms granularity.
+  #
+  # If the pool settles, putting it back is one line. The thing not to do
+  # is make it `continue-on-error`, which would swallow a real regression
+  # along with the allocation faults.
   test-torch:
     name: Tier 1b tests (torch, ${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

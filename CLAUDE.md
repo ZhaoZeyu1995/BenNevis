@@ -299,13 +299,44 @@ The same applies to locating any POSIX tool by name — `which` on Windows
 wants a `PATHEXT` extension, and `os.access(..., os.X_OK)` is meaningless
 there because there is no execute bit.
 
-CI runs tiers 1b and 2 on `ubuntu-latest`, `macos-latest` and
-`windows-latest`, and tier 1 on Linux and Windows only. k2 publishes cp312
+CI runs tier 2 on `ubuntu-latest`, `macos-latest` and `windows-latest`,
+tier 1b on Linux and Windows, and tier 1 on Linux and Windows. **macOS is
+tier 2's alone now**, and the reason is allocation rather than coverage --
+see the two entries below, which record four faults in a day for tier 1
+and twelve for tier 1b. k2 publishes cp312
 CPU wheels for all three at the pinned torch version, so the FST tier is not
 Linux-only; **check the index before bumping the pin**, since a newer build
 may not cover every platform on the day. Tests must therefore not assume
 POSIX: no shell pipelines, no `os.popen`, no hardcoded `/tmp`, and
 `subprocess` only via `sys.executable` with an argument list.
+
+**And tier 1b has now left macOS for the same reason, measured three
+times over.** On 17 December the pool failed to assign a runner to *that
+job* **twelve times in one day**, across five pull requests -- each time
+`cancelled` with `runner_name: ""`, zero steps and about 15m02s of
+queueing, each time costing a re-run before a green pull request could
+merge. Twelve faults, twelve re-runs, some three hours of wall time, and
+**no real defect found by any of them**. One macOS job did fail for real
+in that stretch and it was a tolerance of mine, not a platform
+difference.
+**What decided which tier to give up is an asymmetry the faults
+themselves showed**: on four consecutive pushes `Tier 2 tests (k2,
+macos-latest)` was assigned and passed while tier 1b's runner never
+arrived at all. So tier 2 keeps macOS, carrying torch **and** k2, which
+is where a platform difference can actually bite -- and the one genuine
+Darwin risk this file records, a k2 wheel missing for macOS at a given
+torch pin, is tier 2's to catch rather than tier 1b's. Windows is not
+interchangeable with either: it has found **six** real tier failures no
+other platform showed -- `as_posix()`, the execute bit, the `bash` probe,
+`resource`, a path compared by its slashes, and `time.monotonic`'s 15.6ms
+granularity.
+`tests/ci/test_platforms.py` pins the absence **and the coupling it rests
+on**, because the argument is only sound while tier 2 still runs there:
+drop macOS from tier 2 as well and Darwin is uncovered while `ci.yml`'s
+comment says it is not, which is a gate that has stopped gating. Both
+mutations fail. The tests above it could not express this -- they ask
+whether each platform is tested *somewhere*, which is the right question
+for coverage and silent about which tier carries it.
 
 **Tier 1 does not run on macOS, and the reason is allocation rather than
 coverage.** On 23 November the macOS pool failed to assign a runner four
