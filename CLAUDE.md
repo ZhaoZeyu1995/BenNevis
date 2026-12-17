@@ -1038,6 +1038,119 @@ pins the default and demonstrates the intersection blow-up in one
 operation on 5,000 entries -- 7 arcs against 15,057 -- so the default
 cannot go back without meeting the reason.
 
+**Neural-LM rescoring is built, end to end, and has produced no number
+yet.** Six pieces, each gated on its own: `LanguageModelScorer` with
+`ArpaScorer` beside it, the corpus download, `BenNevis/lm/subword.py`'s
+BPE, `BenNevis/lm/neural.py`'s causal Transformer and `NeuralScorer`,
+`run/train_lm.py`, and the Kaggle lane's `TRAIN_LM`. The whole chain runs
+in tier 1b on a **27,000-parameter** model -- tokeniser to model to
+scorer to `NbestRescorer` -- which is deliberate: this project has spent
+an hour of GPU confirming a difference of 1e-7, and checking what
+something would do before dispatching it is the cheap half of its own
+rule.
+
+**It is subword because a word-level softmax does not fit and an OOV is
+worse than a cost.** 206,507 words at 512 dimensions is some 100M
+parameters against 21.5M for 5,000 pieces; and `NbestRescorer` declines
+an utterance whose hypotheses it cannot price, so one out-of-vocabulary
+word in any one of twenty hypotheses would leave the *whole* utterance as
+the decode had it. A subword model has no OOV.
+
+**Training is sentence by sentence, because that is how it is scored.**
+The usual recipe concatenates the corpus and cuts fixed windows, giving
+every position a long left context. The scorer asks for the probability
+of one sentence standing alone -- `<s>`, its pieces, `</s>`, nothing
+before it -- so a window-trained model would lean on a context the
+scorer never supplies, and the mismatch would read as a model excellent
+by perplexity and indifferent by WER. `sequence_logprobs` is the
+differentiable form and `sequence_costs` is it negated under `no_grad`,
+so the quantity optimised and the quantity read **cannot** drift: the
+shared token table's hazard one level up.
+
+**The tied embedding had to be initialised at `n_state ** -0.5`, and
+that was found by running the trainer rather than by reading the
+model.** `nn.Embedding` initialises at a standard deviation of one, and
+with tied embeddings that table *is* the output projection -- so its
+scale sets the logits. Measured, the initial spread grows with the
+width: 5.98, 14.45 and **42.86** at widths 32, 128 and 512, against
+1.06, 1.19 and **1.65** once corrected. The trainer's loss sat at **31
+nats a token** and barely moved; corrected, the same toy run reads 4.68
+falling to 3.46 over 200 steps. It is also the coherent choice rather
+than a tuned one: the input is multiplied by `sqrt(n_state)` precisely
+so a table of that scale arrives at unit scale, and a table at scale one
+defeats it from both ends.
+**The wrong default was in the callee again**, which is the third time:
+`F.dropout`'s `training`, `scaled_dot_product_attention`'s `dropout_p`,
+and now `nn.Embedding`'s `std`. Nothing at the call site looks wrong in
+any of the three, so reading the call site is not how any of them is
+found.
+**And the gate for it is the logit scale, not the loss at step zero**,
+which I assumed should be near `log(vocabulary)` and is not, however
+well-scaled: the residual stream carries the input embedding, so the
+tied projection gives the **current** token a large logit on every row
+and that outlier dominates the normaliser -- 17.2 nats against a uniform
+8.5 at width 512 over 5,000 pieces. A gate on the loss would have gated
+an artefact of tying. Both halves of the real measurement are asserted:
+a bound the default exceeds by 14x, and the flatness across a 16x width
+that says the growth was the fault.
+**It survived five mutations before it was gated at all**, which is how
+the gap was found: the trainer's own tests caught a padded width, an
+absent shuffle, no length grouping, an ignored limit and an unsaved
+tokeniser, and said nothing about the initialisation that had just cost
+the lane its first run.
+
+**`--sentences` has a memory ceiling, and it is the encoded corpus
+rather than the text.** The corpus is streamed, but `main` holds what it
+encodes, measured at **272 bytes a sentence** -- a Python list of small
+integers, the object overhead this file already records at 160 bytes an
+arc and a gigabyte in the determinisation reader. So a million sentences
+cost 0.3GB, five million 1.4GB, and all forty million **10.9GB**, which
+does not fit beside a model on a 13GB Kaggle session. A few million is
+comfortable and the whole corpus is not. Reaching it means a flat
+`int32` array with offsets, some 104 bytes a sentence, and that is worth
+writing **if** a first reading says a neural model beats the 4-gram it
+has to beat.
+
+**Which is the thing to know before any GPU time goes in: the bar is
+28.56%, not 30.06%.** `tglarge` rescoring already took 1.50 points, so
+that is the baseline rather than zero -- and against this corpus's
+measured **1.26-point training spread**, a neural gain much under 1.3
+points is not separable from noise on one run each. The model's shape
+-- 5,000 merges, 512 wide, 6 layers, 21.5M parameters -- is a guess and
+not a measurement.
+
+**A tolerance in it was wrong in this file's own most-repeated shape,
+and macOS alone showed it.** Two batchings of one sequence differ by
+1.53e-05 on a cost of 106.13 nats, because a batch is padded to a
+different width per batch size and float32 reduces the matmuls in a
+different order -- a relative 1.4e-07, which is **two ULPs**, float32's
+resolution there being 7.6e-06. The bound was absolute at 1e-5, so it
+asked two summation orders to agree to 1.3 ULP. That is the feature
+gate's third correction arriving in new code: *an absolute bound on a
+quantity whose own resolution is coarser than the bound*. It is 1e-6
+relative now, and the looser bound was shown to still discriminate
+rather than argued to -- the defect it guards, a padded position priced
+as real, moves the figure **57%**.
+
+**`BenNevis/lm/__init__.py` must not import the model, and that is
+pinned now rather than left to be remembered.** Four of the package's
+five modules need nothing heavier than the standard library and tier 1
+reads all four; `lm/neural.py` imports torch. One line in `__init__.py`
+would make the cheap four as expensive as the fifth, which is
+`BenNevis/decode/__init__.py`'s defect exactly -- nine jobs red at once
+for a module that needs only the standard library.
+**The guard's first version blocked nothing, and its paired test caught
+that on the first run.** It used `find_module`/`load_module`, the
+pre-3.12 finder protocol, **removed in Python 3.12** -- so every "imports
+without torch" assertion passed vacuously and what they checked was that
+torch is installed. `find_spec` is the modern protocol and is what
+`tests/decode/test_pipeline.py` and the local tier 1 check already used.
+Worth keeping for two reasons: it is the clearest instance in this file
+of why a detector is written together with a sample it must flag, and
+**an inline check of the same shape run minutes earlier reported a
+conclusion that happened to be true on evidence that was worthless** --
+which is the harder half to notice.
+
 **Rescoring is a stated requirement, and it constrains the decoder's
 shape rather than its output format.** The author has asked that the
 decoding mechanism stay extensible for **RNNLM rescoring**, and the
