@@ -17,6 +17,21 @@ is 1,437MiB compressed and some 40 million sentences; `--sentences` caps
 what is read, which is what makes a short run on a laptop and a long run
 on a T4 the same code path.
 
+**The *encoded* corpus is held, though, and that is the real ceiling on
+`--sentences`.** Measured at 272 bytes a sentence of 25 pieces -- a
+Python list of small integers, the same object overhead this project has
+paid twice elsewhere -- so a million sentences cost 0.3GB, five million
+1.4GB, and all forty million **10.9GB**, which does not fit beside a
+model on a 13GB Kaggle session. A few million is comfortable and the
+whole corpus is not.
+
+That is a deliberate stopping point rather than an oversight. Reaching
+the full corpus means caching token ids as a flat `int32` array with
+offsets, which is some 104 bytes a sentence and 4.2GB, or re-encoding
+each epoch from disc; both are worth doing *if* a first reading says a
+neural model beats the 4-gram it has to beat. Writing it first would be
+optimising a lane that has produced no number yet.
+
 **The tokeniser is learned from a sample and then frozen into the
 checkpoint.** BPE trains on a table of word *types*, so a sample of a
 million sentences gives essentially the table forty million would -- and
