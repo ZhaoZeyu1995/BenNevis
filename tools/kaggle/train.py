@@ -340,6 +340,48 @@ SCORE = False
 #: are 4% *worse* than four rather than better.
 SCORE_NJ = 4
 
+#: Train the **neural language model** instead of an acoustic model.
+#:
+#: A lane of its own rather than a stage of the recipe, because it shares
+#: nothing with one: it reads no audio, builds no features, needs no
+#: language directory and never touches k2. What it wants is
+#: `librispeech-lm-norm.txt.gz` and a GPU.
+TRAIN_LM = False
+
+#: How many sentences of the corpus to read. **Not a quality knob so much
+#: as a memory one**: `run/train_lm.py` holds the encoded corpus,
+#: measured at 272 bytes a sentence, so a million cost 0.3GB, five
+#: million 1.4GB and all forty million 10.9GB -- which does not fit
+#: beside a model on a 13GB session. Two million is comfortable and
+#: leaves room for the model.
+LM_SENTENCES = 2000000
+
+#: BPE merges, so a vocabulary of about this plus the alphabet. 5,000
+#: pieces over 512 dimensions is 21.5M parameters, of which 12% is the
+#: embedding; a word-level softmax over 206,507 words would be some 100M,
+#: which is the whole reason this lane is subword.
+LM_MERGES = 5000
+
+#: The model's shape. Six layers at 512 is **21.5M parameters**, which is
+#: a guess rather than a measurement -- the first reading is what says
+#: whether it should be larger. 768 by 8 would be 60.6M.
+LM_STATE = 512
+LM_HEAD = 8
+LM_LAYER = 6
+
+#: The longest sentence in pieces. **A floor on coverage rather than a
+#: tuning knob**: a hypothesis longer than this cannot be priced and its
+#: utterance is left as the decode had it, so lowering it silently
+#: narrows what rescoring reaches.
+LM_CTX = 256
+
+#: Optimiser updates, the batch, and the rate. The warmup is
+#: `train_lm.py`'s own default and for the acoustic lane's reason: a
+#: pre-norm Transformer trains without one and trains better with.
+LM_STEPS = 20000
+LM_BATCH = 64
+LM_LR = 3e-4
+
 #: Binaries a recipe's stage 2 needs that Kaggle's image may lack.
 #: mini-librispeech's `wav.scp` holds `flac -c -d -s ... |`, because
 #: LibriSpeech ships FLAC and Kaldi has no FLAC reader -- so the *binary*
@@ -633,6 +675,83 @@ def preparation_command() -> List[str]:
         "--rescore_lm",
         "",
         *RECIPE_OPTS,
+    ]
+
+
+def lm_text_command() -> List[str]:
+    """
+    How the language-model text is fetched, and nothing else with it.
+
+    **`--parts` with nothing after it takes no audio.** This lane reads no
+    wave, so 458MB of flac is pure cost on a platform with no cache and
+    an openslr mirror measured here at 68 KB/s in the bad case. `--lms`
+    likewise asks for the smallest n-gram rather than the three Kaldi
+    fetched: nothing here reads an n-gram at all, and one is the fewest
+    the flag accepts.
+
+    Returns
+    -------
+    List[str]
+        The argument list, never a shell string.
+    """
+    return [
+        "local/download.py",
+        "--corpus",
+        "corpus",
+        "--data-url",
+        "https://www.openslr.org/resources/31",
+        "--lm-url",
+        "https://www.openslr.org/resources/11",
+        "--lm-dir",
+        "data/local/lm",
+        "--lms",
+        "tgsmall",
+        "--lm-text",
+        "--parts",
+    ]
+
+
+def lm_training_command() -> List[str]:
+    """
+    How `run/train_lm.py` is invoked.
+
+    Lifted out of `main` for the reason every other command builder here
+    was: so the flags reaching it can be asserted in tier 1 rather than
+    by a session that costs hours. The defect this prevents is the one
+    `--compress` and `--position-dependent-phones` both taught -- *a flag
+    read out of a script is not a flag the script passes*.
+
+    Returns
+    -------
+    List[str]
+        The argument list, never a shell string.
+    """
+    return [
+        "python3",
+        "-m",
+        "BenNevis.run.train_lm",
+        "--text",
+        "data/local/lm/librispeech-lm-norm.txt.gz",
+        "--out",
+        f"{PUBLISHED}/lm/subword-lm.pt",
+        "--sentences",
+        str(LM_SENTENCES),
+        "--merges",
+        str(LM_MERGES),
+        "--n-state",
+        str(LM_STATE),
+        "--n-head",
+        str(LM_HEAD),
+        "--n-layer",
+        str(LM_LAYER),
+        "--n-ctx",
+        str(LM_CTX),
+        "--max-steps",
+        str(LM_STEPS),
+        "--batch-size",
+        str(LM_BATCH),
+        "--lr",
+        str(LM_LR),
     ]
 
 
@@ -1700,6 +1819,42 @@ def main() -> int:
             "PYTHONPATH": CHECKOUT,
         }
     )
+
+    if TRAIN_LM:
+        # **Before the recipe rather than after it, and instead of it.**
+        # This lane reads no audio, builds no features and needs no
+        # language directory, so running stages 0 to 3 first would fetch
+        # 458MB of flac and spend minutes extracting filterbanks nothing
+        # here opens. `lm_text_command` takes the text alone.
+        started = time.time()
+        if run(lm_text_command(), cwd=recipe, env=environment):
+            report("FAIL", "the language-model text did not download")
+            return 1
+        report("OK", f"fetched the LM text in {time.time() - started:.0f}s")
+
+        os.makedirs(os.path.join(PUBLISHED, "lm"), exist_ok=True)
+        started = time.time()
+        # Run from the **recipe**, because the text's path is relative to
+        # it, exactly as `wav.scp`'s paths are -- the assumption that
+        # cost run 46100161743 its capture after five and a half hours.
+        status = run(lm_training_command(), cwd=recipe, env=environment)
+        minutes = (time.time() - started) / 60
+        if status:
+            report("FAIL", f"the language model failed after {minutes:.1f} minutes")
+            return 1
+        report("OK", f"trained the language model in {minutes:.1f} minutes")
+        checkpoint = os.path.join(PUBLISHED, "lm", "subword-lm.pt")
+        # **Said out loud, because a published artefact that is not there
+        # is the failure this lane can have while reporting success.** A
+        # session's output is what survives it; the log does not.
+        if os.path.isfile(checkpoint):
+            report(
+                "published", f"{checkpoint} ({os.path.getsize(checkpoint) / 1e6:.1f}MB)"
+            )
+        else:
+            report("FAIL", f"{checkpoint} was not written")
+            return 1
+        return 0
 
     # Stages 0 to 3 and then 5. Stage 4 builds the decoding graphs with
     # OpenFST, which is absent, and the range in run.sh is contiguous --
