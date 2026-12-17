@@ -1358,3 +1358,164 @@ class TestTheStepProbePhase:
         # The sweep's own default stays off so a dispatch measures the
         # shipped configuration unless it says otherwise.
         assert kernel.PROBE_AMP == "off"
+
+
+class TestTheLanguageModelLane:
+    """
+    The phase that trains the neural rescoring model.
+
+    **Its whole point is that it is not the recipe.** It reads no audio,
+    builds no features, needs no language directory and never touches k2,
+    so a lane that quietly ran stages 0 to 3 would fetch 458MB of flac
+    and extract filterbanks nothing opens -- on a platform with no cache
+    and an openslr mirror measured here at 68 KB/s in the bad case.
+
+    What is asserted is the argv, where the mistake is made, rather than
+    the settings, which say nothing about whether anything passes them:
+    `--compress` on the wrong binary and
+    `--position-dependent-phones` reaching one call of two both passed
+    tests that read the value out of the script.
+    """
+
+    def test_it_is_off_by_default(self, kernel):
+        assert kernel.TRAIN_LM is False, (
+            "a dispatch that has not asked for the language model must "
+            "train the acoustic one"
+        )
+
+    def test_the_text_fetch_asks_for_no_audio(self, kernel):
+        """
+        `--parts` with nothing after it. The flag must be **last**, since
+        it takes `nargs="*"` and anything following it would be swallowed
+        as a corpus part.
+        """
+        command = kernel.lm_text_command()
+        assert (
+            command[-1] == "--parts"
+        ), f"--parts must come last and take nothing: {command[-3:]}"
+        assert "--lm-text" in command
+        assert "--all-lms" not in command, "815MB this lane never opens"
+
+    def test_the_text_fetch_asks_for_one_n_gram(self, kernel):
+        """
+        Nothing here reads an n-gram, and one is the fewest `--lms`
+        accepts -- so it should be the smallest, not the default three.
+        """
+        command = kernel.lm_text_command()
+        index = command.index("--lms")
+        assert command[index + 1] == "tgsmall"
+
+    def test_the_training_command_carries_every_setting(self, kernel):
+        """
+        The one that would otherwise fail in a session: a setting the
+        kernel declares and does not pass is a setting that silently
+        takes `train_lm.py`'s default.
+        """
+        command = kernel.lm_training_command()
+        for flag, value in (
+            ("--sentences", kernel.LM_SENTENCES),
+            ("--merges", kernel.LM_MERGES),
+            ("--n-state", kernel.LM_STATE),
+            ("--n-head", kernel.LM_HEAD),
+            ("--n-layer", kernel.LM_LAYER),
+            ("--n-ctx", kernel.LM_CTX),
+            ("--max-steps", kernel.LM_STEPS),
+            ("--batch-size", kernel.LM_BATCH),
+        ):
+            assert flag in command, f"{flag} is declared but never passed"
+            assert command[command.index(flag) + 1] == str(
+                value
+            ), f"{flag} is passed, but not the value the kernel declares"
+
+    def test_it_writes_where_a_session_publishes(self, kernel):
+        """
+        `/kaggle/working` is what survives the session. A checkpoint
+        anywhere else is lost when it ends, which is the failure this
+        lane can have while every log line reads fine.
+        """
+        command = kernel.lm_training_command()
+        out = command[command.index("--out") + 1]
+        assert out.startswith(kernel.PUBLISHED), out
+        assert out.endswith(".pt"), out
+
+    def test_the_settings_are_the_module_s_rather_than_literals(
+        self, kernel, monkeypatch
+    ):
+        """
+        A command built from literals is a command a dispatch cannot
+        change, and `PROBE_AMP` and `NGPU` are both read from the module
+        for exactly this reason.
+        """
+        monkeypatch.setattr(kernel, "LM_MERGES", 123)
+        monkeypatch.setattr(kernel, "LM_SENTENCES", 456)
+        command = kernel.lm_training_command()
+        assert command[command.index("--merges") + 1] == "123"
+        assert command[command.index("--sentences") + 1] == "456"
+
+    def test_main_reaches_the_lane_and_skips_the_recipe(self, kernel):
+        """
+        **The test the others cannot replace.** Deleting the lane's call
+        from `main` leaves every assertion above green while no dispatch
+        ever trains a language model -- the "a replacement nothing calls
+        is not a replacement" shape, which this project has now met in a
+        call site, a Hydra config and a `main` in turn.
+
+        Parsed rather than matched as text, so reformatting cannot break
+        it, and it checks the *order*: the lane must be reached before
+        `preparation_command`, since running the recipe first is the
+        458MB this lane exists to avoid.
+        """
+        import ast
+
+        source = Path(kernel.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        main = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "main"
+        )
+        # **By line number, not by `ast.walk` order.** The first version
+        # compared positions in the walk, which is breadth-first -- so it
+        # measured how deeply nested each call was and reported the
+        # correct source order as wrong.
+        called = {
+            node.func.id: node.lineno
+            for node in ast.walk(main)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        }
+        assert "lm_training_command" in called, (
+            "main never builds the language model's command, so TRAIN_LM "
+            "does nothing whatever it is set to"
+        )
+        assert "lm_text_command" in called
+        assert called["lm_text_command"] < called["preparation_command"], (
+            "the recipe's preparation is reached before the LM text, so a "
+            "language-model dispatch would fetch 458MB of audio first"
+        )
+
+    def test_the_lane_returns_rather_than_falling_through(self, kernel):
+        """
+        It must not then train an acoustic model as well: the session is
+        twelve hours and the lane has just spent them.
+        """
+        import ast
+
+        source = Path(kernel.__file__).read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        main = next(
+            node
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef) and node.name == "main"
+        )
+        guard = next(
+            node
+            for node in ast.walk(main)
+            if isinstance(node, ast.If)
+            and isinstance(node.test, ast.Name)
+            and node.test.id == "TRAIN_LM"
+        )
+        returns = [node for node in ast.walk(guard) if isinstance(node, ast.Return)]
+        assert any(
+            isinstance(node.value, ast.Constant) and node.value.value == 0
+            for node in returns
+        ), "the TRAIN_LM branch never returns 0, so it falls through to training"
