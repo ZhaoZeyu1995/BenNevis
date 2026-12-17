@@ -23,6 +23,7 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2026
 """
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -118,6 +119,19 @@ class TestTheDownloadIsGuarded:
         )
 
 
+#: **`os.name`, not `shutil.which("bash")`.** A Windows runner *has* a
+#: bash: `C:\Windows\System32\bash.exe`, the WSL launcher, present
+#: whether or not a distribution is installed and exiting 1 when one is
+#: not -- so probing for the executable finds it and running it fails.
+#: CLAUDE.md records this, and the two tests below were written and
+#: pushed without applying it: the seventh Windows-only tier failure in
+#: this project's collection, and the second in a day where the hazard
+#: was already written down.
+needs_a_posix_shell = pytest.mark.skipif(
+    os.name == "nt", reason="needs a POSIX shell; bash on Windows is WSL"
+)
+
+
 class TestTheTwoModelsCannotBothBeSet:
     """
     The interaction that would otherwise fail a run after the graph is
@@ -136,6 +150,7 @@ class TestTheTwoModelsCannotBothBeSet:
             "refuses -- after the graph is built"
         )
 
+    @needs_a_posix_shell
     def test_the_options_are_executed_rather_than_read(self, steps, tmp_path):
         """
         **The assertion the text search cannot make.** This file's
@@ -179,6 +194,7 @@ class TestTheTwoModelsCannotBothBeSet:
         # The empty string that turns the recipe's default off.
         assert "" in produced[produced.index("--rescore_lm") + 1 :], produced
 
+    @needs_a_posix_shell
     def test_an_n_gram_dispatch_is_unchanged(self, steps):
         """
         The control: setting `rescore_lm` and no neural model must still
