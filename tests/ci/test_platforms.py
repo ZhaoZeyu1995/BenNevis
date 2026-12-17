@@ -114,3 +114,61 @@ def test_linux_runs_every_tier():
     """
     for job_id in TEST_JOBS:
         assert "ubuntu-latest" in platforms_of(job_id), job_id
+
+
+class TestWhereMacosIsAndIsNot:
+    """
+    macOS runs tier 2 and not tier 1 or tier 1b, and that is an
+    allocation decision rather than a coverage one.
+
+    **The tests above cannot express it**, deliberately: they ask whether
+    each platform is tested *somewhere*, which is the right question for
+    coverage and says nothing about which tier carries it. What is pinned
+    here is the reasoning, because the reasoning has a machine-checkable
+    counterpart and a comment does not -- this file's own rule that a
+    stale comment is a defect, applied to a comment that is currently
+    true.
+    """
+
+    def test_tier_1b_does_not_run_on_macos(self):
+        """
+        Twelve allocation faults in one day on this job, across five
+        pull requests -- `cancelled`, `runner_name: ""`, zero steps and
+        about 15m02s of queueing each time, twelve re-runs, and no real
+        defect among them.
+
+        Asserted so that putting it back is a **decision** rather than a
+        drift, and so that whoever does it meets the reason first.
+        """
+        assert "macos-latest" not in platforms_of("test-torch"), (
+            "tier 1b is on macOS again; if the pool has settled that is "
+            "welcome, but the comment above the job in ci.yml records "
+            "twelve allocation faults in a day and should be updated with "
+            "whatever evidence says it has stopped"
+        )
+
+    def test_but_tier_2_still_does_and_that_is_the_whole_argument(self):
+        """
+        **The coupling that matters.** Dropping tier 1b from macOS is
+        defensible only because tier 2 still runs there, carrying torch
+        *and* k2 -- so the one genuine Darwin risk this project has
+        recorded, a k2 wheel missing for macOS at a given torch pin, is
+        still caught. Drop macOS from tier 2 as well and Darwin is
+        uncovered while `ci.yml`'s comment claims it is not, which is a
+        gate that has stopped gating and says nothing.
+        """
+        assert "macos-latest" in platforms_of("test-k2"), (
+            "macOS has left tier 2 as well, so nothing exercises Darwin at "
+            "all -- and tier 1b's comment in ci.yml justifies its own "
+            "absence by tier 2's presence, so that comment is now false"
+        )
+
+    def test_windows_is_not_treated_as_interchangeable(self):
+        """
+        Six real tier failures have been Windows-only -- `as_posix()`, the
+        execute bit, the `bash` probe, `resource`, a path compared by its
+        slashes and `time.monotonic`'s 15.6ms granularity -- and no other
+        tier runs there at tier 1b's cost.
+        """
+        for job_id in ("test-torch", "test-k2"):
+            assert "windows-latest" in platforms_of(job_id), job_id
