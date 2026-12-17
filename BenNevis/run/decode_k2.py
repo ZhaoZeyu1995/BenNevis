@@ -38,7 +38,7 @@ import argparse
 import logging
 import sys
 from pathlib import Path
-from typing import List, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 
 def read_scp(path) -> List[Tuple[str, str]]:
@@ -171,6 +171,59 @@ def in_scp_order(hypotheses, entries: Sequence[Tuple[str, str]]) -> list:
             key=lambda pair: (order.get(pair[1][0], missing), pair[0]),
         )
     ]
+
+
+def rescoring_complaint(args) -> Optional[str]:
+    """
+    What is wrong with the rescoring flags, or None.
+
+    **Lifted out of `main` so that it can be asserted without a language
+    directory, a graph or a trained model.** Every check here is about
+    the *n-best list* rather than about which model prices it -- a neural
+    model needs the old grammar subtracted, a list to re-rank and a
+    lattice to draw it from exactly as an n-gram does -- so they are
+    shared, and a check that reached one kind of scorer and not the other
+    would be this project's most-repeated defect in a new place.
+
+    Arguments
+    ---------
+    args: argparse.Namespace
+        The parsed arguments.
+
+    Returns
+    -------
+    Optional[str]
+        The message to fail with, or None if the flags are coherent.
+    """
+    if args.rescore_arpa and args.rescore_lm:
+        # **Alternatives, not an addition.** `NbestRescorer` replaces the
+        # graph's own grammar contribution with the new model's, once; two
+        # models would mean subtracting one contribution and adding two,
+        # which is not any model's score of anything. Interpolating them
+        # would be a third kind of scorer.
+        return (
+            "--rescore-arpa and --rescore-lm are alternatives; the n-best "
+            "list is rescored once, and interpolating two models would be "
+            "a third kind of scorer rather than both of these"
+        )
+    if not (args.rescore_arpa or args.rescore_lm):
+        return None
+    flag = "--rescore-arpa" if args.rescore_arpa else "--rescore-lm"
+    if not args.arpa:
+        return (
+            f"{flag} needs --arpa, the model the graph was built from, "
+            f"whose contribution is subtracted"
+        )
+    if args.nbest < 2:
+        return f"{flag} needs --nbest 2 or more"
+    if args.lattice_beam is None:
+        return f"{flag} needs --lattice-beam"
+    if args.search != "viterbi":
+        return (
+            f"{flag} needs --search viterbi; "
+            f"`intersect_dense_pruned` keeps no lattice of ours"
+        )
+    return None
 
 
 def main(argv=None) -> int:
@@ -332,6 +385,25 @@ def main(argv=None) -> int:
         "`--lattice-beam`",
     )
     parser.add_argument(
+        "--rescore-lm",
+        default=None,
+        help="a neural language model to rescore the n-best list "
+        "against, as `run/train_lm.py` wrote it. An alternative to "
+        "--rescore-arpa rather than an addition: both price the same "
+        "sequences and the n-best list is rescored once. The checkpoint "
+        "carries its own tokeniser, so nothing here need be told how it "
+        "was built. Needs `--nbest` and `--lattice-beam`",
+    )
+    parser.add_argument(
+        "--rescore-lm-batch",
+        type=int,
+        default=64,
+        help="how many sequences the neural model prices in one forward "
+        "pass. Batched because twenty thousand sequences priced one at a "
+        "time is twenty thousand kernel launches for tensors of a few "
+        "dozen tokens",
+    )
+    parser.add_argument(
         "--lm-scale",
         type=float,
         default=1.0,
@@ -376,6 +448,14 @@ def main(argv=None) -> int:
         "batch at 2.65x; 8 is also what decode_faster.sh runs at nj=8",
     )
     args = parser.parse_args(argv)
+
+    # **Before the language directory is read, let alone a graph built.**
+    # The failure to avoid is a run that decodes for twenty minutes and
+    # then reports a rescoring it could not do, so this is the first
+    # thing after parsing.
+    complaint = rescoring_complaint(args)
+    if complaint is not None:
+        parser.error(complaint)
 
     logging.basicConfig(
         level=logging.INFO,
@@ -475,24 +555,7 @@ def main(argv=None) -> int:
         return 1
 
     rescorer = None
-    if args.rescore_arpa:
-        # Checked here rather than inside the search, because the failure
-        # to avoid is a run that decodes for twenty minutes and then
-        # reports a rescoring it could not do.
-        if not args.arpa:
-            parser.error(
-                "--rescore-arpa needs --arpa, the model the graph was built "
-                "from, whose contribution is subtracted"
-            )
-        if args.nbest < 2:
-            parser.error("--rescore-arpa needs --nbest 2 or more")
-        if args.lattice_beam is None:
-            parser.error("--rescore-arpa needs --lattice-beam")
-        if args.search != "viterbi":
-            parser.error(
-                "--rescore-arpa needs --search viterbi; "
-                "`intersect_dense_pruned` keeps no lattice of ours"
-            )
+    if args.rescore_arpa or args.rescore_lm:
         from BenNevis.decode.rescore import ArpaScorer, NbestRescorer
 
         # **The scorer is built here and prepares itself in the shard.**
@@ -503,8 +566,16 @@ def main(argv=None) -> int:
         # chosen to keep reachable. What crosses the fork is a path and a
         # scale; the 2.2GB model is read once per shard, sparsely, for
         # the hypotheses that shard produced.
+        if args.rescore_lm:
+            from BenNevis.lm.neural import load_scorer
+
+            scorer = load_scorer(
+                Path(args.rescore_lm), batch_size=args.rescore_lm_batch
+            )
+        else:
+            scorer = ArpaScorer(path=Path(args.rescore_arpa))
         rescorer = NbestRescorer(
-            scorer=ArpaScorer(path=Path(args.rescore_arpa)),
+            scorer=scorer,
             old_arpa=Path(args.arpa),
             lang_dir=lang_dir,
             lm_scale=args.lm_scale,

@@ -435,3 +435,106 @@ def _language_directory(tokeniser):
     lines += ["", "\\end\\", ""]
     (directory / "small.arpa").write_text("\n".join(lines), encoding="utf-8")
     return directory
+
+
+class TestLoadingAScorerFromACheckpoint:
+    """
+    `load_scorer` rebuilds a scorer from what `run/train_lm.py` wrote.
+
+    **The checkpoint is self-contained and that is the property under
+    test.** It carries the tokeniser's merges and alphabet beside the
+    weights, so a decode need not be told how the model was built or
+    which text it was learned from. A piece's index is a row of the
+    embedding: pair a model with a tokeniser from a different sample and
+    it reads one piece as another, silently, reporting a plausible
+    perplexity for nothing -- the `k2/tokens.txt` hazard, which this
+    project has already paid for once.
+    """
+
+    def _written(self, tmp_path, tokeniser):
+        from BenNevis.lm.neural import vocabulary_size
+
+        torch.manual_seed(0)
+        model = SubwordLanguageModel(
+            vocabulary=vocabulary_size(tokeniser),
+            n_state=32,
+            n_head=4,
+            n_layer=2,
+            n_ctx=48,
+        )
+        path = tmp_path / "lm.pt"
+        torch.save(
+            {
+                "MODEL_STATE": model.state_dict(),
+                "SHAPE": {
+                    "vocabulary": vocabulary_size(tokeniser),
+                    "n_state": 32,
+                    "n_head": 4,
+                    "n_layer": 2,
+                    "n_ctx": 48,
+                },
+                "TOKENISER": {
+                    "merges": [list(pair) for pair in tokeniser.merges],
+                    "alphabet": sorted(tokeniser.alphabet),
+                },
+                "STEPS": 7,
+            },
+            path,
+        )
+        return path, model
+
+    def test_it_prices_what_the_saved_model_prices(self, tmp_path, tokeniser):
+        """
+        The round trip, asserted on the **cost** rather than on the
+        weights: equal state dictionaries would not prove the tokeniser
+        survived, and the tokeniser is the half that fails silently.
+        """
+        from BenNevis.lm.neural import NeuralScorer, load_scorer
+
+        path, model = self._written(tmp_path, tokeniser)
+        model.eval()
+        direct = NeuralScorer(model=model, tokeniser=tokeniser)
+        direct.prepare([("THE", "CAT")])
+
+        loaded = load_scorer(path)
+        loaded.prepare([("THE", "CAT")])
+        assert loaded.weight(["THE", "CAT"]) == pytest.approx(
+            direct.weight(["THE", "CAT"]), rel=1e-6
+        )
+
+    def test_it_names_the_model_it_loaded(self, tmp_path, tokeniser):
+        """
+        So a log line says which model priced a WER, the way the ledger
+        records which grammar an anchor was measured at.
+        """
+        from BenNevis.lm.neural import load_scorer
+
+        path, _ = self._written(tmp_path, tokeniser)
+        described = load_scorer(path).describe()
+        assert "7 steps" in described and str(path) in described
+
+    @pytest.mark.parametrize("section", ["MODEL_STATE", "SHAPE", "TOKENISER"])
+    def test_a_checkpoint_missing_a_section_is_refused(
+        self, tmp_path, tokeniser, section
+    ):
+        """
+        Refused by name rather than failing inside torch, because the
+        thing that produces such a file is a model saved by something
+        else and the reader should say so.
+        """
+        from BenNevis.lm.neural import load_scorer
+
+        path, _ = self._written(tmp_path, tokeniser)
+        saved = torch.load(path, map_location="cpu", weights_only=False)
+        del saved[section]
+        torch.save(saved, path)
+        # **`match=` on the section name alone is satisfied by the bare
+        # dictionary access, and a mutation proved it**: with the
+        # explicit check deleted, `saved["SHAPE"]` raises
+        # `KeyError('SHAPE')` and the test passed while the guard was
+        # gone. What the guard is *for* is the explanation -- the file
+        # that produces this is a model saved by something else, and the
+        # reader should be told that rather than shown a key name.
+        with pytest.raises(KeyError, match="does not look like") as raised:
+            load_scorer(path)
+        assert section in str(raised.value)
