@@ -130,6 +130,19 @@ on:
           runs were cancelled at the ceiling *after* paying for it.
         required: false
         default: ""
+      rescore_nn_url:
+        description: >-
+          Rescore the n-best list with a neural language model instead of
+          an n-gram. Give the URL of a checkpoint run/train_lm.py wrote --
+          a release asset is the intended source, as for checkpoint_url.
+          Setting this turns the recipe's own rescore_lm off, the two
+          being alternatives: the n-best list is rescored once, so two
+          models would subtract one grammar contribution and add two.
+          The comparison this exists for is against the ledger's 28.56%
+          tglarge reading on the same acoustic checkpoint, which makes it
+          a decode-only run with no training variation in it.
+        required: false
+        default: ""
       checkpoint_exp:
         description: >-
           Which exp/<name>/checkpoints/best.pt the downloaded checkpoint
@@ -173,6 +186,15 @@ env:
   # *rescored* against. Pointing both at one model is legitimate and
   # measures nothing.
   RESCORE_LM: ${{ github.event.inputs.rescore_lm || '' }}
+  # **At the workflow level beside the others, not in a step**, for the
+  # reason `MODEL` had to move there: a step-level copy is not in scope
+  # where the recipe's arguments are built.
+  RESCORE_NN_URL: ${{ github.event.inputs.rescore_nn_url || '' }}
+  #: Where the download lands, as the *container* sees it. The recipe
+  #: runs with `-w /workspace/<recipe>`, so a path relative to the runner
+  #: would be three directories up from the recipe and fragile; an
+  #: absolute container path is neither.
+  RESCORE_NN_PATH: /workspace/artefacts/lm/subword-lm.pt
   # Beside LM because the capture arguments interpolate both, and a
   # step-level copy would not be in scope where they are built.
   MODEL: ${{ github.event.inputs.model || '' }}
@@ -807,6 +829,38 @@ jobs:
           print(f"{path} is a zip archive, as a torch checkpoint is")
           PYTHON
 
+      # The same three guards as the checkpoint above, and for the same
+      # reason: without `--fail`, curl writes the error page to the file
+      # and exits 0, and torch then fails inside the decode with an
+      # unpickling error that names nothing.
+      - name: Download the neural language model
+        if: env.RESCORE_NN_URL != ''
+        run: |
+          set -euo pipefail
+          mkdir -p artefacts/lm
+          curl --fail --location --silent --show-error \
+            --output artefacts/lm/subword-lm.pt "${RESCORE_NN_URL}"
+          bytes=$(wc -c < artefacts/lm/subword-lm.pt)
+          echo "downloaded ${bytes} bytes to artefacts/lm/subword-lm.pt"
+          if [ "${bytes}" -lt 1000000 ]; then
+            echo "::error::${RESCORE_NN_URL} served ${bytes} bytes, which" \
+              "is too small to be a language model -- a 404 page or a" \
+              "redirect?"
+            exit 1
+          fi
+          python3 - artefacts/lm/subword-lm.pt <<'PYTHON'
+          import sys
+          import zipfile
+
+          # A torch checkpoint is a zip archive, and this job has no torch
+          # outside the container. Cheapest thing that tells a checkpoint
+          # from whatever else a web server might have served.
+          path = sys.argv[1]
+          if not zipfile.is_zipfile(path):
+              sys.exit(f"{path} is not a zip archive, so it is not a model")
+          print(f"{path} is a zip archive, as a torch checkpoint is")
+          PYTHON
+
       - name: Download the checkpoints
         id: checkpoints
         if: github.event.inputs.checkpoint_url == ''
@@ -924,6 +978,16 @@ jobs:
               # the single invocation is what makes it unreachable.
               if [ -n "${RESCORE_LM}" ]; then
                 opts+=(--rescore_lm "${RESCORE_LM}")
+              fi
+              # **A neural model turns the n-gram off explicitly**, and
+              # passing nothing would not do it: the *recipe's* own
+              # default is `rescore_lm=tglarge`, so leaving it alone sets
+              # both, which the recipe refuses. Loud rather than quiet,
+              # but refused after the graph is built -- so it is turned
+              # off here, where it costs nothing.
+              if [ -n "${RESCORE_NN_URL}" ]; then
+                opts+=(--rescore_lm "")
+                opts+=(--rescore_nn "${RESCORE_NN_PATH}")
               fi
               opts+=(--kaldi_decode true) ;;
           esac
