@@ -32,6 +32,7 @@ from typing import Dict, Iterable, List, Sequence, Tuple
 __all__ = [
     "read_symbol_table",
     "read_utt2spk",
+    "trn_key",
     "format_trn",
     "write_trn",
     "build_graph",
@@ -131,6 +132,43 @@ def read_utt2spk(path: Path) -> Dict[str, str]:
     return mapping
 
 
+def trn_key(uttid: str, utt2spk: Dict[str, str]) -> str:
+    """
+    The id a `.trn` line carries, `speaker-utterance`.
+
+    **One rule in one place, because two things now have to agree with
+    it.** `format_trn` writes this and `read_trn` returns it, so anything
+    keyed by the *raw* utterance id -- which is what the scp, the decoder
+    and its n-best lists all use -- has to be translated before it can be
+    looked up against a reference.
+
+    That is not hypothetical. The oracle measurement in
+    `run/decode_k2.py` first looked a raw utterance id up in the
+    reference `read_trn` had returned, found **nothing for any
+    utterance**, and so chose every utterance's decoded hypothesis: an
+    oracle WER exactly equal to the reading, which reads as "the n-best
+    list is exhausted and rescoring has nothing left to win" and is a
+    failed dictionary lookup. Wrong rather than broken, and expensive --
+    the conclusion it supports is to stop work that is worth doing.
+
+    An utterance with no speaker takes its own id in place of one, which
+    is `format_trn`'s rule and is why that is here rather than inlined.
+
+    Arguments
+    ---------
+    uttid: str
+        The raw utterance id, as the scp holds it.
+    utt2spk: Dict[str, str]
+        Utterance id to speaker id.
+
+    Returns
+    -------
+    str
+        `speaker-utterance`, or `utterance-utterance` with no speaker.
+    """
+    return f"{utt2spk.get(uttid, uttid)}-{uttid}"
+
+
 def format_trn(
     hypotheses: Iterable[Tuple[str, Sequence[str]]],
     utt2spk: Dict[str, str],
@@ -165,8 +203,7 @@ def format_trn(
     """
     lines: List[str] = []
     for uttid, words in hypotheses:
-        speaker = utt2spk.get(uttid, uttid)
-        lines.append(f"{' '.join(words)} ({speaker}-{uttid})")
+        lines.append(f"{' '.join(words)} ({trn_key(uttid, utt2spk)})")
     return "\n".join(lines) + "\n" if lines else ""
 
 

@@ -31,6 +31,7 @@ from BenNevis.run.decode_k2 import rescoring_complaint
 COHERENT = dict(
     rescore_arpa=None,
     rescore_lm=None,
+    oracle=False,
     arpa="data/local/lm/lm_tgmed.arpa.gz",
     nbest=20,
     lattice_beam=8.0,
@@ -117,3 +118,94 @@ class TestEveryCheckReachesBothKinds:
         other = "--rescore-lm" if flag == "rescore_arpa" else "--rescore-arpa"
         assert given in complaint
         assert other not in complaint
+
+
+class TestTheOracleWantsTheSameList:
+    """
+    `--oracle` consumes the n-best list exactly as a rescorer does, so it
+    shares the list's preconditions -- and shares them *here*, because a
+    check that reached one consumer and not another is this project's
+    most-repeated defect in a new place.
+    """
+
+    def test_it_is_accepted_on_its_own(self):
+        assert rescoring_complaint(args(oracle=True)) is None
+
+    def test_it_is_accepted_beside_a_rescorer(self):
+        assert rescoring_complaint(args(oracle=True, rescore_lm="lm.pt")) is None
+
+    def test_it_needs_a_list(self):
+        complaint = rescoring_complaint(args(oracle=True, nbest=1))
+        assert complaint is not None and "--oracle" in complaint
+
+    def test_it_needs_a_lattice(self):
+        complaint = rescoring_complaint(args(oracle=True, lattice_beam=None))
+        assert complaint is not None and "--oracle" in complaint
+
+    def test_it_needs_the_search_that_keeps_one(self):
+        complaint = rescoring_complaint(args(oracle=True, search="k2"))
+        assert complaint is not None and "--oracle" in complaint
+
+    def test_it_does_not_need_the_old_grammar(self):
+        """
+        The one precondition it does **not** share, and the asymmetry is
+        the point. Rescoring subtracts the contribution the decoding
+        graph charged and so cannot proceed without `--arpa`; the oracle
+        compares words with words and opens no model at all, so requiring
+        it would demand a download for a measurement that never reads it.
+        """
+        assert rescoring_complaint(args(oracle=True, arpa=None)) is None
+        # And still required of a rescorer, so the exemption is narrow
+        # rather than a hole: a test that only permits something passes
+        # once the thing it guards has been deleted.
+        complaint = rescoring_complaint(args(rescore_lm="lm.pt", arpa=None))
+        assert complaint is not None and "--arpa" in complaint
+
+
+class TestTheTwoReadingsShareOneFormatter:
+    """
+    `report` writes both the decode's reading and the oracle's bound, and
+    the two are compared with each other by eye and by diff -- so a
+    second copy of the format string is how they come to differ in a
+    decimal place and make that comparison unreadable. This project has
+    paid four times for a value living in two places.
+
+    The first assertion is the load-bearing one: the ordinary line's
+    bytes are what the recipe's WER gate and the Kaggle kernel both
+    parse, and this change must not have moved a character of them.
+    """
+
+    def counts(self):
+        from BenNevis.utils.scoring import Counts
+
+        return Counts(
+            substitutions=3942,
+            deletions=1402,
+            insertions=355,
+            reference_words=20138,
+            sentences=1089,
+            sentence_errors=1000,
+        )
+
+    def test_the_readings_line_is_byte_for_byte_what_it_always_was(self, tmp_path):
+        from BenNevis.run.decode_k2 import report
+
+        path = tmp_path / "results.wrd.txt"
+        report(self.counts(), path, "WER")
+        assert path.read_text(encoding="utf-8") == (
+            "WER 28.30%  [5699/20138 words, 3942 sub, 1402 del, 355 ins]\n"
+        )
+
+    def test_the_oracle_differs_only_in_its_label(self, tmp_path):
+        from BenNevis.run.decode_k2 import report
+
+        reading = report(self.counts(), tmp_path / "a.txt", "WER")
+        bound = report(self.counts(), tmp_path / "b.txt", "oracle WER")
+        assert bound == "oracle " + reading
+
+    def test_it_creates_the_directory_it_writes_into(self, tmp_path):
+        from BenNevis.run.decode_k2 import report
+
+        path = tmp_path / "aw_1.0" / "results.wrd.oracle.txt"
+        report(self.counts(), path, "oracle WER")
+        assert path.is_file()

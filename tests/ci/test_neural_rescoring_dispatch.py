@@ -183,6 +183,12 @@ class TestTheTwoModelsCannotBothBeSet:
                 "RESCORE_LM": "",
                 "RESCORE_NN_URL": "https://example.invalid/lm.pt",
                 "RESCORE_NN_PATH": "/workspace/artefacts/lm/subword-lm.pt",
+                # The block runs under `set -u`, so every variable it
+                # reads has to be here -- which is the point: a dispatch
+                # variable added to the step and not to the workflow's
+                # own `env` is out of scope exactly where the options are
+                # built, and this is where that shows.
+                "ORACLE": "false",
                 "PATH": "/usr/bin:/bin",
             },
         )
@@ -221,6 +227,12 @@ class TestTheTwoModelsCannotBothBeSet:
                 "RESCORE_LM": "tglarge",
                 "RESCORE_NN_URL": "",
                 "RESCORE_NN_PATH": "/workspace/artefacts/lm/subword-lm.pt",
+                # The block runs under `set -u`, so every variable it
+                # reads has to be here -- which is the point: a dispatch
+                # variable added to the step and not to the workflow's
+                # own `env` is out of scope exactly where the options are
+                # built, and this is where that shows.
+                "ORACLE": "false",
                 "PATH": "/usr/bin:/bin",
             },
         )

@@ -1130,6 +1130,62 @@ absent shuffle, no length grouping, an ignored limit and an unsaved
 tokeniser, and said nothing about the initialisation that had just cost
 the lane its first run.
 
+**The n-best list's ceiling can be measured now, and nothing has
+measured it yet.** Every rescoring result in this file sits under a bound
+nobody had put a number to: rescoring picks from the `nbest` cheapest
+distinct word sequences, so a sentence outside that list cannot be chosen
+however well the large model likes it. `run/decode_k2.py --oracle` scores
+the candidate *closest to the reference* per utterance, which is what any
+re-ranking of that list could have achieved at best -- so it answers
+whether a further point is there to be won or whether the list is spent.
+It costs one edit distance per hypothesis on a decode that was happening
+anyway, and `nbest` is 20 by analogy with Kaldi's rather than by
+measurement.
+**It is deliberately not a reading, and three things keep it out of a
+reading's place.** It writes `hyp.wrd.oracle.trn` and
+`results.wrd.oracle.txt`, which the ledger gate reads neither of; it adds
+**no tag** to the decode directory, since a suffix outside stage 10's own
+`_cb`/`_as`/`_rs` vocabulary is #219's defect and would leave
+`decode_outputs` gating `decode-faster`'s hypotheses instead of ours; and
+the nightly's summary table keeps its exact `results.wrd.txt` glob where
+the artefact collection was widened to `results.wrd*.txt`, so the figure
+is collected and never tabulated as a WER. The recipe's `oracle` and the
+dispatch input both default off, because it reads `ref.wrd.trn` and a
+figure that knows the answer must not appear in a run that did not ask.
+**And the Kaggle kernel's result parser was anchored for it.** It
+searched `WER\s+([\d.]+)%...` unanchored, which `oracle WER ...` in the
+same format also matches -- that lane never asks for the oracle and never
+names that path, so nothing was wrong, but a ceiling parsed as a reading
+is the `"G.fst" in name` family and the anchor costs a character.
+
+**The defect in it was found by running the function, and it is the most
+expensive shape this file collects: a figure that is wrong rather than
+absent, supporting a conclusion to stop work worth doing.** The n-best
+lists are keyed by the **raw utterance id**, as the scp and the decoder
+are; `ref.wrd.trn` carries `speaker-utterance` and `read_trn` returns
+that. So the first version looked one up with the other, matched
+**nothing for any utterance**, left every utterance with its decoded
+hypothesis, and would have reported an oracle WER *exactly equal to the
+reading* -- which reads as "the list is exhausted, rescoring has nothing
+left" and is a failed dictionary lookup. Nothing in the figures tells the
+two apart.
+Three things came out of it. The rule is `BenNevis.decode.pipeline`'s
+`trn_key` now, one place, the one `format_trn` writes with -- and it is
+not a prefix strip, because a LibriSpeech speaker contains hyphens
+itself, so `1272-128104-0000` is written `(1272-128104-1272-128104-0000)`
+and no amount of splitting recovers it. The lookup failing for *every*
+utterance **raises**, naming the key it looked for, which is the guard
+that would have caught this in a run rather than in a shell. And it was
+only findable at all because `write_oracle` was lifted out of `main`:
+nothing in tiers 1, 1b or 2 reaches an entry point's `main`, which is how
+the regression in #5 got in and why `split_entries`, `shard_readers` and
+`in_scp_order` were lifted before it. Five mutations fail the tests,
+including that one.
+**`in_scp_order` had no caller, which is the same shape one level up.**
+`main` held a second, inline copy of it -- the tested function existed
+and nothing used it -- so the oracle would have been a third. It calls
+the function now.
+
 **`--sentences` has a memory ceiling, and it is the encoded corpus
 rather than the text.** The corpus is streamed, but `main` holds what it
 encodes, measured at **272 bytes a sentence** -- a Python list of small

@@ -1494,10 +1494,20 @@ def read_results(path: str) -> Optional[dict]:
     if not os.path.isfile(path):
         return None
     text = open(path, "r", encoding="utf-8", errors="replace").read()
+    # **Anchored at the start of a line**, because `WER` is now a
+    # *label* rather than the only thing a results file can begin with:
+    # `decode_k2.py --oracle` writes `oracle WER ...` in the same format
+    # to `results.wrd.oracle.txt`, and an unanchored search would read
+    # that as a reading. This lane never asks for the oracle and never
+    # names that path, so nothing was wrong -- but a figure that is a
+    # ceiling being parsed as a WER is the "substring matched too much"
+    # family this file keeps paying for, and the anchor costs a
+    # character.
     found = re.search(
-        r"WER\s+([\d.]+)%\s+\[(\d+)/(\d+) words,\s+"
+        r"^WER\s+([\d.]+)%\s+\[(\d+)/(\d+) words,\s+"
         r"(\d+) sub,\s+(\d+) del,\s+(\d+) ins\]",
         text,
+        re.M,
     )
     if not found:
         return None

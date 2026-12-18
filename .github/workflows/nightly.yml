@@ -143,6 +143,21 @@ on:
           a decode-only run with no training variation in it.
         required: false
         default: ""
+      oracle:
+        description: >-
+          Also measure the n-best list's oracle WER, which is a ceiling
+          rather than a reading: rescoring can only ever choose a word
+          sequence the list already holds, so the closest candidate to
+          the reference bounds what any re-ranking of that list could
+          achieve. It costs one edit distance per hypothesis on top of a
+          decode that was happening anyway, and it answers whether a
+          further point is there to be won or whether the list is spent.
+          The decode writes it to hyp.wrd.oracle.trn and
+          results.wrd.oracle.txt; hyp.wrd.trn and results.wrd.txt keep
+          what the decode chose, so the gated reading is unaffected and
+          the summary table below carries no oracle row.
+        required: false
+        default: "false"
       checkpoint_exp:
         description: >-
           Which exp/<name>/checkpoints/best.pt the downloaded checkpoint
@@ -190,6 +205,7 @@ env:
   # reason `MODEL` had to move there: a step-level copy is not in scope
   # where the recipe's arguments are built.
   RESCORE_NN_URL: ${{ github.event.inputs.rescore_nn_url || '' }}
+  ORACLE: ${{ github.event.inputs.oracle || 'false' }}
   #: Where the download lands, as the *container* sees it. The recipe
   #: runs with `-w /workspace/<recipe>`, so a path relative to the runner
   #: would be three directories up from the recipe and fragile; an
@@ -989,6 +1005,15 @@ jobs:
                 opts+=(--rescore_lm "")
                 opts+=(--rescore_nn "${RESCORE_NN_PATH}")
               fi
+              # **Only when asked, and not silently defaulted on.** It
+              # reads `ref.wrd.trn`, so a run that did not ask for it
+              # must not get a figure that knows the answer -- and the
+              # recipe's own default is `false`, so passing nothing is
+              # already off. Passing it explicitly either way would be
+              # the same, and this says which runs carry it.
+              if [ "${ORACLE}" = "true" ]; then
+                opts+=(--oracle true)
+              fi
               opts+=(--kaldi_decode true) ;;
           esac
           .github/sample-memory.sh > artefacts/memory.log 2>&1 &
@@ -1349,7 +1374,13 @@ jobs:
         run: |
           set -o pipefail
           cd "${RECIPE}"
-          find exp \( -name 'results.wrd.txt' -o -name 'hyp.wrd.trn' \
+          # `results.wrd*.txt` and `hyp.wrd*.trn` rather than the exact
+          # names, so that `--oracle`'s `results.wrd.oracle.txt` and
+          # `hyp.wrd.oracle.trn` are collected too. The summary table
+          # below deliberately keeps the exact glob: an oracle reading is
+          # a bound rather than a WER, and a row of that table saying
+          # otherwise is how a ledger stops meaning anything.
+          find exp \( -name 'results.wrd*.txt' -o -name 'hyp.wrd*.trn' \
                -o -name 'ref.wrd.trn' -o -name '*.log' \) -print \
                > "${RUNNER_TEMP}/scores.list" || true
           cd ../../..

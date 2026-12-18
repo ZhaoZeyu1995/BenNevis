@@ -1567,3 +1567,33 @@ class TestTheLanguageModelLane:
             isinstance(node.value, ast.Constant) and node.value.value == 0
             for node in returns
         ), "the TRAIN_LM branch never returns 0, so it falls through to training"
+
+
+class TestAnOracleLineIsNotAReading:
+    """
+    `decode_k2.py --oracle` writes `oracle WER ...` in the same format to
+    `results.wrd.oracle.txt`, so `WER` is a label now rather than the
+    only thing a results file can start with. This lane never asks for
+    the oracle and never names that path -- but a bound parsed as a WER
+    is the "substring matched too much" family, and the reading it would
+    give is far below any gate, so it would pass while measuring nothing.
+    """
+
+    ORACLE = "oracle WER 12.34%  [2485/20138 words, 1900 sub, 500 del, 85 ins]\n"
+
+    def test_it_is_refused_on_its_own(self, kernel, tmp_path):
+        path = tmp_path / "results.wrd.oracle.txt"
+        path.write_text(self.ORACLE)
+        assert kernel.read_results(str(path)) is None
+
+    def test_the_real_reading_is_still_read_beside_it(self, kernel, tmp_path):
+        """
+        The other half, so the anchor cannot be satisfied by refusing
+        everything: a file holding both lines yields the reading.
+        """
+        path = tmp_path / "results.wrd.txt"
+        path.write_text(
+            self.ORACLE
+            + "WER 28.30%  [5699/20138 words, 3942 sub, 1402 del, 355 ins]\n"
+        )
+        assert kernel.read_results(str(path))["wer"] == 28.30
