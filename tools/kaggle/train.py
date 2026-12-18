@@ -392,7 +392,27 @@ LM_CTX = 256
 #: Optimiser updates, the batch, and the rate. The warmup is
 #: `train_lm.py`'s own default and for the acoustic lane's reason: a
 #: pre-norm Transformer trains without one and trains better with.
-LM_STEPS = 20000
+#:
+#: **100,000 rather than 20,000, because the first reading had not seen
+#: the corpus once.** 2,000,000 sentences at a batch of 64 is 31,250
+#: updates an epoch, so 20,000 steps was **0.64 of one pass** -- and its
+#: loss was still falling, 0.072 nats over the last quarter, for a
+#: perplexity of 81.0 and a WER of 29.51% against the 4-gram's 28.56%.
+#: 100,000 is 3.2 passes. The arithmetic that says it fits: that run
+#: spent 94.6 minutes in total of which **59.7 was learning the BPE**,
+#: which is paid once whatever the step count, so five times the
+#: training is about 150 minutes of optimiser and some four hours in
+#: all, against a 12-hour session.
+#:
+#: Two things this does **not** fix, both worth knowing before the next
+#: reading is read. The rate is **constant after the warmup** --
+#: `train_lm.py` has no decay -- so five times the steps is five times
+#: at 3e-4 rather than a schedule that anneals, and a 100,000-step run
+#: is the first one long enough for that to cost anything. And there is
+#: **no held-out split**, so the perplexity this prints is a training
+#: figure and overfitting at 3.2 passes would not show in it at all; the
+#: WER is the only reading that can say.
+LM_STEPS = 100000
 LM_BATCH = 64
 LM_LR = 3e-4
 
