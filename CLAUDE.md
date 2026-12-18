@@ -1181,6 +1181,96 @@ nothing in tiers 1, 1b or 2 reaches an entry point's `main`, which is how
 the regression in #5 got in and why `split_entries`, `shard_readers` and
 `in_scp_order` were lifted before it. Five mutations fail the tests,
 including that one.
+**And the first oracle reading is in: 24.42% against a 28.47% reading,
+so the n-best list is nowhere near exhausted.** Run 50394520910 decoded
+the 60-epoch conformer `ctc` checkpoint with the 100k-step neural model
+at `lm_scale` 1, `nbest` 20 and `lattice_beam` 8, and measured the bound
+beside the reading in the same job:
+
+| | WER | errors | sub | del | ins |
+| --- | --- | --- | --- | --- | --- |
+| rescored | **28.47%** | 5,733 | 4,021 | 1,371 | 341 |
+| **oracle of the 20-best** | **24.42%** | 4,918 | 3,433 | 1,218 | 267 |
+| `decode-faster`, unrescored | 30.6% | -- | 20.6% | 8.3% | 1.7% |
+
+**733 of 1,089 utterances hold a hypothesis closer to the reference than
+the one chosen**, and the bound improves all three columns. So rescoring
+has recovered **0.09 points of an available 4.05** on this checkpoint,
+and interpolating the two models, sweeping `lm_scale` and feeding the LM
+more of its corpus are chasing something that is demonstrably there
+rather than a point that does not exist. An oracle is a loose bound --
+it is achieved by a chooser that knows the answer and no real model gets
+near it -- but four points is not a list that has been squeezed dry, and
+*that* is what nobody could say before.
+
+**The prediction for this run was wrong, and the reason is that the
+checkpoints are the other way round.** It was dispatched expecting about
+28.1% from transferring the fast checkpoint's 0.47-point neural gain to
+the 60-epoch one, on the reasoning that 28.56% is the better of the two
+`tglarge` readings. It came out 0.17 points **worse** than the fast
+checkpoint's 28.30%, flipping the order the two have under `tglarge`:
+
+| checkpoint | `tglarge` | neural LM | gain |
+| --- | --- | --- | --- |
+| **fast ep56 -- the ledger's anchor** | 28.77% | **28.30%** | **0.47** |
+| 60-epoch -- superseded | 28.56% | 28.47% | 0.09 |
+
+**Which way round that is read matters more than the 0.17 points.** The
+ledger anchors at 28.77% on the fast configuration -- `max_sum_dur` 120,
+`accum_grad_steps` 1, `amp` true -- so the 0.47-point gain is on the
+checkpoint *the recipe produces* and the 0.09 is on one it no longer
+trains. The fast-configuration entry below still reads "**So the
+defaults stand and the 3.3x is not taken**", which is the decision
+*before* it was taken; it was taken, the anchor moved with it, and that
+paragraph is corrected where it sits. So the neural model's win over the
+4-gram stands where it counts and is a wash on the older checkpoint,
+which is the opposite of how this run was framed when it was
+dispatched. Both
+differences are small against the 1.26-point training spread and neither
+separates the two checkpoints.
+
+**Neither neural reading is in the ledger, and the reason is `spread`.**
+`test_the_spread_is_what_the_recorded_runs_say` derives it from the
+anchor plus every `other_runs` entry, so adding a *neural*-rescored
+reading to a list whose spread measures **training** variation would make
+that figure a measurement of the language model instead -- which is the
+dropout-on-beside-dropout-off hazard this file already records, arriving
+from the grammar's direction. They live here until the recipe's own
+`rescore_nn` default changes, which is the measure-then-re-anchor-then-
+change-the-default order.
+
+**Two things the counters said that the figures did not.**
+**The lattice beam binds before `nbest` does.** 19,677 hypotheses over
+1,089 utterances is **18.07 each**, not 20, so `lattice_beam` 8 is
+already the limit for some utterances and raising `--nbest` to 50 alone
+would buy almost nothing. The two have to move together, and the lattice
+beam is the one that costs memory per frame.
+**And 26 utterances were not rescored at all**, against 10 on the fast
+checkpoint's run -- "held a word the new model does not have", which is
+2.4% of the test set keeping its decoded hypothesis whole.
+
+**That last one refutes a claim in this file, and the refutation is
+narrower and more useful than the claim.** "A subword model has no OOV"
+is why the LM is subword rather than word-level, and it is true of
+**words**: the tokeniser's alphabet is the 27 characters
+`'ABCDEFGHIJKLMNOPQRSTUVWXYZ`, and of mini-librispeech's 200,007-word
+vocabulary exactly **three** hold a character outside it -- `!SIL`,
+`<SPOKEN_NOISE>` and `<UNK>`, none of which is a word. `encode_for_lm`
+raises for a character the alphabet lacks, so what declines an utterance
+is the decoder emitting a **lexicon symbol**, not a rare word. `<UNK>`
+appears in 6 of the chosen hypotheses and in **none** of the 1,089
+reference transcriptions, so every one of those is a guaranteed error;
+the oracle took them to 4, which says the other two had no better
+candidate in their lists.
+**And one such hypothesis anywhere in a list declines the whole
+utterance**, by `_best`'s own design -- leaving one alternative unpriced
+while its rivals are priced would compare two quantities and pick the
+smaller. Excluding just that candidate instead is the obvious
+alternative and is **not** obviously right: it can remove the decode's
+own choice from the list, so rescoring could then land on something
+worse than the decode. That is a decision rather than a defect and is
+recorded here for the author rather than taken.
+
 **`in_scp_order` had no caller, which is the same shape one level up.**
 `main` held a second, inline copy of it -- the tested function existed
 and nothing used it -- so the oracle would have been a third. It calls
@@ -4864,6 +4954,28 @@ cannot be asserted in tier 1b and the failure modes can.
   raised to make a run pass, which this file calls the way a ledger
   stops meaning anything. **So the defaults stand and the 3.3x is not
   taken.**
+  **That decision was reversed, and this paragraph had been left saying
+  otherwise.** The ledger anchors at **28.77%** on exactly this
+  configuration now -- `conf/trainer/default.yaml` declares
+  `accum_grad_steps: 1` and `amp: true`, `data.max_sum_dur` is 120, and
+  `measured.note` reads "re-anchored to the configuration the recipe now
+  trains" -- so the 3.3x *was* taken, on the author's decision, and the
+  60-epoch reading of 28.56% is the superseded one. The reasoning above
+  stands as the argument against moving an anchor upward; what it no
+  longer describes is the recipe. It is kept and corrected rather than
+  deleted because **a reader meets the stale sentence first and has no
+  reason to doubt it** -- this file's own rule about the nightly's
+  duplicated `continue-on-error` comment.
+  `test_the_anchor_was_measured_at_the_recipes_own_grammar` could not
+  catch it: it couples the anchor to the recipe's grammar and training
+  settings, which agree, and nothing couples a paragraph of prose to
+  either.
+  It cost something concrete. Run 50394520910 was dispatched on the
+  strength of this sentence, to rescore "the better checkpoint" -- and
+  the better checkpoint by WER is the superseded one, so the run
+  measured the neural model against a configuration the recipe does not
+  train. See the oracle entry above: the reading is sound and the frame
+  it was dispatched in was wrong.
   **This is the validation-loss trap for the fifth time and the first
   from something that is not a regulariser.** The fast model's loss is
   **0.073 nats better** and its WER 0.21 points worse. SpecAugment, the
