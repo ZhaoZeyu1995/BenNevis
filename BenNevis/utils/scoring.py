@@ -31,6 +31,9 @@ word_error_rate
     Score one pair of word sequences.
 score
     Score a whole reference against a whole hypothesis.
+oracle_choice
+    Pick the closest hypothesis of an n-best list, which bounds what any
+    re-ranking of that list could achieve.
 parse_sclite_wer
     Pull the overall error rate out of `sclite`'s table, for cross-checking.
 
@@ -51,6 +54,7 @@ __all__ = [
     "levenshtein",
     "word_error_rate",
     "score",
+    "oracle_choice",
     "parse_sclite_wer",
 ]
 
@@ -337,3 +341,93 @@ def parse_sclite_wer(text: str) -> Optional[float]:
     if match is None:
         return None
     return float(match.group(7))
+
+
+def oracle_choice(
+    alternatives: Sequence[Tuple[str, Sequence[Tuple[float, Sequence[str]]]]],
+    reference: Dict[str, List[str]],
+) -> Tuple[List[Tuple[str, List[str]]], Dict[str, int]]:
+    """
+    Pick, per utterance, the hypothesis closest to the reference.
+
+    **This is a ceiling and not a system.** It reads the reference, so
+    what it produces is not a transcription of anything -- it is the
+    answer to "how well could *any* re-ranking of this list have done",
+    which is the bound every rescoring result sits under. A word sequence
+    outside the n-best list cannot be chosen however well a language
+    model likes it, and nothing in this project had measured where that
+    bound is: the rescoring entry in `BenNevis.decode.rescore` states the
+    limit and leaves its size unknown. An oracle reading says whether a
+    further point is available to be won or whether the list is spent.
+
+    So it is deliberately not wired into anything that reports a WER. Its
+    caller writes it to its own file -- `hyp.wrd.oracle.trn`, which the
+    recipe's ledger gate does not read -- because an oracle WER entered
+    anywhere a real reading is expected would pass every gate while
+    measuring nothing, which is this project's own account of how a
+    ledger stops meaning anything.
+
+    **It minimises errors and not the rate**, which happens to be the
+    same thing here and would not be in general: the corpus error rate is
+    the total errors over the total reference words, so with the
+    denominator fixed per utterance the per-utterance minimum of the
+    numerator sums to the corpus minimum. Choosing each utterance's
+    smallest *rate* would be picking by a different quantity, and on a
+    corpus where candidates could change the reference it would not
+    minimise anything.
+
+    **A tie is broken by the decode's own order**, cheapest first, so the
+    oracle writes the decoded words wherever it can do no better -- the
+    alternative, taking the last or an arbitrary member of a tie, would
+    put a different sentence of the same error count in the file and make
+    a diff against the ordinary hypotheses unreadable.
+
+    An utterance the reference does not have keeps its cheapest
+    hypothesis and is counted, rather than being scored against an empty
+    reference: that would make every one of its words an insertion and
+    quietly flatter nothing, but it would report an oracle over a
+    reference that does not exist.
+
+    Arguments
+    ---------
+    alternatives: Sequence[Tuple[str, Sequence[Tuple[float, Sequence[str]]]]]
+        Per utterance, its id and its `(cost, words)` list, cheapest
+        first, exactly as `BenNevis.decode.viterbi.decode_shards` gives
+        it and `NbestRescorer` takes it.
+    reference: Dict[str, List[str]]
+        Utterance id to reference words, as `read_trn` returns.
+
+    Returns
+    -------
+    Tuple[List[Tuple[str, List[str]]], Dict[str, int]]
+        One hypothesis per utterance, in the order given, and what
+        happened: how many utterances were considered, how many held a
+        hypothesis better than the decoded one, how many alternatives
+        were examined, and how many utterances the reference had no entry
+        for.
+    """
+    chosen: List[Tuple[str, List[str]]] = []
+    counters = dict(
+        utterances=len(alternatives),
+        hypotheses=0,
+        improved=0,
+        unreferenced=0,
+        empty=0,
+    )
+    for uttid, nbest in alternatives:
+        counters["hypotheses"] += len(nbest)
+        if not nbest:
+            counters["empty"] += 1
+            chosen.append((uttid, []))
+            continue
+        words = reference.get(uttid)
+        if words is None:
+            counters["unreferenced"] += 1
+            chosen.append((uttid, list(nbest[0][1])))
+            continue
+        errors = [sum(levenshtein(words, hypothesis)) for _cost, hypothesis in nbest]
+        best = min(range(len(nbest)), key=lambda index: (errors[index], index))
+        if best != 0:
+            counters["improved"] += 1
+        chosen.append((uttid, list(nbest[best][1])))
+    return chosen, counters

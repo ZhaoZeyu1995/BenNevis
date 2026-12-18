@@ -139,6 +139,18 @@ rescore_lm=tglarge
 # the order `--lm`, SpecAugment and speed perturbation were all taken in:
 # measure, re-anchor, then change the default.
 rescore_nn=
+# **Whether to measure the n-best list's oracle WER as well, which is a
+# ceiling and not a reading.** Rescoring can only ever pick a sequence
+# the list already holds, so the closest candidate to the reference
+# bounds what any re-ranking of that list could achieve -- and nothing
+# in this project had measured where that bound is. With this on, the
+# decode writes `hyp.wrd.oracle.trn` and `results.wrd.oracle.txt` beside
+# its own hypotheses; `hyp.wrd.trn` and `results.wrd.txt` are untouched,
+# so the reading the ledger gates is exactly the reading it would have
+# been. Off by default because it reads the reference: a figure that
+# knows the answer belongs in a dispatch that asked for it, never in a
+# run that did not.
+oracle=false
 # How many distinct word sequences to rescore per utterance. Distinct
 # *sequences* and not paths: under a CTC topology one sentence is
 # spelled by astronomically many token paths, so a list of paths would
@@ -634,8 +646,6 @@ if want_stage 10; then
                     if [ -n "${rescore_lm}" ]; then
                         rs_opt="--rescore-arpa"
                         rs_opt="${rs_opt} data/local/lm/lm_${rescore_lm}.arpa.gz"
-                        rs_opt="${rs_opt} --nbest ${nbest}"
-                        rs_opt="${rs_opt} --lattice-beam ${lattice_beam}"
                         rs_tag="_rs${rescore_lm}"
                     elif [ -n "${rescore_nn}" ]; then
                         if [ ! -f "${rescore_nn}" ]; then
@@ -645,8 +655,6 @@ if want_stage 10; then
                             exit 1
                         fi
                         rs_opt="--rescore-lm ${rescore_nn}"
-                        rs_opt="${rs_opt} --nbest ${nbest}"
-                        rs_opt="${rs_opt} --lattice-beam ${lattice_beam}"
                         # **`_rsnn` and not `_nn`.** The WER gate finds a
                         # decode directory by matching stage 10's own tag
                         # vocabulary -- `_cb`, `_as`, `_rs` -- and a tag
@@ -655,6 +663,28 @@ if want_stage 10; then
                         # defect exactly: the gate then falls through to
                         # Kaldi's and scores the wrong decoder.
                         rs_tag="_rsnn"
+                    fi
+                    # **The oracle asks for the same list, so it is added
+                    # here and carries no tag of its own.** It writes
+                    # `hyp.wrd.oracle.trn` and `results.wrd.oracle.txt`
+                    # *inside* the directory the reading is in, so a tag
+                    # would do two harmful things at once: put the suffix
+                    # outside the gate's own `_cb`/`_as`/`_rs`
+                    # vocabulary, which is #219's defect and leaves
+                    # `decode_outputs` scoring Kaldi's hypotheses
+                    # instead of this run's, and name the directory after
+                    # a figure that is a bound rather than a reading.
+                    if [ "${oracle}" = "true" ]; then
+                        rs_opt="${rs_opt} --oracle"
+                    fi
+                    # **One place, because three consumers want it.** The
+                    # two rescorers and the oracle each need the search to
+                    # keep a lattice and enumerate a list, and the pair of
+                    # flags was written out once per branch -- which is
+                    # how the branches come to disagree about `nbest`.
+                    if [ -n "${rs_opt}" ]; then
+                        rs_opt="${rs_opt} --nbest ${nbest}"
+                        rs_opt="${rs_opt} --lattice-beam ${lattice_beam}"
                     fi
                     out="exp/${model}-${topo}/dec_k2_${x}${cb_tag}${as_tag}${rs_tag}"
                     echo "$0: stage 10: k2 decode, closure beam ${cb}, acoustic scale ${as}"

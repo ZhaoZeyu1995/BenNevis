@@ -173,17 +173,166 @@ def in_scp_order(hypotheses, entries: Sequence[Tuple[str, str]]) -> list:
     ]
 
 
+def report(counts, path: Path, label: str) -> str:
+    """
+    Write one reading and log it.
+
+    **One formatter for both readings rather than two.** The oracle's
+    figure is compared with the decode's by eye and by diff, so the two
+    lines have to be the same line with a different label -- a second
+    copy of this format string is how the two come to differ in a decimal
+    place and make a comparison unreadable. This project has paid four
+    times for a value living in two places.
+
+    Arguments
+    ---------
+    counts: BenNevis.utils.scoring.Counts
+        What was scored.
+    path: Path
+        Where to write the line.
+    label: str
+        What the figure is. `"WER"` for the decode's own reading and
+        `"oracle WER"` for the bound, which is **not** a reading: it is
+        what the n-best list would have given to a re-ranking that knew
+        the answer.
+
+    Returns
+    -------
+    str
+        The line written, without its newline.
+    """
+    text = (
+        f"{label} {counts.wer:.2f}%  "
+        f"[{counts.errors}/{counts.reference_words} words, "
+        f"{counts.substitutions} sub, {counts.deletions} del, "
+        f"{counts.insertions} ins]"
+    )
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text + "\n", encoding="utf-8")
+    logging.info(text)
+    return text
+
+
+def write_oracle(alternatives, references, entries, utt2spk, output) -> str:
+    """
+    Write the n-best list's oracle hypotheses and score them.
+
+    **Lifted out of `main` so that it can be exercised at all.** Nothing
+    in tiers 1, 1b or 2 reaches an entry point's `main` -- that is how
+    the regression in #5 got in, and it is why `split_entries`,
+    `shard_readers` and `in_scp_order` were lifted before it -- and this
+    composes five pieces in an order where getting any of them wrong is
+    quiet: hypotheses out of the scp's order change nothing that is
+    scored and every byte of the file, and a figure written to the wrong
+    name is a measurement lost rather than a failure.
+
+    Arguments
+    ---------
+    alternatives: Sequence[Tuple[str, List[Tuple[float, List[str]]]]]
+        The n-best lists, as `decode_shards` returned them.
+    references: Dict[str, List[str]]
+        The reference words per utterance, from `ref.wrd.trn`.
+    entries: Sequence[Tuple[str, str]]
+        The scp's lines, which fix the output order.
+    utt2spk: Dict[str, str]
+        Utterance id to speaker, for the `.trn`'s parenthesised field.
+    output: Path
+        The decode directory this run's reading was written to. The
+        oracle goes *beside* it, under `hyp.wrd.oracle.trn` and
+        `results.wrd.oracle.txt`: an oracle WER is a bound rather than a
+        transcription of anything, and entered where a reading is
+        expected it would clear every gate while measuring nothing.
+
+    Returns
+    -------
+    str
+        The line written, which is what the caller's log carries.
+    """
+    # Imported here rather than at the top, as everything else in this
+    # module is: `BenNevis.decode.pipeline` resolves its k2-dependent
+    # submodules through a module-level `__getattr__` precisely so that
+    # formatting a `.trn` line costs nothing, and `BenNevis.utils.scoring`
+    # is standard library throughout -- so this function runs in tier 1,
+    # which is the whole reason it was lifted out of `main`.
+    from BenNevis.decode.pipeline import trn_key, write_trn
+    from BenNevis.utils.scoring import oracle_choice, read_trn, score
+
+    # **Translated, because the two sides are keyed differently.** The
+    # scp, the decoder and its n-best lists all use the raw utterance id;
+    # `ref.wrd.trn` carries `speaker-utterance` and `read_trn` returns
+    # that. Looking one up with the other finds nothing for *any*
+    # utterance, so every utterance keeps its decoded hypothesis and the
+    # oracle WER comes out exactly equal to the reading -- which reads as
+    # "the list is exhausted, rescoring has nothing left" and is a failed
+    # dictionary lookup. `trn_key` is the rule `format_trn` writes with.
+    keyed = {
+        uttid: references[key]
+        for uttid, _ in alternatives
+        if (key := trn_key(uttid, utt2spk)) in references
+    }
+    if alternatives and not keyed:
+        # The guard that would have caught the above in a run rather than
+        # in a developer's shell. A bound equal to the reading is a
+        # legitimate finding and an empty lookup is not, and nothing in
+        # the figures tells them apart -- so the lookup failing *for
+        # every utterance* is refused here instead of reported.
+        raise KeyError(
+            f"none of the {len(alternatives)} decoded utterances has a "
+            f"reference under its `.trn` id -- the first was looked up as "
+            f"{trn_key(alternatives[0][0], utt2spk)!r} -- so an oracle "
+            f"would be a failed lookup reported as an exhausted n-best list"
+        )
+
+    chosen, counters = oracle_choice(alternatives, keyed)
+    logging.info(
+        "the oracle examined %d hypotheses over %d utterances: %d held one "
+        "closer to the reference than the decode chose, %d had no reference "
+        "and %d no hypothesis at all",
+        counters["hypotheses"],
+        counters["utterances"],
+        counters["improved"],
+        counters["unreferenced"],
+        counters["empty"],
+    )
+    output = Path(output)
+    hypotheses = output / "hyp.wrd.oracle.trn"
+    write_trn(in_scp_order(chosen, entries), utt2spk, hypotheses)
+    # Scored by reading back what was written rather than from `chosen`,
+    # which is what the ordinary reading does too: the file is the thing
+    # a human diffs and a later job uploads, so a figure derived from
+    # anything else could disagree with it.
+    return report(
+        # Scored strictly, like the reading beside it: the oracle writes
+        # one line per decoded utterance, which is the same set
+        # `hyp.wrd.trn` holds, so a missing one is a defect rather than
+        # a shape. `require_all=False` here would let a dropped
+        # utterance flatter the bound, which is the most flattering
+        # possible way to fail.
+        score(references, read_trn(hypotheses)),
+        output / "results.wrd.oracle.txt",
+        "oracle WER",
+    )
+
+
 def rescoring_complaint(args) -> Optional[str]:
     """
-    What is wrong with the rescoring flags, or None.
+    What is wrong with the n-best flags, or None.
 
     **Lifted out of `main` so that it can be asserted without a language
-    directory, a graph or a trained model.** Every check here is about
-    the *n-best list* rather than about which model prices it -- a neural
-    model needs the old grammar subtracted, a list to re-rank and a
-    lattice to draw it from exactly as an n-gram does -- so they are
-    shared, and a check that reached one kind of scorer and not the other
-    would be this project's most-repeated defect in a new place.
+    directory, a graph or a trained model.** Almost every check here is
+    about the *n-best list* rather than about what consumes it -- a
+    neural model needs a list to re-rank and a lattice to draw it from
+    exactly as an n-gram does, and so does the oracle -- so they are
+    shared, and a check that reached one consumer and not another would
+    be this project's most-repeated defect in a new place.
+
+    The one check that is **not** shared is `--arpa`, and the asymmetry
+    is the point rather than an oversight: rescoring subtracts the old
+    grammar's contribution and so cannot proceed without it, while the
+    oracle compares words with words and consults no model at all.
+    Requiring it of the oracle would demand a 13MB download for a
+    measurement that never opens it.
 
     Arguments
     ---------
@@ -206,10 +355,16 @@ def rescoring_complaint(args) -> Optional[str]:
             "list is rescored once, and interpolating two models would be "
             "a third kind of scorer rather than both of these"
         )
-    if not (args.rescore_arpa or args.rescore_lm):
+    rescoring = args.rescore_arpa or args.rescore_lm
+    if not (rescoring or args.oracle):
         return None
-    flag = "--rescore-arpa" if args.rescore_arpa else "--rescore-lm"
-    if not args.arpa:
+    if args.rescore_arpa:
+        flag = "--rescore-arpa"
+    elif args.rescore_lm:
+        flag = "--rescore-lm"
+    else:
+        flag = "--oracle"
+    if rescoring and not args.arpa:
         return (
             f"{flag} needs --arpa, the model the graph was built from, "
             f"whose contribution is subtracted"
@@ -373,6 +528,16 @@ def main(argv=None) -> int:
         "rescoring. Distinct *sequences* rather than paths: under a CTC "
         "topology one sentence is spelled by astronomically many token "
         "paths, so a list of paths would hold one sentence many times",
+    )
+    parser.add_argument(
+        "--oracle",
+        action="store_true",
+        help="also write the n-best list's oracle hypotheses, which pick "
+        "the closest candidate to the reference and so measure the "
+        "ceiling every rescoring result sits under: a sequence outside "
+        "the list cannot be chosen however well a model likes it. Needs "
+        "`--nbest` and `--lattice-beam`, and reads the reference, so it "
+        "goes to its own files and is never the reading",
     )
     parser.add_argument(
         "--rescore-arpa",
@@ -554,6 +719,15 @@ def main(argv=None) -> int:
         logging.error("%s has no usable entries", scp)
         return 1
 
+    # **One flag for "the search must keep a list", because two
+    # consumers now want one.** The oracle reads the same alternatives
+    # rescoring re-ranks, and a condition written out twice is how the
+    # two come to disagree -- here by asking for a lattice and then
+    # decoding without one, which `decode_many` refuses loudly, or by
+    # keeping a list nothing reads, which it does not.
+    wants_nbest = bool(args.rescore_arpa or args.rescore_lm or args.oracle)
+    alternatives: List[Tuple[str, List[Tuple[float, List[str]]]]] = []
+
     rescorer = None
     if args.rescore_arpa or args.rescore_lm:
         from BenNevis.decode.rescore import ArpaScorer, NbestRescorer
@@ -614,8 +788,27 @@ def main(argv=None) -> int:
             max_active=args.max_active,
             min_active=args.min_active,
             lattice_beam=args.lattice_beam,
-            nbest=args.nbest if rescorer is not None else 0,
+            nbest=args.nbest if wants_nbest else 0,
         )
+        if wants_nbest:
+            # **Kept before anything collapses it.** `decode_shards`
+            # returns the lists themselves when `nbest` is asked for, and
+            # both consumers reduce them to one hypothesis an utterance --
+            # so the alternatives have to be held here or the oracle
+            # would have nothing left to bound.
+            #
+            # **And the one-best written is then the lattice's cheapest
+            # path.** That is the hypothesis the rescoring lane already
+            # calls "unchanged" and counts against, so an `--oracle` run
+            # with no rescorer reports the same quantity a rescoring run
+            # reports for an utterance it left alone -- not necessarily
+            # the token-passing one-best, which `decode_many` returns
+            # when no list is asked for and which this project has never
+            # compared with it.
+            alternatives = hypotheses
+            hypotheses = [
+                (uttid, nbest[0][1] if nbest else []) for uttid, nbest in alternatives
+            ]
         if rescorer is not None:
             # **In the parent, once.** Each shard could have rescored its
             # own hypotheses, and that would read the large model eight
@@ -623,7 +816,7 @@ def main(argv=None) -> int:
             # the grammar the subtraction needs. The sparse read is the
             # thing that makes a 2.2GB model affordable at all, and
             # affordable once is not affordable eight times.
-            hypotheses = rescorer(hypotheses)
+            hypotheses = rescorer(alternatives)
     else:
         from BenNevis.decode.decoder import decode_archive
 
@@ -648,8 +841,7 @@ def main(argv=None) -> int:
     # decoder returned that is not in the scp is appended rather than
     # dropped, because losing one silently is the failure this project
     # keeps meeting.
-    order = {uttid: position for position, (uttid, _) in enumerate(entries)}
-    hypotheses = sorted(hypotheses, key=lambda pair: order.get(pair[0], len(order)))
+    hypotheses = in_scp_order(hypotheses, entries)
     write_trn(hypotheses, utt2spk, output / "hyp.wrd.trn")
     # **And Kaldi's own form, because that is what the aligner reads.**
     # `run/align.sh` takes `<decode_dir>/hyp.wrd.txt`, so writing only
@@ -660,18 +852,32 @@ def main(argv=None) -> int:
     write_hyp_text(hypotheses, output / "hyp.wrd.txt")
 
     reference = predict_dir / "ref.wrd.trn"
-    if reference.is_file():
-        counts = score(read_trn(reference), read_trn(output / "hyp.wrd.trn"))
-        text = (
-            f"WER {counts.wer:.2f}%  "
-            f"[{counts.errors}/{counts.reference_words} words, "
-            f"{counts.substitutions} sub, {counts.deletions} del, "
-            f"{counts.insertions} ins]\n"
-        )
-        (output / "results.wrd.txt").write_text(text, encoding="utf-8")
-        logging.info(text.strip())
-    else:
+    if not reference.is_file():
         logging.warning("no %s, so nothing was scored", reference)
+        if args.oracle:
+            # **Loud rather than skipped.** The oracle is a comparison
+            # against the reference and there is none, so the one thing
+            # the run was dispatched to measure cannot be measured. A
+            # decode that quietly produced no oracle would read as a
+            # success, which is the silent-skip failure this project
+            # keeps paying for.
+            logging.error(
+                "--oracle needs %s, and the whole measurement is that "
+                "comparison, so there is nothing to fall back to",
+                reference,
+            )
+            return 1
+        return 0
+
+    references = read_trn(reference)
+    report(
+        score(references, read_trn(output / "hyp.wrd.trn")),
+        output / "results.wrd.txt",
+        "WER",
+    )
+
+    if args.oracle:
+        write_oracle(alternatives, references, entries, utt2spk, output)
 
     return 0
 

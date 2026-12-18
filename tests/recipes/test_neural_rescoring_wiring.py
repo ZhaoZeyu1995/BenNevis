@@ -67,13 +67,21 @@ class TestTheRecipeCanReachIt:
         """
         `--rescore-lm` without `--nbest` and `--lattice-beam` is refused
         by `decode_k2.py` -- correctly, but *there* means after the graph
-        is built, so passing them as one group is what keeps that
-        unreachable.
+        is built, so the recipe has to pass them.
+
+        **This asserted proximity and now asserts the property.** It
+        required `--nbest` within 400 characters of `--rescore-lm`, which
+        held while the pair sat inside each rescoring branch and survived
+        their hoist into one shared block by about sixty characters -- so
+        a fourth consumer of the n-best list would have failed a recipe
+        that was correct, over a distance that was never the subject.
+        `tests/recipes/test_nbest_options.py` runs the block instead and
+        reads the flags off it, for this consumer and the other two.
         """
         block = commands(recipe)
-        start = block.index("--rescore-lm ${rescore_nn}")
-        window = block[start : start + 400]
-        assert "--nbest" in window and "--lattice-beam" in window
+        assert "--rescore-lm ${rescore_nn}" in block
+        assert "--nbest ${nbest}" in block
+        assert "--lattice-beam ${lattice_beam}" in block
 
 
 class TestTheTagTheGateCanSee:
