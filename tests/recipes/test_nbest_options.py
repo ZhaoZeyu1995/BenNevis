@@ -75,6 +75,7 @@ def flags(**settings) -> list:
         rescore_lm="",
         rescore_nn="",
         oracle="false",
+        interpolate="",
         nbest="20",
         lattice_beam="8",
     )
@@ -86,6 +87,9 @@ def flags(**settings) -> list:
     done = subprocess.run(
         ["bash", "-c", script], capture_output=True, text=True, check=False
     )
+    # The block contains `exit 1` guards, so a non-zero status is a
+    # result rather than a harness failure -- the message is what the
+    # refusal tests read, and `assert` carries it.
     assert done.returncode == 0, done.stderr
     return shlex.split(done.stdout)
 
@@ -126,6 +130,102 @@ class TestEachConsumerGetsTheList:
         got = flags(rescore_lm="", oracle="true", nbest="50", lattice_beam="10")
         assert got[got.index("--nbest") + 1] == "50"
         assert got[got.index("--lattice-beam") + 1] == "10"
+
+
+class TestInterpolationPassesBothModels:
+    """
+    The recipe refused `rescore_lm` and `rescore_nn` together and exits 1
+    saying so. `interpolate` is what makes the pair coherent, and the
+    block is executed here rather than read because the refusal is an
+    `exit 1` in the middle of it -- a text scan cannot tell a guard that
+    fires from one that does not.
+    """
+
+    def checkpoint(self, tmp_path):
+        path = tmp_path / "subword-lm.pt"
+        path.write_bytes(b"the recipe only stats it")
+        return str(path)
+
+    def test_the_pair_alone_still_exits(self, tmp_path):
+        with pytest.raises(AssertionError) as raised:
+            flags(rescore_lm="tglarge", rescore_nn=self.checkpoint(tmp_path))
+        assert "alternatives" in str(raised.value)
+
+    def test_the_refusal_names_the_setting_that_fixes_it(self, tmp_path):
+        with pytest.raises(AssertionError) as raised:
+            flags(rescore_lm="tglarge", rescore_nn=self.checkpoint(tmp_path))
+        assert "interpolate" in str(raised.value)
+
+    def test_a_weight_passes_both_models_and_the_weight(self, tmp_path):
+        checkpoint = self.checkpoint(tmp_path)
+        got = flags(rescore_lm="tglarge", rescore_nn=checkpoint, interpolate="0.5")
+        assert "--rescore-arpa" in got
+        assert got[got.index("--rescore-lm") + 1] == checkpoint
+        assert got[got.index("--interpolate") + 1] == "0.5"
+        # And the list, once, from the shared block.
+        assert got.count("--nbest") == 1
+
+    def test_the_weight_is_forwarded_rather_than_restated(self, tmp_path):
+        got = flags(
+            rescore_lm="tgmed",
+            rescore_nn=self.checkpoint(tmp_path),
+            interpolate="0.25",
+        )
+        assert got[got.index("--interpolate") + 1] == "0.25"
+
+    def test_a_weight_with_one_model_exits(self, tmp_path):
+        with pytest.raises(AssertionError) as raised:
+            flags(rescore_lm="tglarge", rescore_nn="", interpolate="0.5")
+        assert "interpolate needs both" in str(raised.value)
+
+    def test_a_missing_checkpoint_is_caught_before_the_decode(self, tmp_path):
+        """
+        The same guard the neural lane has, and it has to be repeated in
+        this branch: discovering a missing checkpoint after the graph is
+        built is twenty minutes for nothing.
+        """
+        with pytest.raises(AssertionError) as raised:
+            flags(
+                rescore_lm="tglarge",
+                rescore_nn=str(tmp_path / "absent.pt"),
+                interpolate="0.5",
+            )
+        assert "does not exist" in str(raised.value)
+
+
+class TestTheInterpolatedTag:
+    def test_it_is_in_stage_tens_own_vocabulary(self):
+        """
+        The assertion that would have caught #219 before a run did: a tag
+        outside `_cb`/`_as`/`_rs` leaves `decode_outputs` unable to see
+        this run's hypotheses, whereupon the gate falls through to
+        Kaldi's and scores the wrong decoder.
+        """
+        import re
+        import sys
+
+        sys.path.insert(0, str(REPO_ROOT))
+        from tests.recipes.test_recipe_wer import DECODE_TAGS
+
+        text = RECIPE.read_text(encoding="utf-8")
+        tag = re.search(r'rs_tag="(_rsmix)"', text)
+        assert tag is not None, "no interpolated tag found"
+        assert DECODE_TAGS.fullmatch(tag.group(1)), tag.group(1)
+
+    def test_it_carries_no_weight(self):
+        """
+        `_rs0.5` would admit a full stop into a directory name -- which
+        the pattern `_rs[^_]+` does allow and which reads as a version
+        number -- and a sweep writing one directory per weight would hand
+        the gate whichever sorted last. The weight belongs in the log.
+        """
+        import re
+
+        text = RECIPE.read_text(encoding="utf-8")
+        tags = re.findall(r"^\s*(?:rs|cb|as)_tag=.*$", text, re.M)
+        assert tags, "no directory tags found, so this checks nothing"
+        carrying = [tag for tag in tags if "interpolate" in tag]
+        assert carrying == [], f"the weight reached a directory tag: {carrying}"
 
 
 class TestTheOracleIsOptedInto:

@@ -74,6 +74,7 @@ Authors:
 """
 
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -81,6 +82,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 __all__ = [
     "ArpaScorer",
+    "InterpolatedScorer",
     "LanguageModelScorer",
     "NbestRescorer",
     "graph_weights",
@@ -287,6 +289,142 @@ class ArpaScorer(LanguageModelScorer):
                 "read needs to know which n-grams to keep"
             )
         return self._model.weight(words)
+
+
+@dataclass
+class InterpolatedScorer(LanguageModelScorer):
+    """
+    Two models priced as one, interpolated in the probability domain.
+
+    **This is the "third kind of scorer" the refusal next door names.**
+    `--rescore-arpa` and `--rescore-lm` were alternatives because the
+    n-best list is rescored once and two models would mean subtracting
+    one grammar contribution and adding two -- which is not any model's
+    score of anything. The way to have both is not to add them but to
+    *be* one model whose probability is theirs mixed, which is what this
+    is, and the measurement that made it worth building is the oracle:
+    the 20-best list has 4.05 points of headroom against a reading that
+    rescoring moved 0.09, so the list is nowhere near exhausted.
+    The two also fail differently, which is the standing reason to
+    interpolate at all -- an n-gram is sharp on the word pairs it has
+    counted and blind past its order, and a neural model generalises and
+    is vaguer locally.
+
+    **Linear, not log-linear, and that is the decision in this class.**
+    The mixture is
+
+        P(w) = lambda * P_neural(w) + (1 - lambda) * P_ngram(w)
+
+    so the cost is `-log` of that, computed as a log-sum-exp over the two
+    scorers' own costs. The cheaper alternative is to average the costs,
+    `lambda * c_a + (1 - lambda) * c_b`, which is a *geometric* mixture
+    and **is not a probability distribution** -- it does not sum to one
+    over sentences, so the quantity being added to the acoustic cost
+    stops being a log probability and the `lm_scale` that multiplies it
+    stops meaning what it means everywhere else in this file. Linear
+    interpolation is also what "an interpolated language model" means in
+    every recipe that reports one, so a figure from it is comparable with
+    the literature's and a geometric one is not.
+    One consequence worth stating because it reads as a defect: the
+    mixture is **never dearer than the cheaper of the two by more than
+    `-log` of its own weight**, since a sum is at least its largest term.
+    So a hypothesis that either model likes stays cheap, which is the
+    point -- a sentence has to be rejected by *both* to be rejected.
+
+    **Computed by shifting on the smaller cost**, which is the standard
+    stable form -- and the reason is weaker than the one first written
+    here, which was wrong in both halves and is worth recording as such.
+    It said that a twenty-word sentence underflows, citing the 106 nats
+    this project has measured for one, and that the naive form then
+    returns `inf` for every hypothesis equally. Measured: `exp(-106)` is
+    **9.2e-47**, nowhere near float64's floor, and underflow begins at
+    about **746 nats**, where the naive form raises `ValueError: math
+    domain error` rather than returning anything. So it is not a live
+    failure on this corpus, and if it ever became one it would be loud.
+    The shift is kept because it costs one subtraction, keeps precision
+    where the two costs are far apart, and makes the function correct for
+    a corpus with longer sentences than this one -- which is a reason to
+    write it and not a defect it repairs.
+
+    Attributes
+    ----------
+    neural: LanguageModelScorer
+        The model `weight` is `lambda`-weighted. Named for the pairing
+        this was built for rather than restricted to it: any two scorers
+        in nats interpolate.
+    ngram: LanguageModelScorer
+        The other one, weighted `1 - lambda`.
+    weight_neural: float
+        `lambda`, in [0, 1]. **Untuned, like `lm_scale`**: this corpus's
+        only test set is the one every reading is taken on, so a swept
+        weight is the thing the acoustic-scale sweep was refused for. 0.5
+        is the uninformative choice rather than a measured one, and the
+        two ends are exactly the single-model lanes -- which is what
+        makes a sweep, if one is ever run, a superset of both readings
+        rather than a third experiment.
+    """
+
+    neural: LanguageModelScorer
+    ngram: LanguageModelScorer
+    weight_neural: float = 0.5
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.weight_neural <= 1.0:
+            raise ValueError(
+                f"the interpolation weight is a probability and must be in "
+                f"[0, 1], not {self.weight_neural}"
+            )
+
+    def describe(self) -> str:
+        return (
+            f"{self.weight_neural:g} * [{self.neural.describe()}] + "
+            f"{1.0 - self.weight_neural:g} * [{self.ngram.describe()}]"
+        )
+
+    def prepare(self, sequences: Sequence[Tuple[str, ...]]) -> None:
+        """
+        Prepare **both**, with the same sequences.
+
+        The two do entirely different work here -- a sparse read of an
+        ARPA against a batched forward pass -- and both of them need the
+        whole list, so there is nothing to divide between them.
+        """
+        self.neural.prepare(sequences)
+        self.ngram.prepare(sequences)
+
+    def weight(self, words: Sequence[str]) -> float:
+        """
+        The mixture's cost in nats.
+
+        Raises
+        ------
+        KeyError
+            If **either** model cannot price the sequence. Not the
+            cheaper of the two and not the one that can: a mixture is
+            `lambda * P_a + (1 - lambda) * P_b` and a missing term is not
+            zero probability, it is an unknown one -- falling back to the
+            model that answered would price some hypotheses as a mixture
+            and others as a single model, then compare the numbers and
+            pick the smaller, which is a ranking with no meaning. That is
+            `NbestRescorer._best`'s own reasoning one level down.
+            At `lambda` 0 or 1 the mixture *is* a single model, so the
+            other is not consulted and cannot refuse -- which is what
+            makes the ends exactly the single-model lanes.
+        """
+        if self.weight_neural >= 1.0:
+            return self.neural.weight(words)
+        if self.weight_neural <= 0.0:
+            return self.ngram.weight(words)
+        costs = (self.neural.weight(words), self.ngram.weight(words))
+        logs = (math.log(self.weight_neural), math.log1p(-self.weight_neural))
+        # log(w_a * exp(-c_a) + w_b * exp(-c_b)), shifted on the smaller
+        # cost so the larger term is exp(0) and the other is in [0, 1].
+        shift = min(costs)
+        total = sum(
+            math.exp(log_weight - (cost - shift))
+            for log_weight, cost in zip(logs, costs)
+        )
+        return shift - math.log(total)
 
 
 @dataclass

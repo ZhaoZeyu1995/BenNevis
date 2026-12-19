@@ -189,6 +189,8 @@ class TestTheTwoModelsCannotBothBeSet:
                 # own `env` is out of scope exactly where the options are
                 # built, and this is where that shows.
                 "ORACLE": "false",
+                "INTERPOLATE": "",
+                "INTERPOLATE": "",
                 "PATH": "/usr/bin:/bin",
             },
         )
@@ -233,6 +235,8 @@ class TestTheTwoModelsCannotBothBeSet:
                 # own `env` is out of scope exactly where the options are
                 # built, and this is where that shows.
                 "ORACLE": "false",
+                "INTERPOLATE": "",
+                "INTERPOLATE": "",
                 "PATH": "/usr/bin:/bin",
             },
         )

@@ -344,17 +344,37 @@ def rescoring_complaint(args) -> Optional[str]:
     Optional[str]
         The message to fail with, or None if the flags are coherent.
     """
-    if args.rescore_arpa and args.rescore_lm:
+    if args.rescore_arpa and args.rescore_lm and args.interpolate is None:
         # **Alternatives, not an addition.** `NbestRescorer` replaces the
         # graph's own grammar contribution with the new model's, once; two
         # models would mean subtracting one contribution and adding two,
         # which is not any model's score of anything. Interpolating them
-        # would be a third kind of scorer.
+        # *is* the third kind of scorer this names, and `--interpolate`
+        # builds it -- so the refusal now says which flag turns two
+        # models into one rather than refusing the pair outright.
         return (
             "--rescore-arpa and --rescore-lm are alternatives; the n-best "
-            "list is rescored once, and interpolating two models would be "
-            "a third kind of scorer rather than both of these"
+            "list is rescored once, and two models applied twice is not "
+            "any model's score of anything. To use both, pass "
+            "--interpolate LAMBDA, which prices them as one mixed model"
         )
+    if args.interpolate is not None:
+        if not (args.rescore_arpa and args.rescore_lm):
+            # **Both, or it interpolates one model with nothing.** A
+            # lambda with a single model would silently scale that
+            # model's own cost and read as a tuned rescoring, which is
+            # wrong rather than broken -- so it is refused, and the ends
+            # 0 and 1 remain the way to get a single model exactly.
+            return (
+                "--interpolate needs both --rescore-arpa and --rescore-lm: "
+                "it mixes two models into one, and with a single model "
+                "there is nothing to mix it with"
+            )
+        if not 0.0 <= args.interpolate <= 1.0:
+            return (
+                f"--interpolate is a probability weight and must be in "
+                f"[0, 1], not {args.interpolate}"
+            )
     rescoring = args.rescore_arpa or args.rescore_lm
     if not (rescoring or args.oracle):
         return None
@@ -528,6 +548,18 @@ def main(argv=None) -> int:
         "rescoring. Distinct *sequences* rather than paths: under a CTC "
         "topology one sentence is spelled by astronomically many token "
         "paths, so a list of paths would hold one sentence many times",
+    )
+    parser.add_argument(
+        "--interpolate",
+        type=float,
+        default=None,
+        help="price the n-best list against **both** models mixed, as "
+        "lambda * P(neural) + (1 - lambda) * P(n-gram), with this as "
+        "lambda. Requires --rescore-arpa and --rescore-lm together, "
+        "which are otherwise alternatives: one interpolated model is a "
+        "third kind of scorer rather than two models applied twice. "
+        "Untuned, like --lm-scale, and the ends 0 and 1 are exactly the "
+        "two single-model lanes",
     )
     parser.add_argument(
         "--oracle",
@@ -740,12 +772,29 @@ def main(argv=None) -> int:
         # chosen to keep reachable. What crosses the fork is a path and a
         # scale; the 2.2GB model is read once per shard, sparsely, for
         # the hypotheses that shard produced.
+        neural = None
         if args.rescore_lm:
             from BenNevis.lm.neural import load_scorer
 
-            scorer = load_scorer(
+            neural = load_scorer(
                 Path(args.rescore_lm), batch_size=args.rescore_lm_batch
             )
+        if args.interpolate is not None:
+            # **One scorer, not two.** `NbestRescorer` prices each
+            # hypothesis once and subtracts the graph's grammar once, so
+            # the mixture has to *be* a model rather than be applied
+            # beside another. Both halves still prepare themselves in the
+            # shard, which is what keeps a 2.2GB ARPA affordable beside a
+            # batched forward pass.
+            from BenNevis.decode.rescore import InterpolatedScorer
+
+            scorer = InterpolatedScorer(
+                neural=neural,
+                ngram=ArpaScorer(path=Path(args.rescore_arpa)),
+                weight_neural=args.interpolate,
+            )
+        elif neural is not None:
+            scorer = neural
         else:
             scorer = ArpaScorer(path=Path(args.rescore_arpa))
         rescorer = NbestRescorer(

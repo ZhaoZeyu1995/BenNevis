@@ -143,6 +143,20 @@ on:
           a decode-only run with no training variation in it.
         required: false
         default: ""
+      interpolate:
+        description: >-
+          Rescore against both language models mixed into one, as
+          w * P(neural) + (1 - w) * P(n-gram), with this as w in [0, 1].
+          Needs rescore_nn_url, and takes the n-gram from the recipe's own
+          rescore_lm, so it does NOT turn that off the way a plain neural
+          dispatch does. Worth running because the oracle says the 20-best
+          holds 4.05 points of headroom against a reading rescoring moved
+          0.09, and the two models fail differently: an n-gram is sharp on
+          the word pairs it counted and blind past its order, a neural
+          model generalises and is vaguer locally. The ends 0 and 1 are
+          exactly the two single-model lanes.
+        required: false
+        default: ""
       oracle:
         description: >-
           Also measure the n-best list's oracle WER, which is a ceiling
@@ -206,6 +220,7 @@ env:
   # where the recipe's arguments are built.
   RESCORE_NN_URL: ${{ github.event.inputs.rescore_nn_url || '' }}
   ORACLE: ${{ github.event.inputs.oracle || 'false' }}
+  INTERPOLATE: ${{ github.event.inputs.interpolate || '' }}
   #: Where the download lands, as the *container* sees it. The recipe
   #: runs with `-w /workspace/<recipe>`, so a path relative to the runner
   #: would be three directories up from the recipe and fragile; an
@@ -1002,8 +1017,22 @@ jobs:
               # but refused after the graph is built -- so it is turned
               # off here, where it costs nothing.
               if [ -n "${RESCORE_NN_URL}" ]; then
-                opts+=(--rescore_lm "")
+                # **Unless the two are being interpolated**, in which
+                # case the n-gram is wanted: the mixture needs both, and
+                # turning the recipe's `rescore_lm` off here would leave
+                # `interpolate` with one model, which the recipe refuses
+                # -- after stage 0 has fetched the model it then would
+                # not use. So the `--rescore_lm ""` that makes a plain
+                # neural dispatch coherent is exactly what makes an
+                # interpolated one incoherent, and the condition says
+                # which.
+                if [ -z "${INTERPOLATE}" ]; then
+                  opts+=(--rescore_lm "")
+                fi
                 opts+=(--rescore_nn "${RESCORE_NN_PATH}")
+              fi
+              if [ -n "${INTERPOLATE}" ]; then
+                opts+=(--interpolate "${INTERPOLATE}")
               fi
               # **Only when asked, and not silently defaulted on.** It
               # reads `ref.wrd.trn`, so a run that did not ask for it

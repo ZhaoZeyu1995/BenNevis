@@ -111,14 +111,32 @@ class TestTheTagTheGateCanSee:
 
 
 class TestTheTwoAreAlternatives:
-    def test_setting_both_is_refused(self, recipe):
+    def test_setting_both_is_refused_unless_they_are_interpolated(self, recipe):
+        """
+        **This asserted proximity and now asserts the property**, which
+        is the second time that shape has bitten in this file: it
+        required `exit 1` within 400 characters of the guard, and
+        lengthening the refusal's message -- to name the `interpolate`
+        setting that makes the pair coherent -- pushed it past the window
+        while the guard was intact. A test that fails on a correct recipe
+        over a distance that was never its subject.
+
+        The refusal is **conditional** now: two models applied twice is
+        still refused, and two models *mixed into one* is the point of
+        `interpolate`. `tests/recipes/test_nbest_options.py` executes the
+        block and checks what each combination really does, including
+        this refusal's own message.
+        """
         block = commands(recipe)
-        assert '[ -n "${rescore_lm}" ] && [ -n "${rescore_nn}" ]' in block, (
+        guard = '[ -n "${rescore_lm}" ] && [ -n "${rescore_nn}" ]'
+        assert guard in block, (
             "nothing stops a run setting both, which would subtract one "
             "grammar contribution and add two"
         )
-        start = block.index('[ -n "${rescore_lm}" ] && [ -n "${rescore_nn}" ]')
-        assert "exit 1" in block[start : start + 400]
+        assert '[ -z "${interpolate}" ]' in block, (
+            "the pair is refused unconditionally, so interpolating them "
+            "-- the one coherent way to use both -- is unreachable"
+        )
 
     def test_a_missing_checkpoint_is_refused_before_the_decode(self, recipe):
         """
