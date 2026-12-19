@@ -32,6 +32,7 @@ COHERENT = dict(
     rescore_arpa=None,
     rescore_lm=None,
     oracle=False,
+    interpolate=None,
     arpa="data/local/lm/lm_tgmed.arpa.gz",
     nbest=20,
     lattice_beam=8.0,
@@ -209,3 +210,147 @@ class TestTheTwoReadingsShareOneFormatter:
         path = tmp_path / "aw_1.0" / "results.wrd.oracle.txt"
         report(self.counts(), path, "oracle WER")
         assert path.is_file()
+
+
+class TestInterpolationTurnsTwoModelsIntoOne:
+    """
+    The refusal next door is now conditional, and these pin both sides of
+    it: the pair is still refused on its own, and `--interpolate` is what
+    makes it coherent rather than a flag that quietly permits two models
+    applied twice.
+    """
+
+    def both(self, **overrides):
+        settings = dict(rescore_arpa="big.arpa", rescore_lm="lm.pt")
+        settings.update(overrides)
+        return args(**settings)
+
+    def test_the_pair_alone_is_still_refused(self):
+        complaint = rescoring_complaint(self.both())
+        assert complaint is not None
+        assert "alternatives" in complaint
+
+    def test_the_refusal_names_the_flag_that_fixes_it(self):
+        """
+        It used to say interpolating "would be a third kind of scorer",
+        which is true and told the reader nothing to do. That scorer
+        exists, so the message names it -- a refusal that describes an
+        unbuilt thing is a stale comment with a worse blast radius.
+        """
+        complaint = rescoring_complaint(self.both())
+        assert "--interpolate" in complaint
+
+    def test_the_pair_with_a_weight_is_accepted(self):
+        assert rescoring_complaint(self.both(interpolate=0.5)) is None
+
+    @pytest.mark.parametrize("weight", [0.0, 1.0])
+    def test_the_ends_are_accepted_too(self, weight):
+        """
+        They are exactly the single-model lanes, which is what makes a
+        sweep a superset of both existing readings; refusing them would
+        make the sweep's endpoints a different configuration from the
+        readings they are meant to reproduce.
+        """
+        assert rescoring_complaint(self.both(interpolate=weight)) is None
+
+    @pytest.mark.parametrize("weight", [-0.1, 1.1, 2.0])
+    def test_a_weight_outside_zero_to_one_is_refused(self, weight):
+        complaint = rescoring_complaint(self.both(interpolate=weight))
+        assert complaint is not None and "[0, 1]" in complaint
+
+    @pytest.mark.parametrize("single", ["rescore_arpa", "rescore_lm"])
+    def test_it_needs_both_models(self, single):
+        """
+        **Wrong rather than broken, which is why it is refused.** A
+        weight with one model would silently scale nothing -- the class
+        short-circuits to that model at either end and mixes it with an
+        absent one in between -- and the reading would look like a tuned
+        rescoring.
+        """
+        settings = {"rescore_arpa": None, "rescore_lm": None, single: "m"}
+        complaint = rescoring_complaint(args(interpolate=0.5, **settings))
+        assert complaint is not None and "--interpolate" in complaint
+
+    def test_it_still_needs_the_list_and_the_lattice(self):
+        for broken in (dict(nbest=1), dict(lattice_beam=None), dict(search="k2")):
+            assert rescoring_complaint(self.both(interpolate=0.5, **broken)) is not None
+
+
+class TestMainBuildsTheInterpolatedScorer:
+    """
+    **The test the flag tests cannot be.** `rescoring_complaint` can
+    accept `--interpolate` perfectly while `main` builds an `ArpaScorer`
+    and ignores it -- a reading that looks like an interpolated one and
+    is the n-gram lane, which is the fifth time this project would have
+    had a complete, tested replacement that nothing called.
+
+    Parsed rather than searched as text, so reformatting cannot break it,
+    and the import is asserted beside the construction because `main`
+    imports its scorers locally to keep the module cheap.
+    """
+
+    def main_tree(self):
+        import ast
+        from pathlib import Path
+
+        source = (
+            Path(__file__).resolve().parents[2] / "BenNevis" / "run" / "decode_k2.py"
+        )
+        module = ast.parse(source.read_text(encoding="utf-8"))
+        return next(
+            node
+            for node in module.body
+            if isinstance(node, ast.FunctionDef) and node.name == "main"
+        )
+
+    def test_it_constructs_one(self):
+        import ast
+
+        called = {
+            node.func.id
+            for node in ast.walk(self.main_tree())
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+        }
+        assert "InterpolatedScorer" in called, (
+            "main accepts --interpolate and never builds the scorer, so "
+            "the flag is honoured by the argument check alone"
+        )
+
+    def test_the_weight_reaches_it(self):
+        """
+        And not a default: a constructor called without the flag's value
+        would mix at 0.5 whatever was asked for, which is a reading at
+        the wrong weight rather than a failure.
+        """
+        import ast
+
+        call = next(
+            node
+            for node in ast.walk(self.main_tree())
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "InterpolatedScorer"
+        )
+        passed = {kw.arg: ast.unparse(kw.value) for kw in call.keywords}
+        assert passed.get("weight_neural") == "args.interpolate", passed
+        # Both models, and the right way round -- swapping them inverts
+        # every weight a sweep would ever report.
+        assert passed.get("neural") == "neural", passed
+        assert "ArpaScorer" in passed.get("ngram", ""), passed
+
+    def test_it_is_guarded_by_the_flag(self):
+        import ast
+
+        guarded = [
+            node
+            for node in ast.walk(self.main_tree())
+            if isinstance(node, ast.If)
+            and "InterpolatedScorer"
+            in {
+                inner.func.id
+                for inner in ast.walk(node)
+                if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name)
+            }
+        ]
+        assert guarded, "the scorer is built unconditionally"
+        assert any("interpolate" in ast.unparse(node.test) for node in guarded)

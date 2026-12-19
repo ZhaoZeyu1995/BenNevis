@@ -1276,6 +1276,72 @@ recorded here for the author rather than taken.
 and nothing used it -- so the oracle would have been a third. It calls
 the function now.
 
+**The two language models can be priced as one now, and the oracle is
+why it was worth building.** `--rescore-arpa` and `--rescore-lm` were
+alternatives, and the refusal said interpolating them "would be a third
+kind of scorer rather than both of these" -- which was right, and is now
+a description of `InterpolatedScorer` rather than a reason not to have
+one. The list has **4.05 points of headroom** against a reading
+rescoring moved 0.09, so there is something to chase; and the two models
+fail differently, which is the standing reason to mix them at all -- an
+n-gram is sharp on the word pairs it has counted and blind past its
+order, a neural model generalises and is vaguer locally.
+**Linear and not log-linear, which is the decision in the class.** The
+mixture is `lambda * P_neural + (1 - lambda) * P_ngram`, so the cost is
+`-log` of that. The cheap alternative is to average the *costs*, which
+is a **geometric** mixture and is not a probability distribution: it
+does not sum to one over sentences, so the quantity added to the
+acoustic cost stops being a log probability and the `lm_scale`
+multiplying it stops meaning what it means everywhere else in this file.
+Linear is also what "an interpolated language model" means in every
+recipe that reports one, so the figure is comparable with the
+literature's and a geometric one is not. A consequence that reads as a
+defect and is the point: a hypothesis has to be rejected by **both**
+models to be rejected, since a sum is at least its largest term.
+**The ends are exactly the single-model lanes.** At 0 and 1 the other
+model is not consulted and so cannot refuse, which is what makes a
+weight sweep a superset of both existing readings rather than a third
+experiment -- and the weight is untuned at the same `lm_scale` default
+and for the same reason, this corpus's only test set being the one every
+reading is taken on.
+**Either model refusing declines the mixture**, which is
+`NbestRescorer._best`'s own reasoning one level down: a missing term is
+an unknown probability rather than a zero one, so falling back to the
+model that answered would price some hypotheses as a mixture and others
+as a single model, then compare the numbers and pick the smaller.
+**The dispatch's one interaction is the `--rescore_lm ""` that makes a
+plain neural run coherent.** The recipe's own default is
+`rescore_lm=tglarge`, so a neural dispatch turns it off or the recipe
+refuses -- and an *interpolated* dispatch needs it, because the n-gram is
+half the mixture. The same line is therefore exactly what would make an
+interpolated run incoherent, and it would fail **after stage 0 had
+fetched a model it then would not use**. The condition says which, and
+`tests/ci/test_interpolation_dispatch.py` executes the block in both
+directions; four mutations fail it.
+**And the tag is `_rsmix` with the weight nowhere in it.** `_rs0.5`
+would put a full stop in a directory name -- which `_rs[^_]+` does admit
+and which reads as a version number -- and a sweep writing one directory
+per weight hands the WER gate whichever sorts last, since
+`decode_outputs` takes the last match. The weight belongs in the log
+line, which is why `describe()` names both models and both weights.
+
+**One claim written into it was wrong in both halves, and measuring it
+is what showed that.** The log-sum-exp shift was justified here as
+preventing underflow, "a sentence of twenty words underflows long before
+the arithmetic matters -- 106 nats is the cost this project has already
+recorded for one", with the naive form returning `inf` for every
+hypothesis equally. Measured: `exp(-106)` is **9.2e-47**, nowhere near
+float64's floor; underflow begins at about **746 nats**; and there the
+naive form **raises** `ValueError: math domain error` rather than
+returning anything at all. So it is not a live failure on this corpus
+and would be loud if it ever became one. The shift is kept because it
+costs one subtraction and makes the function correct for longer
+sentences than this corpus has -- a reason to write it, not a defect it
+repairs -- and **a mutation setting the shift to nought passed every
+other test**, which is how the overstatement was caught. It is pinned
+now by the one property it really has, at 800 nats where the naive form
+cannot answer.
+
 **`--sentences` has a memory ceiling, and it is the encoded corpus
 rather than the text.** The corpus is streamed, but `main` holds what it
 encodes, measured at **272 bytes a sentence** -- a Python list of small

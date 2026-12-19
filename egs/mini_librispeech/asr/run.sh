@@ -139,6 +139,24 @@ rescore_lm=tglarge
 # the order `--lm`, SpecAugment and speed perturbation were all taken in:
 # measure, re-anchor, then change the default.
 rescore_nn=
+# **The weight on the neural model when both are rescoring, which mixes
+# them into one model rather than applying two.** Empty means no
+# interpolation and the two stay alternatives. Set to a probability in
+# [0, 1] with both `rescore_lm` and `rescore_nn` and the n-best list is
+# priced against `w * P(neural) + (1 - w) * P(n-gram)` -- linear and not
+# log-linear, because a geometric mixture is not a probability
+# distribution and the `lm_scale` that multiplies it would stop meaning
+# what it means elsewhere.
+#
+# **Why it is worth the flag: the oracle says the list is not spent.**
+# The 20-best holds 4.05 points of headroom against a reading rescoring
+# moved 0.09, and the two models fail differently -- an n-gram is sharp
+# on the word pairs it counted and blind past its order, a neural model
+# generalises and is vaguer locally. Untuned, like `lm_scale`: this
+# corpus's only test set is the one every reading is taken on. The ends
+# 0 and 1 are exactly the two single-model lanes, so a sweep would be a
+# superset of both readings rather than a third experiment.
+interpolate=
 # **Whether to measure the n-best list's oracle WER as well, which is a
 # ceiling and not a reading.** Rescoring can only ever pick a sequence
 # the list already holds, so the closest candidate to the reference
@@ -636,14 +654,45 @@ if want_stage 10; then
                     # is what keeps that unreachable.
                     rs_opt=""
                     rs_tag=""
-                    if [ -n "${rescore_lm}" ] && [ -n "${rescore_nn}" ]; then
+                    if [ -n "${rescore_lm}" ] && [ -n "${rescore_nn}" ] \
+                        && [ -z "${interpolate}" ]; then
                         echo "$0: rescore_lm and rescore_nn are alternatives:" \
-                            "the n-best list is rescored once, and" \
-                            "interpolating two models would be a third kind" \
-                            "of scorer rather than both of these" 1>&2
+                            "the n-best list is rescored once, and two" \
+                            "models applied twice is not any model's score" \
+                            "of anything. To use both, set interpolate to a" \
+                            "weight in [0, 1], which prices them as one" \
+                            "mixed model" 1>&2
                         exit 1
                     fi
-                    if [ -n "${rescore_lm}" ]; then
+                    if [ -n "${interpolate}" ]; then
+                        if [ -z "${rescore_lm}" ] || [ -z "${rescore_nn}" ]; then
+                            echo "$0: interpolate needs both rescore_lm and" \
+                                "rescore_nn: it mixes two models into one," \
+                                "and with a single model there is nothing" \
+                                "to mix it with" 1>&2
+                            exit 1
+                        fi
+                        if [ ! -f "${rescore_nn}" ]; then
+                            echo "$0: ${rescore_nn} does not exist;" \
+                                "discovering that after a twenty-minute" \
+                                "decode is the avoidable half of this" 1>&2
+                            exit 1
+                        fi
+                        rs_opt="--rescore-arpa"
+                        rs_opt="${rs_opt} data/local/lm/lm_${rescore_lm}.arpa.gz"
+                        rs_opt="${rs_opt} --rescore-lm ${rescore_nn}"
+                        rs_opt="${rs_opt} --interpolate ${interpolate}"
+                        # **`_rsmix` and not a weight in the name.** The
+                        # WER gate matches stage 10's tag vocabulary --
+                        # `_cb`, `_as`, `_rs` -- and `_rs0.5` would put a
+                        # full stop in a directory name that the pattern
+                        # `_rs[^_]+` does admit but that reads as a
+                        # version number. A sweep would write one
+                        # directory per weight and the gate takes the
+                        # last sorted, so the weight belongs in the log
+                        # and the ledger rather than in the path.
+                        rs_tag="_rsmix"
+                    elif [ -n "${rescore_lm}" ]; then
                         rs_opt="--rescore-arpa"
                         rs_opt="${rs_opt} data/local/lm/lm_${rescore_lm}.arpa.gz"
                         rs_tag="_rs${rescore_lm}"
