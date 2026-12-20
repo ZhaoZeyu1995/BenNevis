@@ -76,6 +76,7 @@ def flags(**settings) -> list:
         rescore_nn="",
         oracle="false",
         interpolate="",
+        interpolate_level="sentence",
         nbest="20",
         lattice_beam="8",
     )
@@ -192,6 +193,36 @@ class TestInterpolationPassesBothModels:
         # One decode directory for the whole sweep, which is what keeps
         # `decode_outputs` from choosing between several by sort order.
         assert got.count("--interpolate") == 1
+
+    def test_the_mixing_level_is_forwarded(self, tmp_path):
+        """
+        Per-word and sentence-level mixing are different quantities, so
+        a level the recipe accepts and does not pass would report one
+        under the other's name -- and both land in the same range.
+        """
+        got = flags(
+            rescore_lm="tglarge",
+            rescore_nn=self.checkpoint(tmp_path),
+            interpolate="0.5",
+            interpolate_level="word",
+        )
+        assert got[got.index("--interpolate-level") + 1] == "word"
+
+    def test_the_level_tags_the_decode_directory(self, tmp_path):
+        """
+        **So a per-word run and a sentence-level one keep their own
+        figures.** Both write `results.wrd.txt` in their own directory,
+        and one tag for both would have the second overwrite the first
+        -- or, worse, have the WER gate read whichever sorted last.
+        `_rsmixw` is still inside the gate's `_rs[^_]+` vocabulary.
+        """
+        import re
+
+        source = RECIPE.read_text(encoding="utf-8")
+        tags = set(re.findall(r'rs_tag="(_rsmix[a-z]*)"', source))
+        assert tags == {"_rsmix", "_rsmixw"}, tags
+        for tag in tags:
+            assert re.fullmatch(r"_rs[^_]+", tag), tag
 
     def test_a_weight_with_one_model_exits(self, tmp_path):
         with pytest.raises(AssertionError) as raised:

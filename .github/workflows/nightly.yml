@@ -143,6 +143,22 @@ on:
           a decode-only run with no training variation in it.
         required: false
         default: ""
+      interpolate_level:
+        description: >-
+          Whether `interpolate` mixes the two models' SENTENCE
+          probabilities or their per-WORD ones: `sentence` or `word`.
+          Different quantities rather than two settings of one. Per-word
+          is what an interpolated language model means in the literature
+          -- the mixed per-word probabilities multiplied over the
+          sentence, so each model contributes where it is confident --
+          while the sentence-level form was swept over seven weights and
+          is a degenerate selection rule: monotone, no interior optimum,
+          every mixture worse than the neural model alone. Empty takes
+          the recipe's own default, which is `sentence`, because every
+          interpolated reading on record was taken with it. The decode
+          directory is tagged `_rsmix` or `_rsmixw` accordingly.
+        required: false
+        default: ""
       interpolate:
         description: >-
           Rescore against both language models mixed into one, as
@@ -226,6 +242,7 @@ env:
   RESCORE_NN_URL: ${{ github.event.inputs.rescore_nn_url || '' }}
   ORACLE: ${{ github.event.inputs.oracle || 'false' }}
   INTERPOLATE: ${{ github.event.inputs.interpolate || '' }}
+  INTERPOLATE_LEVEL: ${{ github.event.inputs.interpolate_level || '' }}
   #: Where the download lands, as the *container* sees it. The recipe
   #: runs with `-w /workspace/<recipe>`, so a path relative to the runner
   #: would be three directories up from the recipe and fragile; an
@@ -1038,6 +1055,14 @@ jobs:
               fi
               if [ -n "${INTERPOLATE}" ]; then
                 opts+=(--interpolate "${INTERPOLATE}")
+                # **The level only where something is being mixed.** The
+                # recipe's own default is `sentence`, and passing a level
+                # with no weights would be refused by `decode_k2.py` --
+                # correctly, since a run that asked for per-word mixing
+                # and mixed nothing would report a single-model reading.
+                if [ -n "${INTERPOLATE_LEVEL}" ]; then
+                  opts+=(--interpolate_level "${INTERPOLATE_LEVEL}")
+                fi
               fi
               # **Only when asked, and not silently defaulted on.** It
               # reads `ref.wrd.trn`, so a run that did not ask for it

@@ -7,15 +7,17 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2024
 """
 
-import torch
-import os
 import logging
+import os
+from typing import Any, Callable, Dict, List, Optional
+
 import kaldiio
+import torch
 import torchaudio
 from torch.nn.utils.rnn import pad_sequence
-from typing import Callable, Dict, Any, List, Optional
-from BenNevis.utils.data import read_keys, read_dict
+
 from BenNevis.core.lang import Lang
+from BenNevis.utils.data import read_dict, read_keys
 
 
 class Dataset(torch.utils.data.Dataset):

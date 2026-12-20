@@ -8,11 +8,13 @@ Authors:
 """
 
 import logging
+from typing import List, Optional, Tuple, Union
+
 import numpy as np
 import torch
 import torch.nn.functional as F
 from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
-from typing import List, Union, Tuple, Optional
+
 from BenNevis.utils.nets import make_pad_mask
 
 

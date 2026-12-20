@@ -37,15 +37,16 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2024
 """
 
+import logging
 import math
-from typing import Optional, Iterator, List
-import torch
+from typing import Iterator, List, Optional
+
 import numpy as np
-from torch.utils.data import Sampler, Dataset
+import torch
 import torch.distributed as dist
+from torch.utils.data import Dataset, Sampler
 
 from BenNevis.utils.platform import collective_device
-import logging
 
 
 class DistributedDynamicBatchSampler(Sampler[List[int]]):

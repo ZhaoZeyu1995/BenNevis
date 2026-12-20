@@ -33,6 +33,11 @@ COHERENT = dict(
     rescore_lm=None,
     oracle=False,
     interpolate=None,
+    # Present because `rescoring_complaint` reads it, which is the same
+    # rule the dispatch tests' `set -u` environments follow: a flag the
+    # code consults and the fixture omits makes every check here an
+    # AttributeError rather than an assertion.
+    interpolate_level="sentence",
     arpa="data/local/lm/lm_tgmed.arpa.gz",
     nbest=20,
     lattice_beam=8.0,
@@ -415,3 +420,153 @@ class TestMainSweepsTheInterpolationWeights:
         source = ast.unparse(self.main_tree())
         assert "swept[0][1]" in source, "the reading is not the first weight"
         assert "swept[1:]" in source, "the other weights are not written beside"
+
+
+class TestTheMixingLevelReachesTheSweep:
+    """
+    **The flag that changes the quantity rather than a setting of it.**
+    Per-word and sentence-level interpolation are different scores, so a
+    level accepted by the argument check and dropped on the way to
+    `interpolation_sweep` would report one quantity under the other's
+    name -- and both are plausible figures in the same range, which is
+    the failure shape this project pays most for.
+    """
+
+    def main_tree(self):
+        import ast
+        from pathlib import Path
+
+        source = (
+            Path(__file__).resolve().parents[2] / "BenNevis" / "run" / "decode_k2.py"
+        )
+        module = ast.parse(source.read_text(encoding="utf-8"))
+        return next(
+            node
+            for node in module.body
+            if isinstance(node, ast.FunctionDef) and node.name == "main"
+        )
+
+    def test_the_level_is_in_the_sweep_tuple(self):
+        import ast
+
+        tuple_node = next(
+            node.value
+            for node in ast.walk(self.main_tree())
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "sweep"
+                for target in node.targets
+            )
+            and isinstance(node.value, ast.Tuple)
+        )
+        elements = [ast.unparse(node) for node in tuple_node.elts]
+        assert elements[3] == "args.interpolate_level == 'word'", elements
+
+    def test_it_reaches_the_sweep_as_per_word(self):
+        import ast
+
+        call = next(
+            node
+            for node in ast.walk(self.main_tree())
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "interpolation_sweep"
+        )
+        passed = {kw.arg: ast.unparse(kw.value) for kw in call.keywords}
+        assert passed.get("per_word") == "per_word", passed
+
+    def declaration(self):
+        """
+        The `add_argument("--interpolate-level", ...)` call's keywords.
+
+        Read out of `main`, because the parser is built there and there
+        is no builder to call -- the same route every other assertion in
+        this file takes.
+        """
+        import ast
+
+        call = next(
+            node
+            for node in ast.walk(self.main_tree())
+            if isinstance(node, ast.Call)
+            and node.args
+            and isinstance(node.args[0], ast.Constant)
+            and node.args[0].value == "--interpolate-level"
+        )
+        return {
+            kw.arg: ast.literal_eval(kw.value)
+            for kw in call.keywords
+            if kw.arg in ("default", "choices")
+        }
+
+    def test_the_default_is_sentence(self):
+        """
+        Every interpolated reading on record was taken at sentence
+        level, so a default that changed the quantity would re-interpret
+        them. Read off the declaration rather than restated, and paired
+        with the test below so the two cannot drift.
+        """
+        declared = self.declaration()
+        assert declared["default"] == "sentence"
+        assert set(declared["choices"]) == {"sentence", "word"}
+
+    def test_the_declared_default_is_what_sweeps_per_sentence(self):
+        """
+        The other half, and the one that catches the quiet version of
+        this: the tuple above compares against `"word"`, so the declared
+        default has to be a value that comparison makes false. A default
+        of `"word"` would pass every other test here and put every
+        unqualified dispatch in the per-word lane.
+        """
+        import ast
+
+        tuple_node = next(
+            node.value
+            for node in ast.walk(self.main_tree())
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "sweep"
+                for target in node.targets
+            )
+            and isinstance(node.value, ast.Tuple)
+        )
+        compared = ast.unparse(tuple_node.elts[3])
+        assert compared == "args.interpolate_level == 'word'", compared
+        assert self.declaration()["default"] != "word"
+
+
+class TestALevelWithNothingToMix:
+    """
+    **Refused rather than ignored.** A dispatch that asked for per-word
+    mixing and did not ask for mixing at all would decode a single-model
+    lane and report it -- a reading of something other than what was
+    requested, which is this project's "wrong rather than broken" shape.
+    """
+
+    def test_a_level_without_a_weight_is_refused(self):
+        complaint = rescoring_complaint(
+            args(rescore_arpa="big.arpa.gz", interpolate_level="word")
+        )
+        assert complaint is not None
+        assert "nothing is being mixed" in complaint
+
+    def test_the_default_level_alone_is_fine(self):
+        """
+        The control: the level is always present, so refusing on its
+        mere presence would refuse every decode this project runs.
+        """
+        assert rescoring_complaint(args()) is None
+        assert rescoring_complaint(args(rescore_arpa="big.arpa.gz")) is None
+
+    def test_a_level_with_a_weight_is_fine(self):
+        assert (
+            rescoring_complaint(
+                args(
+                    rescore_arpa="big.arpa.gz",
+                    rescore_lm="lm.pt",
+                    interpolate="0.5",
+                    interpolate_level="word",
+                )
+            )
+            is None
+        )

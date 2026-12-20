@@ -39,13 +39,15 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2024
 """
 
-import os
-import k2
-import torch
-import numpy as np
-import kaldiio
-import logging
 import argparse
+import logging
+import os
+
+import k2
+import kaldiio
+import numpy as np
+import torch
+
 from BenNevis.core.lang import Lang
 from BenNevis.decode.decoder import aux_labels_per_arc
 from BenNevis.utils.data import read_dict

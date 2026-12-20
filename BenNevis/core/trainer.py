@@ -10,28 +10,26 @@ Authors:
 """
 
 import contextlib
+import logging
+import math
 import os
 import time
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
+
 import torch
-import math
-from torch.utils.data import DataLoader
-from torch.nn.parallel import DistributedDataParallel as DDP
-from torch.utils.data.distributed import DistributedSampler
 import torch.distributed as dist
-import logging
 import wandb
-from typing import TYPE_CHECKING, List, Dict, Any, Optional
-from tqdm import tqdm
-from torchinfo import summary
 from kaldiio import WriteHelper
 from omegaconf import OmegaConf
+from torch.nn.parallel import DistributedDataParallel as DDP
+from torch.utils.data import DataLoader
+from torch.utils.data.distributed import DistributedSampler
+from torchinfo import summary
+from tqdm import tqdm
+
 from BenNevis.samplers.dynamic import DistributedSyncDynamicBatchSampler
 from BenNevis.utils.memory import MemoryReporter, trim_malloc
-from BenNevis.utils.platform import (
-    link_or_copy,
-    resolve_device,
-    supports_ddp,
-)
+from BenNevis.utils.platform import link_or_copy, resolve_device, supports_ddp
 
 if TYPE_CHECKING:
     # Imported for typing only. BenNevis.core.losses imports k2, and the

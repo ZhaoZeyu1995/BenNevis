@@ -519,6 +519,17 @@ def rescoring_complaint(args) -> Optional[str]:
             interpolation_weights(args.interpolate)
         except ValueError as problem:
             return str(problem)
+    if args.interpolate is None and args.interpolate_level != "sentence":
+        # **Refused rather than ignored.** A dispatch that asked for
+        # per-word mixing and did not ask for mixing at all would decode
+        # the single-model lane and report it, which is a reading of
+        # something other than what was requested -- the "wrong rather
+        # than broken" shape this project keeps paying for.
+        return (
+            "--interpolate-level says how --interpolate mixes and nothing "
+            "is being mixed; pass --interpolate too, or leave the level at "
+            "its default"
+        )
     rescoring = args.rescore_arpa or args.rescore_lm
     if not (rescoring or args.oracle):
         return None
@@ -706,6 +717,21 @@ def main(argv=None) -> int:
         "comma-separated, and are then swept in one decode: the first "
         "is the reading and the rest go beside it as "
         "`results.wrd.mixLAMBDA.txt`, the way --oracle does",
+    )
+    parser.add_argument(
+        "--interpolate-level",
+        choices=("sentence", "word"),
+        default="sentence",
+        help="whether --interpolate mixes the two models' SENTENCE "
+        "probabilities or their per-WORD ones. Two different quantities "
+        "rather than two settings of one: per-word is what an "
+        "interpolated language model means in the literature -- the "
+        "mixed per-word probabilities multiplied over the sentence -- "
+        "while the sentence-level form was swept over seven weights and "
+        "is a degenerate selection rule, monotone with no interior "
+        "optimum. `sentence` is the default because every reading in "
+        "CLAUDE.md was taken with it and a default that changed the "
+        "quantity would re-interpret them",
     )
     parser.add_argument(
         "--oracle",
@@ -947,6 +973,7 @@ def main(argv=None) -> int:
                 interpolation_weights(args.interpolate),
                 neural,
                 ArpaScorer(path=Path(args.rescore_arpa)),
+                args.interpolate_level == "word",
             )
         elif neural is not None:
             scorer = neural
@@ -1023,7 +1050,7 @@ def main(argv=None) -> int:
             # between two of them the weight rather than the run.
             from BenNevis.decode.rescore import interpolation_sweep
 
-            weights, neural_scorer, ngram_scorer = sweep
+            weights, neural_scorer, ngram_scorer, per_word = sweep
             swept = interpolation_sweep(
                 weights,
                 neural=neural_scorer,
@@ -1032,6 +1059,7 @@ def main(argv=None) -> int:
                 lang_dir=lang_dir,
                 alternatives=alternatives,
                 lm_scale=args.lm_scale,
+                per_word=per_word,
             )
             hypotheses = swept[0][1]
         elif rescorer is not None:

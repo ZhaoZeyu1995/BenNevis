@@ -235,6 +235,42 @@ class ArpaModel:
         total += self.logprob(history, EOS)
         return total
 
+    def word_weights(self, sentence: Iterable[str]) -> List[float]:
+        """
+        One FST weight per predicted symbol, rather than their sum.
+
+        **This is what per-word interpolation needs**, and the reason it
+        is a decomposition rather than a second calculation is that
+        `weight` is its sum: `score` already accumulates one
+        `logprob(history, word)` per position, so splitting the
+        accumulation out cannot disagree with the total. A scorer that
+        computed per-word probabilities a second way could drift from
+        the sentence figure every reading in CLAUDE.md was taken with,
+        and nothing would say so.
+
+        Arguments
+        ---------
+        sentence: Iterable[str]
+            The words, without boundaries.
+
+        Returns
+        -------
+        List[float]
+            `len(sentence) + 1` costs in nats: one per word given the
+            words before it, and a last one for `</s>`. The final symbol
+            is a term of its own rather than folded into the last word,
+            because the model it is mixed against predicts an end of its
+            own and the two have to line up position for position.
+        """
+        words = list(sentence)
+        history: Tuple[str, ...] = (BOS,)
+        costs = []
+        for word in words:
+            costs.append(-self.logprob(history, word) * LOG10_TO_NAT)
+            history = history + (word,)
+        costs.append(-self.logprob(history, EOS) * LOG10_TO_NAT)
+        return costs
+
     def weight(self, sentence: Iterable[str]) -> float:
         """
         The same score as an FST weight: a negative natural logarithm.
