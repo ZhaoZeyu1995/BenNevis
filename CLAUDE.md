@@ -1470,6 +1470,60 @@ decoded the same lattices. So the best of these seven choosers recovers
 **0.49 points of an available 4.53**, and the list is no nearer
 exhausted than it was.
 
+**And mixing per word does what mixing sentences could not: it beats
+both models, with an interior optimum.** Run 50665515456 swept the same
+seven weights over the same checkpoint and the same lattices as the
+sentence-level sweep above, with `--interpolate-level word`:
+
+| lambda on the neural model | per word | errors | sub | del | ins | sentence level |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 -- `tglarge` alone | 28.77% | 5,793 | 4,039 | 1,409 | 345 | 28.77% |
+| 0.5 | 28.05% | 5,648 | 3,932 | 1,376 | 340 | 28.62% |
+| 0.7 | 28.10% | 5,659 | 3,927 | 1,385 | 347 | 28.63% |
+| **0.9** | **28.01%** | **5,641** | 3,894 | 1,396 | 351 | 28.57% |
+| 0.95 | 28.09% | 5,656 | 3,904 | 1,400 | 352 | 28.56% |
+| 0.99 | 28.14% | 5,667 | 3,921 | 1,393 | 353 | 28.45% |
+| 1 -- the neural model alone | 28.28% | 5,695 | 3,940 | 1,401 | 354 | 28.28% |
+| the oracle of the same list | 24.24% | 4,882 | 3,394 | 1,215 | 273 | 24.24% |
+
+**The shape is the finding rather than the figure.** The sentence-level
+curve is monotone and its best weight is 1 -- not mixing at all. The
+per-word curve **dips in the middle and rises at both ends**: 28.01% at
+0.9 against 28.28% at 1 and 28.77% at 0. So a mixture beats both of its
+components for the first time on this corpus, which is what a blend is
+supposed to do and what a selection rule cannot: a sum of two
+probabilities is at most the larger of them, so a sentence-level mixture
+can never be cheaper than the cheaper model, while a product of mixed
+per-word probabilities can.
+
+**The self-check is exact, and it is what makes the attribution clean.**
+At 0 and 1 the other model is not consulted, so both sweeps must agree
+there -- and they do, to all four counts, 5,793 / 4,039 / 1,409 / 345
+and 5,695 / 3,940 / 1,401 / 354. The oracle is identical too, 24.24%
+over the same 20,285 hypotheses with the same 774 utterances holding a
+better candidate. So the two sweeps share the acoustic model, the
+lattices, the candidate sets and both language models, and differ in the
+**mixing rule and nothing else**. That is a stronger attribution than
+any decoder change in this file has had: no runner, no commit and no
+checkpoint is being held still by argument, because none of them moved.
+Per word beats per sentence at **every interior weight**, by 0.31 to
+0.57 points.
+
+**Three things the figure is not.**
+**The optimum is flat and its location is weakly determined.** 28.01,
+28.05, 28.09 and 28.10 span nine word errors across lambda 0.5 to 0.95,
+so "0.9 is best" is eleven errors over 0.5. The defensible statement is
+that anything in [0.5, 0.95] gives about 28.0 to 28.1% and both ends are
+worse -- not that the weight is 0.9.
+**It is tuned on the only test set this corpus has**, which is the
+standing caveat for `lm_scale` and applies here unchanged.
+**And it is 0.27 points over the best single model**, 0.76 over the
+recipe's own default. Worth having, and worth keeping in proportion: the
+oracle says 4.53 points sit in this list and the best chooser now takes
+0.76 of them, while the oracle itself is six points worse than Kaldi's
+`tri3b` GMM on the same five hours. **The language-model side is now
+behaving correctly and is still the small lever.**
+
 **`--sentences` has a memory ceiling, and it is the encoded corpus
 rather than the text.** The corpus is streamed, but `main` holds what it
 encodes, measured at **272 bytes a sentence** -- a Python list of small

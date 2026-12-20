@@ -634,11 +634,30 @@ class WordInterpolatedScorer(LanguageModelScorer):
     a superset of the two single-model readings for the same reason the
     sentence-level one was.
 
-    **What is not claimed is that this is better.** It is the quantity
-    the literature reports and the sentence-level form is not; whether
-    mixing these two models helps at all on this corpus is a
-    measurement, and the sentence-level sweep is a warning against
-    assuming it.
+    **And it is measured now: it beats both models, where the
+    sentence-level form beat neither.** Seven weights over one n-best
+    list, the same checkpoint and the same lattices as the sentence-level
+    sweep -- **28.01% at lambda 0.9** against 28.28% for the neural model
+    alone and 28.77% for the n-gram alone, and better than the
+    sentence-level mixture at every interior weight by 0.31 to 0.57
+    points. The curve dips in the middle and rises at both ends where
+    the sentence-level one is monotone, which is the blend showing up as
+    a shape rather than as a number.
+    The paragraph here used to read "what is not claimed is that this is
+    better ... whether mixing these two models helps at all on this
+    corpus is a measurement". It was the right caution to write and the
+    measurement has been taken.
+    **The ends are what makes that attribution clean**: at 0 and 1 both
+    sweeps must agree, and they do to all four error counts, so the two
+    differ in the mixing rule and in nothing else -- no runner, no
+    commit and no checkpoint is being held still by argument, because
+    none of them moved.
+    Two things the figure is not. **The optimum is flat**: 28.01, 28.05,
+    28.09 and 28.10 span nine word errors across lambda 0.5 to 0.95, so
+    the defensible claim is that anything in [0.5, 0.95] gives about
+    28.0 to 28.1% rather than that the weight is 0.9. And it is **tuned
+    on the only test set this corpus has**, which is the standing caveat
+    for `lm_scale`.
 
     Attributes
     ----------
