@@ -54,18 +54,37 @@ accum_grad_steps: 1
 # calls is not a replacement" shape, arriving in a config rather than
 # in a call site.
 #
-# **Zero is right for `rnnp.yaml` and wrong for the attention
-# encoders.** The 35.22% reading was taken with no warmup, so changing
-# it would re-anchor the ledger; a transformer or a conformer wants one,
-# because the residual branches are untrained and a large early step
-# moves them together. Pass it per run until a reading argues for a new
-# default.
+# **Zero was right for `rnnp.yaml` and is wrong for the encoder this
+# recipe now trains, and the paragraph here had been left saying
+# otherwise.** It read "the 35.22% reading was taken with no warmup, so
+# changing it would re-anchor the ledger ... pass it per run until a
+# reading argues for a new default" -- which was true when the anchor
+# was the `rnnp` at 35.22%. The default model is `conformer` now and the
+# anchor is a 60-epoch conformer at **28.77%, measured with warmup
+# 500**, so the reasoning is the wrong way round: a reading has argued
+# for a new default, and it is the anchor itself. Until this line said
+# 500, `./run.sh` trained a conformer with **no warmup at all** while
+# every conformer figure on record was taken with 500 -- so the recipe
+# did not reproduce its own ledger entry, which is the measure-then-
+# re-anchor-then-change-the-default order left unfinished at the last
+# step.
 #
-# It counts **updates, not batches**: with `accum_grad_steps: 4` above,
-# 500 updates is 2,000 batches, a little over two epochs here. Keep it
-# inside `ReduceLROnPlateau`'s patience of 4 -- a warmup that outlasts
-# the patience would have the two writing the rate at once.
-warmup_steps: 0
+# **What no warmup costs a conformer is measured.** The first reading of
+# this encoder recorded "the first four epochs barely move -- 4.618,
+# 4.595, 4.583, 4.504 -- and then break to 3.601 at epoch 5, which is
+# the warmup ending": the residual branches are untrained and a large
+# early step moves them together.
+#
+# `rnnp` wants zero and is no longer the default, so an `rnnp` run
+# passes `trainer.warmup_steps=0`. The groups are separate -- a warmup
+# per model would need `model` and `trainer` to know about each other --
+# and no ledger entry depends on `rnnp` any more.
+#
+# It counts **updates, not batches**: at `accum_grad_steps: 1` above and
+# about ten utterances an update, 500 updates is some six epochs here.
+# Keep it inside `ReduceLROnPlateau`'s patience of 4 -- a warmup that
+# outlasts the patience would have the two writing the rate at once.
+warmup_steps: 500
 
 # **SpecAugment, and it is on now because it is the largest single win
 # this recipe has had: 43.43% to 37.76%, one change.**

@@ -188,6 +188,7 @@
     "max_sum_dur": 120.0,
     "accum_grad_steps": 1,
     "amp": true,
+    "warmup_steps": 500,
     "note": "**Re-anchored to the configuration the recipe now trains: a larger batch with mixed precision, at 3.3x the speed.** 60 epochs took 1,474 seconds, 24.6 an epoch, against about 81 for the configuration this replaces at the same two ranks. `max_sum_dur: 120` with `accum_grad_steps: 1` is the same effective batch as its predecessor's 2.5 at four -- about ten utterances an update -- reached in a quarter of the steps, so the model is comparable rather than merely cheaper.\n\n**It is not an improvement in WER and the ledger does not pretend otherwise.** 28.77% against the 28.56% it replaces, which is 41 word errors of 20,138. What makes the change defensible is `spread` below: two runs of *this* configuration scored 28.77% and 30.03%, 1.26 points apart, so the 0.21 that separates it from its predecessor is a fifth of the noise and is not a measurement of anything. The anchor moved because the recipe's default moved; the WER is held to be unchanged within what this corpus can resolve.\n\n**Mixed precision and the batch were taken together because neither is worth much alone.** At the old batch fp16 was worth 1.07x and the encoder's forward was slower; at this one it is worth 1.56x. The pair is 3.3x."
   },
   "other_runs": [

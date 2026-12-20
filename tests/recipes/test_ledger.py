@@ -628,12 +628,21 @@ class TestMiniLibrispeech:
         The grammar's coupling, extended to what the recipe *trains*
         with.
 
-        `max_sum_dur`, `accum_grad_steps` and `amp` decide the model, so
-        a default changed without re-anchoring leaves the gate
-        describing a configuration the recipe does not produce -- the
-        same quiet failure as a grammar changed without re-anchoring,
-        and the one that took the ledger from 30.05% to 28.56% to 28.77%
-        in three deliberate steps rather than by drift.
+        `max_sum_dur`, `accum_grad_steps`, `amp` and `warmup_steps`
+        decide the model, so a default changed without re-anchoring
+        leaves the gate describing a configuration the recipe does not
+        produce -- the same quiet failure as a grammar changed without
+        re-anchoring, and the one that took the ledger from 30.05% to
+        28.56% to 28.77% in three deliberate steps rather than by drift.
+
+        **`warmup_steps` was the one missing from this list and it had
+        already drifted.** The anchor was measured with warmup 500 and
+        the recipe declared 0, so `./run.sh` trained a conformer with no
+        warmup while every conformer figure on record had one -- the
+        recipe not reproducing its own ledger entry, with the figure
+        recorded in the `training` note where nothing compares it. Three
+        settings checked and a fourth left out is how a coupling test
+        comes to pass over the thing that moved.
         """
         import yaml as yaml_module
 
@@ -649,6 +658,7 @@ class TestMiniLibrispeech:
             ("max_sum_dur", data["max_sum_dur"]),
             ("accum_grad_steps", trainer["accum_grad_steps"]),
             ("amp", trainer["amp"]),
+            ("warmup_steps", trainer["warmup_steps"]),
         ):
             assert key in measured, (
                 f"the anchor does not record {key}, so nothing can say "

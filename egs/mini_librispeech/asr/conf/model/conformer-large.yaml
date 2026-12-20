@@ -1,0 +1,80 @@
+# The conformer sized for a WER rather than for a comparison.
+#
+# **`conformer.yaml` is a control, and its own comment says so.** It is
+# "4 blocks at 256, which is 6.74M parameters against the transformer's
+# 6.72M and `rnnp.yaml`'s 5.1M ... the capacity-matched pairing", chosen
+# so that the architecture comparison would be about the architecture.
+# It answered that question -- the conformer beats `rnnp` by 3.60 points
+# -- and then became the default, so the model this recipe trains was
+# sized to make a fair comparison and has **never been asked whether it
+# is big enough**. That is the experiment this file is.
+#
+# **The evidence that it is not big enough is the validation curve, and
+# it is the only direct evidence available.** The 60-epoch run's best
+# validation is epoch **58 of 60** and the 100-epoch run's is epoch **80
+# of 100**: both were still improving when they stopped. A model with
+# enough capacity for five hours of audio turns over well before the
+# end, and neither did -- which is underfitting rather than
+# overfitting, and says capacity before it says data.
+#
+# **The arithmetic that makes this worth doing before anything else.**
+# Against the same `train_clean_5` and the same `dev_clean_2`, Kaldi's
+# `tri3b` GMM scores 18.10% and its chain TDNN 10.6%, where this recipe
+# scores 28.28% rescored. The n-best list's oracle is 24.24%, so
+# **re-ranking is capped four points below where a GMM already is** --
+# every lever on the language-model side is worth under a point and the
+# acoustic model is worth ten to eighteen. That is where the work
+# belongs.
+#
+# **And the GPU budget is almost entirely unspent.** 60 epochs of the
+# fast configuration take **24.6 seconds an epoch**, 25 minutes in
+# total, on the two T4s a free Kaggle session grants -- against a weekly
+# allowance of thirty hours. This configuration is about 4.3x the
+# parameters and so of the order of two hours, which is affordable
+# several times over.
+#
+# Four choices, and only one of them is a variable.
+#
+# **8 blocks at 384 with 6 heads: 29.4M parameters, 4.34x the default.**
+# A large step rather than a small one, deliberately: this corpus's
+# measured **training spread is 1.26 points**, so two sizes a point
+# apart would be two noisy readings. A step this size either clears that
+# or says capacity is not what binds. Width and depth together because
+# they are not substitutes -- depth alone at 8 blocks is 13.1M, 1.94x,
+# which is inside the noise by the same argument.
+#
+# **64 dimensions a head, which is the default's.** 384 over 6 heads is
+# the same head width as 256 over 4, so attention's own arithmetic is
+# unchanged and the step is capacity rather than a differently shaped
+# attention.
+#
+# **Everything else is `conformer.yaml`'s**, and that is the point:
+# `ConvSub2` for the frame rate, `conv_kernel: 15` for 300ms of context
+# at that rate, `conv_norm: layer` because a batch here holds about ten
+# utterances across two ranks, `n_ctx: 1600` from `max_dur: 30`, and
+# dropout 0.1. One variable, so a difference is the capacity.
+#
+# **The dropout is the thing most likely to need changing next**, and it
+# is deliberately not changed here. 29.4M parameters on five hours is
+# 33 parameters a subsampled frame against the default's 7.5, so if this
+# overfits the curve will turn over early and the answer is a
+# regulariser rather than a smaller model -- and on this corpus dropout
+# 0.3 was measured **worse** than 0.1, so the regulariser to reach for is
+# SpecAugment's widths, which are already at the paper's most aggressive
+# published policy. A turnover here would therefore be a finding about
+# the data rather than a knob to turn.
+module: BenNevis.models.conformer
+name: ConformerModel
+kwargs:
+  n_mels: null  # determined by the features at training stage
+  n_ctx: 1600
+  n_state: 384
+  n_head: 6
+  n_layer: 8
+  odim: null  # determined by lang at training stage
+  input_layer: ConvSub2
+  conv_kernel: 15
+  conv_norm: layer
+  dropout: 0.1
+  attention_dropout: 0.1
+  ffn_expansion: 4
