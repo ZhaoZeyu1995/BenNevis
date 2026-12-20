@@ -1303,7 +1303,10 @@ model is not consulted and so cannot refuse, which is what makes a
 weight sweep a superset of both existing readings rather than a third
 experiment -- and the weight is untuned at the same `lm_scale` default
 and for the same reason, this corpus's only test set being the one every
-reading is taken on.
+reading is taken on. **That sweep has been run, it is self-checking on
+exactly this property, and it says the mixture never pays at any
+weight** -- see the sweep entry below, which also corrects the paragraph
+on `_rsmix` further down.
 **Either model refusing declines the mixture**, which is
 `NbestRescorer._best`'s own reasoning one level down: a missing term is
 an unknown probability rather than a zero one, so falling back to the
@@ -1324,6 +1327,15 @@ and which reads as a version number -- and a sweep writing one directory
 per weight hands the WER gate whichever sorts last, since
 `decode_outputs` takes the last match. The weight belongs in the log
 line, which is why `describe()` names both models and both weights.
+**A sweep does not write one directory per weight, and this paragraph
+had been left describing the hazard as though it would.** It was written
+before `interpolation_sweep` existed and reads as a prediction about any
+sweep; the one that exists writes **one** directory and one
+`results.wrd.mix<w>.txt` per weight inside it, so the gate reads
+`results.wrd.txt` and nothing else and there is never a choice by sort
+order. Kept and corrected rather than deleted, because a reader meets
+the stale sentence first and has no reason to doubt it -- this file's
+own rule about the nightly's duplicated `continue-on-error` comment.
 
 **One claim written into it was wrong in both halves, and measuring it
 is what showed that.** The log-sum-exp shift was justified here as
@@ -1341,6 +1353,122 @@ repairs -- and **a mutation setting the shift to nought passed every
 other test**, which is how the overstatement was caught. It is pinned
 now by the one property it really has, at 800 nats where the naive form
 cannot answer.
+
+**And the weight sweep is in: interpolation does not pay at any weight,
+the curve is monotone, and the best mixture is the one that does not
+mix.** Run 50652974712 decoded the fast ep56 checkpoint once and priced
+its 20-best list at seven weights in that one decode, with the oracle
+beside it -- `tglarge` as the n-gram, the 100k-step subword model as the
+neural half, `lm_scale` 1, `nbest` 20, `lattice_beam` 8:
+
+| lambda on the neural model | WER | errors | sub | del | ins | changed |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 -- `tglarge` alone | 28.77% | 5,793 | 4,039 | 1,409 | 345 | 729 |
+| 0.5 | 28.62% | 5,763 | 4,022 | 1,397 | 344 | 737 |
+| 0.7 | 28.63% | 5,765 | 4,017 | 1,403 | 345 | 742 |
+| 0.9 | 28.57% | 5,753 | 4,002 | 1,404 | 347 | 752 |
+| 0.95 | 28.56% | 5,751 | 4,000 | 1,404 | 347 | 754 |
+| 0.99 | 28.45% | 5,729 | 3,981 | 1,400 | 348 | 765 |
+| **1 -- the neural model alone** | **28.28%** | **5,695** | 3,940 | 1,401 | 354 | 840 |
+| the oracle of the same list | 24.24% | 4,882 | 3,394 | 1,215 | 273 | -- |
+
+**Monotone in lambda to within two word errors**, the one inversion
+being 0.5 against 0.7 at 5,763 and 5,765. So there is **no interior
+optimum**: every mixture is worse than the neural model alone, the gain
+is strictly in giving the n-gram less, and the limit of that is not
+consulting it. The hypothesis this sweep was dispatched on -- that
+lambda 0.5 landing between the two single-model readings was the weight
+being wrong and the useful weights were near 1 -- is **confirmed in
+direction and refuted in its conclusion**. The direction was right, 0.99
+beating 0.9 beating 0.7; what it predicted was a maximum somewhere near
+1, and there is none.
+
+**The self-check passed on the end that can be checked exactly, and the
+other end is not a comparison.** At 0 the sweep reproduces the
+`tglarge` reading on all four counts -- 28.77%, 5,793 / 4,039 / 1,409 /
+345 -- and lambda 0.5 reproduces run 50415195526's reading to the digit,
+5,763 / 4,022 / 1,397 / 344, which is what says the sweep machinery
+changed nothing. **Lambda 1 reads 28.28% against the 28.30% on record
+and those are different measurements**, not a 4-error discrepancy: the
+pure-neural run 50236664808 decoded on an **Intel** Xeon 6975P-C and
+priced **20,277** distinct word sequences, where this run and
+50415195526 are both AMD EPYC 7763 and priced **20,284**. A different
+candidate set is not a tighter or looser ranking of one list, so the two
+figures are not comparable to the word -- which is this file's recorded
+cross-vendor residual arriving in the **n-best list** rather than in the
+one-best, and larger there for the obvious reason: a vendor difference
+that flips one word of a one-best can add or remove a *candidate*, and
+every re-ranking downstream then chooses from a different set.
+
+**The mechanism is arithmetic and it is now quantified, which is worth
+more than the table.** The mixture's cost is
+`-log(lambda * e^-c_n + (1 - lambda) * e^-c_g)`, and a log-sum-exp of
+two terms far apart is the smaller of them, so the ranking is
+effectively `min(c_n - log lambda, c_g - log(1 - lambda))`: the neural
+model decides a hypothesis unless the n-gram beats it by more than
+`log((1 - lambda) / lambda)` nats. That handicap is **0 nats at 0.5 and
+4.6 nats at 0.99** -- and 0.99 still gives up 34 word errors to not
+mixing at all, so the two models' sentence costs differ by far more than
+4.6 nats on a great many hypotheses. No weight short of one can equalise
+a pruned 4-gram's sharpness against a 21.5M-parameter model trained on
+2M of 40M sentences.
+**So at sentence level linear interpolation does not blend, it
+selects**, and that is the whole finding. This file already records the
+consequence approvingly -- "a hypothesis has to be rejected by **both**
+models to be rejected, since a sum is at least its largest term" -- as
+"a consequence that reads as a defect and is the point". It is the
+defect. A rule that scores each hypothesis by whichever model likes it
+best **rewards whatever either model is most wrong about**, which is
+exactly the wrong objective for re-ranking a list whose candidates are
+already all plausible.
+
+**And the implementation mixes sentences where the literature mixes
+words, which refutes a justification written into the class.** The
+argument for linear over log-linear was in part that "linear is also
+what 'an interpolated language model' means in every recipe that reports
+one, so the figure is comparable with the literature's". An interpolated
+LM in that sense mixes **per word** --
+`P(w_i | h) = lambda * P_n(w_i | h) + (1 - lambda) * P_g(w_i | h)` --
+and multiplies the mixed per-word probabilities over the sentence, so
+each model contributes where it is confident and the blend accumulates.
+`InterpolatedScorer` mixes the two **sentence** probabilities, which is
+a different quantity and is the one that degenerates into selection. So
+the figures above are *not* comparable with the literature's, and the
+reading to take from them is about sentence-level mixing rather than
+about interpolating these two models at all.
+**That is a decision for the author rather than a defect to fix in
+passing**, and it is reachable: the neural model is subword and the
+n-gram word-level, but a word's subword decomposition is deterministic
+given the tokeniser, so summing the neural model's piece log-probs
+within a word gives a per-word probability to mix against the n-gram's
+back-off-rule one. What it costs is an interface -- both scorers would
+have to expose per-word costs rather than a sentence total, where
+`LanguageModelScorer.weight` returns one number today.
+The other candidate, **log-linear** mixing of the costs, is the thing
+this class refused outright, and the refusal still holds for the reason
+given: `lambda * c_n + (1 - lambda) * c_g` is a geometric mixture, not a
+probability distribution, so the quantity added to the acoustic cost
+stops being a log probability and `lm_scale` stops meaning what it means
+everywhere else in this file. Worth noting that it would **not**
+degenerate the way the linear form does -- an average of costs blends
+where a log-sum-exp selects -- so the two objections point in opposite
+directions, and which matters more is a measurement nobody has taken.
+
+**What the sweep cost is the thing to know before the next one.** Seven
+weights in one decode: the old grammar's arc table was built once
+(4,245,474 arcs over 597,975 states of `tgmed`, 28.4s), the 20,284
+distinct sequences were priced against it once (1.3s), each model
+priced them once, and the seven mixings took **0.5 seconds in total** --
+17:31:59.68 to 17:32:00.07 for all seven rescoring passes. So a weight
+is free and the decode is the whole cost, which is what makes the next
+question a dispatch rather than a project.
+
+**The oracle is unchanged at 24.24%**, identically to run 50415195526 --
+20,285 hypotheses, 774 utterances holding a better candidate, the same
+four counts -- which is the other half of the evidence that the two runs
+decoded the same lattices. So the best of these seven choosers recovers
+**0.49 points of an available 4.53**, and the list is no nearer
+exhausted than it was.
 
 **`--sentences` has a memory ceiling, and it is the encoded corpus
 rather than the text.** The corpus is streamed, but `main` holds what it
