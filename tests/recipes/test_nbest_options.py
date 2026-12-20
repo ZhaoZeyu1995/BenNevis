@@ -173,6 +173,26 @@ class TestInterpolationPassesBothModels:
         )
         assert got[got.index("--interpolate") + 1] == "0.25"
 
+    def test_a_comma_separated_sweep_survives_the_shell(self, tmp_path):
+        """
+        **The one way a list could be lost between the recipe and the
+        decode, and it is a word-splitting question.** `run.sh` builds
+        `rs_opt` as a string and expands it unquoted, so the whole
+        argument has to be one shell word -- a weight list written with
+        spaces would arrive as several arguments and `--interpolate`
+        would take the first, sweeping one weight and reporting it as
+        the reading while the rest became positional arguments.
+        """
+        got = flags(
+            rescore_lm="tglarge",
+            rescore_nn=self.checkpoint(tmp_path),
+            interpolate="0,0.9,0.99,1",
+        )
+        assert got[got.index("--interpolate") + 1] == "0,0.9,0.99,1"
+        # One decode directory for the whole sweep, which is what keeps
+        # `decode_outputs` from choosing between several by sort order.
+        assert got.count("--interpolate") == 1
+
     def test_a_weight_with_one_model_exits(self, tmp_path):
         with pytest.raises(AssertionError) as raised:
             flags(rescore_lm="tglarge", rescore_nn="", interpolate="0.5")

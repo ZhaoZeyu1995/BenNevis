@@ -315,6 +315,151 @@ def write_oracle(alternatives, references, entries, utt2spk, output) -> str:
     )
 
 
+def interpolation_weights(text: str) -> List[float]:
+    """
+    The weights `--interpolate` was given, as floats.
+
+    **One flag for one weight and for a sweep of them**, rather than a
+    second flag beside it: a sweep is the same measurement at several
+    mixing weights and nothing about the decode differs, so two flags
+    would be two spellings of one thing and could be given together.
+    The first weight is the reading -- `hyp.wrd.trn` and
+    `results.wrd.txt` -- and the rest go beside it, which is the oracle
+    lane's arrangement and is what keeps the WER gate reading exactly
+    the figure it would have read.
+
+    **Validated here and nowhere else**, so that `rescoring_complaint`
+    can report the problem with the rest of the n-best flags rather than
+    argparse exiting 2 from a `type=` callable with a message of its
+    own -- and so that `main` can parse the same string again and be
+    certain of getting the same answer.
+
+    Arguments
+    ---------
+    text: str
+        The flag's value: one weight, or several comma-separated.
+
+    Returns
+    -------
+    List[float]
+        The weights, in the order given, which is the order they are
+        reported in.
+
+    Raises
+    ------
+    ValueError
+        If any field is not a number in [0, 1], or if a weight repeats.
+        A repeat is refused rather than deduplicated because two
+        identical weights would decode twice and write one file, and the
+        reader of the log could not tell which had won.
+    """
+    fields = [field.strip() for field in str(text).split(",")]
+    weights: List[float] = []
+    for field_text in fields:
+        if not field_text:
+            raise ValueError(
+                f"--interpolate has an empty weight in {text!r}; the "
+                f"separator is a comma and there is nothing between two of "
+                f"them"
+            )
+        try:
+            weight = float(field_text)
+        except ValueError:
+            raise ValueError(
+                f"--interpolate takes probability weights and {field_text!r} "
+                f"is not a number"
+            ) from None
+        if not 0.0 <= weight <= 1.0:
+            raise ValueError(
+                f"--interpolate is a probability weight and must be in "
+                f"[0, 1], not {weight}"
+            )
+        weights.append(weight)
+    if len(set(weights)) != len(weights):
+        raise ValueError(
+            f"--interpolate repeats a weight in {text!r}: two identical "
+            f"weights decode twice and write one file"
+        )
+    return weights
+
+
+def write_mixture(
+    weight, chosen, counters, references, entries, utt2spk, output
+) -> str:
+    """
+    Write one swept weight's hypotheses and score them, beside the
+    reading.
+
+    **Beside, never instead, which is the oracle lane's arrangement and
+    is taken for the same reason.** A sweep's first weight is the
+    decode's own reading -- `hyp.wrd.trn` and `results.wrd.txt`, the
+    files the WER gate reads -- and every other weight is a second
+    measurement of the same lattices. Writing them into the decode
+    directory's name instead, `_rs0.9` and the rest, would hand
+    `decode_outputs` several directories and it takes whichever sorts
+    last; and a full stop in a directory name is admitted by stage 10's
+    `_rs[^_]+` while reading as a version number. So the weight rides
+    the **file** name, which no gate globs: the nightly's summary table
+    matches `results.wrd.txt` exactly and the artefact collection
+    matches `results.wrd*.txt`, so these are kept and never tabulated as
+    a reading.
+
+    **Lifted out of `main` for the reason `write_oracle` was**: nothing
+    in tiers 1, 1b or 2 reaches an entry point's `main`, and this
+    composes an ordering, a name and a score where getting any of them
+    wrong is quiet rather than loud.
+
+    Arguments
+    ---------
+    weight: float
+        The weight on the neural model, which names the files. Formatted
+        with `%g`, so 0.9 is `mix0.9` and 1 is `mix1`.
+    chosen: Sequence[Tuple[str, List[str]]]
+        What that weight picked, one hypothesis per utterance.
+    counters: Dict[str, int]
+        What that weight's run recorded, for the log line beside the
+        figure -- a weight that declined more utterances than its
+        neighbour is the first thing to look at in a sweep that does not
+        move monotonically.
+    references: Dict[str, List[str]]
+        The reference words per utterance, already read by the caller
+        for the reading beside this one. Passed rather than re-read so
+        that every figure a run reports is scored against one copy.
+    entries: Sequence[Tuple[str, str]]
+        The scp's entries, for the output order.
+    utt2spk: Dict[str, str]
+        The speaker map, for the `.trn` key.
+    output: Path
+        The decode's output directory.
+
+    Returns
+    -------
+    str
+        The line written, without its newline.
+    """
+    from BenNevis.decode.pipeline import write_trn
+    from BenNevis.utils.scoring import read_trn, score
+
+    output = Path(output)
+    tag = f"mix{weight:g}"
+    hypotheses = output / f"hyp.wrd.{tag}.trn"
+    write_trn(in_scp_order(list(chosen), entries), utt2spk, hypotheses)
+    logging.info(
+        "at weight %g: %d of %d utterances rescored, %d changed their words, "
+        "%d held a word a model does not have",
+        weight,
+        counters.get("rescored", 0),
+        counters.get("utterances", 0),
+        counters.get("changed", 0),
+        counters.get("unscorable", 0),
+    )
+    return report(
+        score(references, read_trn(hypotheses)),
+        output / f"results.wrd.{tag}.txt",
+        f"WER at interpolation weight {weight:g}",
+    )
+
+
 def rescoring_complaint(args) -> Optional[str]:
     """
     What is wrong with the n-best flags, or None.
@@ -370,11 +515,10 @@ def rescoring_complaint(args) -> Optional[str]:
                 "it mixes two models into one, and with a single model "
                 "there is nothing to mix it with"
             )
-        if not 0.0 <= args.interpolate <= 1.0:
-            return (
-                f"--interpolate is a probability weight and must be in "
-                f"[0, 1], not {args.interpolate}"
-            )
+        try:
+            interpolation_weights(args.interpolate)
+        except ValueError as problem:
+            return str(problem)
     rescoring = args.rescore_arpa or args.rescore_lm
     if not (rescoring or args.oracle):
         return None
@@ -551,7 +695,6 @@ def main(argv=None) -> int:
     )
     parser.add_argument(
         "--interpolate",
-        type=float,
         default=None,
         help="price the n-best list against **both** models mixed, as "
         "lambda * P(neural) + (1 - lambda) * P(n-gram), with this as "
@@ -559,7 +702,10 @@ def main(argv=None) -> int:
         "which are otherwise alternatives: one interpolated model is a "
         "third kind of scorer rather than two models applied twice. "
         "Untuned, like --lm-scale, and the ends 0 and 1 are exactly the "
-        "two single-model lanes",
+        "two single-model lanes. Several weights may be given, "
+        "comma-separated, and are then swept in one decode: the first "
+        "is the reading and the rest go beside it as "
+        "`results.wrd.mixLAMBDA.txt`, the way --oracle does",
     )
     parser.add_argument(
         "--oracle",
@@ -759,8 +905,13 @@ def main(argv=None) -> int:
     # keeping a list nothing reads, which it does not.
     wants_nbest = bool(args.rescore_arpa or args.rescore_lm or args.oracle)
     alternatives: List[Tuple[str, List[Tuple[float, List[str]]]]] = []
+    # Per interpolation weight, what it chose and what it counted. Empty
+    # unless `--interpolate` was given; one entry for a single weight,
+    # several for a sweep, and the **first** is the reading.
+    swept: List[Tuple[float, List[Tuple[str, List[str]]], dict]] = []
 
     rescorer = None
+    sweep = None
     if args.rescore_arpa or args.rescore_lm:
         from BenNevis.decode.rescore import ArpaScorer, NbestRescorer
 
@@ -786,23 +937,28 @@ def main(argv=None) -> int:
             # beside another. Both halves still prepare themselves in the
             # shard, which is what keeps a 2.2GB ARPA affordable beside a
             # batched forward pass.
-            from BenNevis.decode.rescore import InterpolatedScorer
-
-            scorer = InterpolatedScorer(
-                neural=neural,
-                ngram=ArpaScorer(path=Path(args.rescore_arpa)),
-                weight_neural=args.interpolate,
+            #
+            # **And one weight goes through the sweep too**, rather than
+            # down a path of its own: a sweep of one is the same
+            # measurement, so a second code path for it would be a
+            # second thing to keep correct and the common case would be
+            # the one nothing exercised.
+            sweep = (
+                interpolation_weights(args.interpolate),
+                neural,
+                ArpaScorer(path=Path(args.rescore_arpa)),
             )
         elif neural is not None:
             scorer = neural
         else:
             scorer = ArpaScorer(path=Path(args.rescore_arpa))
-        rescorer = NbestRescorer(
-            scorer=scorer,
-            old_arpa=Path(args.arpa),
-            lang_dir=lang_dir,
-            lm_scale=args.lm_scale,
-        )
+        if sweep is None:
+            rescorer = NbestRescorer(
+                scorer=scorer,
+                old_arpa=Path(args.arpa),
+                lang_dir=lang_dir,
+                lm_scale=args.lm_scale,
+            )
 
     if args.search == "viterbi":
         import gc
@@ -858,7 +1014,27 @@ def main(argv=None) -> int:
             hypotheses = [
                 (uttid, nbest[0][1] if nbest else []) for uttid, nbest in alternatives
             ]
-        if rescorer is not None:
+        if sweep is not None:
+            # **Every weight over one list, in one process.** Nothing a
+            # weight changes is anything either model computes, so the
+            # forward pass, the sparse ARPA read and the old grammar's
+            # weights are paid once between them -- and every weight then
+            # reads the same hypotheses, which is what makes a difference
+            # between two of them the weight rather than the run.
+            from BenNevis.decode.rescore import interpolation_sweep
+
+            weights, neural_scorer, ngram_scorer = sweep
+            swept = interpolation_sweep(
+                weights,
+                neural=neural_scorer,
+                ngram=ngram_scorer,
+                old_arpa=Path(args.arpa),
+                lang_dir=lang_dir,
+                alternatives=alternatives,
+                lm_scale=args.lm_scale,
+            )
+            hypotheses = swept[0][1]
+        elif rescorer is not None:
             # **In the parent, once.** Each shard could have rescored its
             # own hypotheses, and that would read the large model eight
             # times and hold eight slices of it beside eight copies of
@@ -924,6 +1100,14 @@ def main(argv=None) -> int:
         output / "results.wrd.txt",
         "WER",
     )
+
+    # **The first weight is already the reading, so the rest go here.**
+    # `swept[0]` wrote `hyp.wrd.trn` and was scored above; every other
+    # weight is a second reading of the same lattices and goes beside it
+    # under its own name. A sweep of one therefore writes nothing extra,
+    # which is what keeps the single-weight lane exactly what it was.
+    for weight, chosen, counters in swept[1:]:
+        write_mixture(weight, chosen, counters, references, entries, utt2spk, output)
 
     if args.oracle:
         write_oracle(alternatives, references, entries, utt2spk, output)
