@@ -154,7 +154,12 @@ on:
           0.09, and the two models fail differently: an n-gram is sharp on
           the word pairs it counted and blind past its order, a neural
           model generalises and is vaguer locally. The ends 0 and 1 are
-          exactly the two single-model lanes.
+          exactly the two single-model lanes. Several weights may be
+          given, comma-separated, and are then swept in ONE decode: the
+          two models price each hypothesis once between them and the
+          mixing is a log-sum-exp per weight, so a sweep costs what one
+          weight costs. The first weight is the reading and the rest go
+          beside it as results.wrd.mixW.txt, which no gate globs.
         required: false
         default: ""
       oracle:

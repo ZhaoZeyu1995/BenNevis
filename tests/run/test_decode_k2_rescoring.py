@@ -276,7 +276,7 @@ class TestInterpolationTurnsTwoModelsIntoOne:
             assert rescoring_complaint(self.both(interpolate=0.5, **broken)) is not None
 
 
-class TestMainBuildsTheInterpolatedScorer:
+class TestMainSweepsTheInterpolationWeights:
     """
     **The test the flag tests cannot be.** `rescoring_complaint` can
     accept `--interpolate` perfectly while `main` builds an `ArpaScorer`
@@ -284,9 +284,18 @@ class TestMainBuildsTheInterpolatedScorer:
     is the n-gram lane, which is the fifth time this project would have
     had a complete, tested replacement that nothing called.
 
+    **It pinned `InterpolatedScorer`'s construction until the sweep took
+    it over**, and that is a retirement by structure rather than by
+    inconvenience: `main` now hands the weights and the two models to
+    `interpolation_sweep`, which builds one mixture per weight -- so the
+    construction is `tests/decode/test_interpolated_scorer.py`'s to
+    assert and the *wiring* is still this class's. What a sweep adds is
+    a second way to be silently wrong, the models the wrong way round,
+    which inverts every weight it reports while failing nothing.
+
     Parsed rather than searched as text, so reformatting cannot break it,
-    and the import is asserted beside the construction because `main`
-    imports its scorers locally to keep the module cheap.
+    and the import is asserted beside the call because `main` imports its
+    scorers locally to keep the module cheap.
     """
 
     def main_tree(self):
@@ -303,7 +312,28 @@ class TestMainBuildsTheInterpolatedScorer:
             if isinstance(node, ast.FunctionDef) and node.name == "main"
         )
 
-    def test_it_constructs_one(self):
+    def sweep_tuple(self):
+        """
+        The `sweep = (weights, neural, ngram)` assignment.
+
+        A tuple rather than three variables because the three travel
+        together or the lane is incoherent, and because that makes this
+        assertion one node to find.
+        """
+        import ast
+
+        return next(
+            node.value
+            for node in ast.walk(self.main_tree())
+            if isinstance(node, ast.Assign)
+            and any(
+                isinstance(target, ast.Name) and target.id == "sweep"
+                for target in node.targets
+            )
+            and isinstance(node.value, ast.Tuple)
+        )
+
+    def test_it_calls_the_sweep(self):
         import ast
 
         called = {
@@ -311,32 +341,46 @@ class TestMainBuildsTheInterpolatedScorer:
             for node in ast.walk(self.main_tree())
             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
         }
-        assert "InterpolatedScorer" in called, (
-            "main accepts --interpolate and never builds the scorer, so "
-            "the flag is honoured by the argument check alone"
+        assert "interpolation_sweep" in called, (
+            "main accepts --interpolate and never sweeps, so the flag is "
+            "honoured by the argument check alone"
         )
 
-    def test_the_weight_reaches_it(self):
+    def test_the_parsed_weights_reach_it(self):
         """
-        And not a default: a constructor called without the flag's value
-        would mix at 0.5 whatever was asked for, which is a reading at
-        the wrong weight rather than a failure.
+        The *parsed* weights, not the raw string: `interpolation_sweep`
+        iterates what it is given, so a string would be swept one
+        character at a time and `"0.9"` would become four weights, three
+        of which are not numbers.
         """
         import ast
 
+        elements = [ast.unparse(node) for node in self.sweep_tuple().elts]
+        assert elements[0] == "interpolation_weights(args.interpolate)", elements
+
+    def test_the_models_are_the_right_way_round(self):
+        """
+        **The sweep's own way of being wrong rather than broken.**
+        Swapping the two makes every weight report its complement, so a
+        sweep would be a mirror of itself and nothing would fail: the
+        ends would still reproduce two readings on record, just the
+        wrong one each.
+        """
+        import ast
+
+        elements = [ast.unparse(node) for node in self.sweep_tuple().elts]
+        assert elements[1] == "neural", elements
+        assert "ArpaScorer" in elements[2], elements
         call = next(
             node
             for node in ast.walk(self.main_tree())
             if isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
-            and node.func.id == "InterpolatedScorer"
+            and node.func.id == "interpolation_sweep"
         )
         passed = {kw.arg: ast.unparse(kw.value) for kw in call.keywords}
-        assert passed.get("weight_neural") == "args.interpolate", passed
-        # Both models, and the right way round -- swapping them inverts
-        # every weight a sweep would ever report.
-        assert passed.get("neural") == "neural", passed
-        assert "ArpaScorer" in passed.get("ngram", ""), passed
+        assert passed.get("neural") == "neural_scorer", passed
+        assert passed.get("ngram") == "ngram_scorer", passed
 
     def test_it_is_guarded_by_the_flag(self):
         import ast
@@ -345,12 +389,29 @@ class TestMainBuildsTheInterpolatedScorer:
             node
             for node in ast.walk(self.main_tree())
             if isinstance(node, ast.If)
-            and "InterpolatedScorer"
-            in {
-                inner.func.id
+            and any(
+                isinstance(inner, ast.Assign)
+                and any(
+                    isinstance(target, ast.Name) and target.id == "sweep"
+                    for target in inner.targets
+                )
+                and isinstance(inner.value, ast.Tuple)
                 for inner in ast.walk(node)
-                if isinstance(inner, ast.Call) and isinstance(inner.func, ast.Name)
-            }
+            )
         ]
-        assert guarded, "the scorer is built unconditionally"
+        assert guarded, "the sweep is set up unconditionally"
         assert any("interpolate" in ast.unparse(node.test) for node in guarded)
+
+    def test_the_first_weight_is_the_reading(self):
+        """
+        `swept[0]` becomes `hypotheses` and so `hyp.wrd.trn`; the rest
+        are written beside it. Reversed -- `swept[-1]` -- a sweep's
+        reading would be its last weight while the recipe, the log and
+        this file all say the first, and the WER gate would read a
+        figure nobody asked it to.
+        """
+        import ast
+
+        source = ast.unparse(self.main_tree())
+        assert "swept[0][1]" in source, "the reading is not the first weight"
+        assert "swept[1:]" in source, "the other weights are not written beside"

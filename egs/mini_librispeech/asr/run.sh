@@ -154,8 +154,19 @@ rescore_nn=
 # on the word pairs it counted and blind past its order, a neural model
 # generalises and is vaguer locally. Untuned, like `lm_scale`: this
 # corpus's only test set is the one every reading is taken on. The ends
-# 0 and 1 are exactly the two single-model lanes, so a sweep would be a
+# 0 and 1 are exactly the two single-model lanes, so a sweep is a
 # superset of both readings rather than a third experiment.
+#
+# **Several weights, comma-separated, are swept in one decode.** Nothing
+# a weight changes is anything either model computes -- not the forward
+# pass, not the sparse ARPA read, not the old grammar's weights -- so
+# the sweep pays for the pricing once and mixes per weight, and every
+# weight reads the *same* lattices, which is what makes a difference
+# between two of them the weight rather than the run. The first weight
+# is the reading and the rest are written beside it as
+# `results.wrd.mix<w>.txt`, the way the oracle's figure is: one decode
+# directory, one `_rsmix` tag, and no gate reading a figure it was not
+# asked to.
 interpolate=
 # **Whether to measure the n-best list's oracle WER as well, which is a
 # ceiling and not a reading.** Rescoring can only ever pick a sequence
@@ -660,8 +671,9 @@ if want_stage 10; then
                             "the n-best list is rescored once, and two" \
                             "models applied twice is not any model's score" \
                             "of anything. To use both, set interpolate to a" \
-                            "weight in [0, 1], which prices them as one" \
-                            "mixed model" 1>&2
+                            "weight in [0, 1] -- or several, comma-separated," \
+                            "which sweeps them in one decode -- which prices" \
+                            "them as one mixed model" 1>&2
                         exit 1
                     fi
                     if [ -n "${interpolate}" ]; then

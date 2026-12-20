@@ -78,14 +78,16 @@ import math
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Dict, List, Optional, Sequence, Set, Tuple
 
 __all__ = [
     "ArpaScorer",
+    "CachedScorer",
     "InterpolatedScorer",
     "LanguageModelScorer",
     "NbestRescorer",
     "graph_weights",
+    "interpolation_sweep",
 ]
 
 #: What `BenNevis.lm.fst` puts on a back-off arc, and so the label that
@@ -292,6 +294,86 @@ class ArpaScorer(LanguageModelScorer):
 
 
 @dataclass
+class CachedScorer(LanguageModelScorer):
+    """
+    One model's costs, computed once and reused.
+
+    **This exists so that a weight sweep is one measurement rather than
+    several.** A mixture's weight does not change what either model
+    thinks of a hypothesis, so sweeping `lambda` over the same n-best
+    list re-reads a 2.2GB ARPA and re-runs a batched forward pass for
+    answers it already had -- and the forward pass is the expensive half
+    of a rescoring run on a GPU-less runner. With both models wrapped in
+    this, `interpolation_sweep` pays for the pricing once and the mixing
+    per weight, and the mixing is a log-sum-exp over two floats.
+
+    **A repeated `prepare` is a no-op rather than a second read**, which
+    is the whole mechanism: `ArpaScorer.prepare` keeps a sparse slice of
+    the model keyed to the sequences it was given, so calling it again
+    with the same ones would read the file again and arrive at the same
+    numbers. Only sequences this has not already answered are passed on.
+
+    **It prices eagerly, in `prepare`, and that is a change of when
+    rather than of how much.** `NbestRescorer._best` stops at the first
+    hypothesis it cannot price, so a lazy cache would leave some
+    sequences unpriced on the first weight and price them on a later
+    one -- which is the same arithmetic and a log that reads as though
+    the models had changed between weights. A neural scorer's `prepare`
+    already runs the forward pass over every sequence it is given, so
+    eager pricing is a dictionary fill rather than new work.
+
+    Attributes
+    ----------
+    inner: LanguageModelScorer
+        The model whose answers are cached. Its `describe` is this
+        one's, because a log line naming a cache rather than a model
+        would say nothing about what the figure was measured against.
+    costs: Dict[Tuple[str, ...], float]
+        What `inner` charged each sequence, in nats.
+    unscorable: Set[Tuple[str, ...]]
+        The sequences `inner` refused, kept so that the refusal is
+        reproduced on every later weight rather than retried. An
+        utterance declined at one weight and rescored at the next would
+        make the sweep's weights incomparable, which is the one thing a
+        sweep has to get right.
+    """
+
+    inner: LanguageModelScorer
+    costs: Dict[Tuple[str, ...], float] = field(default_factory=dict)
+    unscorable: Set[Tuple[str, ...]] = field(default_factory=set)
+
+    def describe(self) -> str:
+        return self.inner.describe()
+
+    def prepare(self, sequences: Sequence[Tuple[str, ...]]) -> None:
+        fresh = [
+            sequence
+            for sequence in sequences
+            if sequence not in self.costs and sequence not in self.unscorable
+        ]
+        if not fresh:
+            return
+        self.inner.prepare(fresh)
+        for sequence in fresh:
+            try:
+                self.costs[sequence] = self.inner.weight(sequence)
+            except KeyError:
+                self.unscorable.add(sequence)
+
+    def weight(self, words: Sequence[str]) -> float:
+        key = tuple(words)
+        if key in self.unscorable:
+            raise KeyError(f"{self.inner.describe()} cannot price {' '.join(key)!r}")
+        if key not in self.costs:
+            raise RuntimeError(
+                f"CachedScorer.weight was asked for {' '.join(key)!r}, which "
+                f"was not among the sequences it prepared; the cache answers "
+                f"what it was given and does not read the model again"
+            )
+        return self.costs[key]
+
+
+@dataclass
 class InterpolatedScorer(LanguageModelScorer):
     """
     Two models priced as one, interpolated in the probability domain.
@@ -459,6 +541,17 @@ class NbestRescorer:
     counters: Dict[str, int]
         What happened, for the log: how many utterances were rescored,
         how many changed their words, and how many could not be priced.
+    graph_costs: Optional[Dict[Tuple[str, ...], Optional[float]]]
+        The old grammar's weights, if a caller has them already. None
+        means read them, which is what a single rescoring run does. A
+        weight sweep prices the same hypotheses against the same `G` at
+        every weight, and that read is proportional to the *model* --
+        249,532 states for mini-librispeech's 3-gram -- so passing them
+        in is the difference between reading it once and once a weight.
+        Every sequence must be present: a dictionary missing one would
+        make `_best` read it as unpriced and decline the whole
+        utterance, which is a quieter version of the failed-lookup bug
+        the oracle lane already paid for.
     """
 
     scorer: LanguageModelScorer
@@ -466,6 +559,7 @@ class NbestRescorer:
     lang_dir: Path
     lm_scale: float = 1.0
     counters: Dict[str, int] = field(default_factory=dict)
+    graph_costs: Optional[Dict[Tuple[str, ...], Optional[float]]] = None
 
     def __call__(
         self, alternatives: Sequence[Tuple[str, List[Tuple[float, List[str]]]]]
@@ -500,7 +594,18 @@ class NbestRescorer:
             return [
                 (uttid, nbest[0][1] if nbest else []) for uttid, nbest in alternatives
             ]
-        old = graph_weights(self.old_arpa, self.lang_dir, sequences)
+        if self.graph_costs is None:
+            old = graph_weights(self.old_arpa, self.lang_dir, sequences)
+        else:
+            old = self.graph_costs
+            absent = {sequence for sequence in sequences if sequence not in old}
+            if absent:
+                raise KeyError(
+                    f"graph_costs was given but is missing {len(absent)} of "
+                    f"{len(set(sequences))} word sequences, the first being "
+                    f"{' '.join(sorted(absent)[0])!r}; a missing entry reads "
+                    f"as unpriced and would silently decline the utterance"
+                )
         # **Deduplicated before the scorer sees them.** An n-best list
         # holds one sentence many times across utterances -- 20,285
         # hypotheses came to 20,284 distinct sequences on the last run,
@@ -573,3 +678,98 @@ class NbestRescorer:
                 return None
             scored.append((cost - was + self.lm_scale * now, words))
         return min(scored, key=lambda pair: pair[0])[1]
+
+
+def interpolation_sweep(
+    weights: Sequence[float],
+    neural: LanguageModelScorer,
+    ngram: LanguageModelScorer,
+    old_arpa: Path,
+    lang_dir: Path,
+    alternatives: Sequence[Tuple[str, List[Tuple[float, List[str]]]]],
+    lm_scale: float = 1.0,
+) -> List[Tuple[float, List[Tuple[str, List[str]]], Dict[str, int]]]:
+    """
+    Re-rank one n-best list at several interpolation weights.
+
+    **A sweep is one measurement rather than several, and that is the
+    reason this function exists rather than a loop over dispatches.**
+    Nothing a weight changes is anything either model computes: the
+    neural forward pass, the sparse ARPA read and the old grammar's
+    weights all depend on the hypotheses alone, so a sweep over *k*
+    weights done naively pays for them *k* times -- and on this corpus
+    that is *k* forward passes over some twenty thousand sequences on a
+    runner with no GPU. Both models are therefore wrapped in
+    `CachedScorer` and the grammar is priced once, leaving a log-sum-exp
+    over two floats per hypothesis per weight.
+
+    **It also keeps a sweep comparable, which a loop over dispatches
+    cannot.** CLAUDE.md records that the decode of a fixed checkpoint
+    was not reproducible across runs until the dropout defect was fixed,
+    and that a ratio is not attributable until something is held still;
+    here every weight reads the *same* lattices, the same hypotheses and
+    the same two models, so a difference between two weights is the
+    weight. Separate runs would hold none of that still by construction.
+
+    **The ends are the single-model lanes exactly.** At 0 and 1
+    `InterpolatedScorer` does not consult the other model, so a sweep
+    including them reproduces the two readings already on record -- 0
+    the n-gram's and 1 the neural model's -- which makes it
+    self-checking: a sweep whose ends disagree with those readings is
+    measuring something other than the weight.
+
+    Arguments
+    ---------
+    weights: Sequence[float]
+        The weights on the neural model, in the order they are to be
+        reported. Each must be in [0, 1]; a repeat is refused, since two
+        identical weights would decode twice and write one file.
+    neural: LanguageModelScorer
+        The model weighted `lambda`.
+    ngram: LanguageModelScorer
+        The model weighted `1 - lambda`.
+    old_arpa: Path
+        The model the decoding graph was built from, priced once.
+    lang_dir: Path
+        The language directory, for `words.txt`.
+    alternatives: Sequence[Tuple[str, List[Tuple[float, List[str]]]]]
+        Per utterance, its id and its `(cost, words)` list.
+    lm_scale: float
+        What the mixture's weight is multiplied by, as elsewhere.
+
+    Returns
+    -------
+    List[Tuple[float, List[Tuple[str, List[str]]], Dict[str, int]]]
+        Per weight, in the order given: the weight, one hypothesis per
+        utterance in the order the alternatives were given, and the
+        counters that weight's run recorded.
+    """
+    if not weights:
+        raise ValueError("interpolation_sweep needs at least one weight")
+    if len(set(weights)) != len(weights):
+        raise ValueError(
+            f"interpolation_sweep was given a repeated weight in {list(weights)}: "
+            f"two identical weights decode twice and write one file"
+        )
+    cached_neural = CachedScorer(inner=neural)
+    cached_ngram = CachedScorer(inner=ngram)
+    sequences = sorted(
+        {tuple(words) for _, nbest in alternatives for _, words in nbest}
+    )
+    # Priced before the loop and handed to every weight, which is the
+    # read this function exists to do once. Empty only when the decode
+    # found nothing, and `NbestRescorer` handles that itself.
+    graph_costs = graph_weights(old_arpa, lang_dir, sequences) if sequences else {}
+    swept = []
+    for weight in weights:
+        rescorer = NbestRescorer(
+            scorer=InterpolatedScorer(
+                neural=cached_neural, ngram=cached_ngram, weight_neural=weight
+            ),
+            old_arpa=old_arpa,
+            lang_dir=lang_dir,
+            lm_scale=lm_scale,
+            graph_costs=graph_costs,
+        )
+        swept.append((weight, rescorer(alternatives), dict(rescorer.counters)))
+    return swept
