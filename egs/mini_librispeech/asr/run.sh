@@ -168,6 +168,24 @@ rescore_nn=
 # directory, one `_rsmix` tag, and no gate reading a figure it was not
 # asked to.
 interpolate=
+# **Whether `interpolate` mixes the two models' sentence probabilities
+# or their per-word ones, which are different quantities rather than two
+# settings of one.** `word` is what an interpolated language model means
+# in the literature: the per-word probabilities are mixed and the
+# *product* over the sentence is the mixture's score, so each model
+# contributes where it is confident. `sentence` mixes the two sentence
+# probabilities, and a sweep of seven weights showed that to be a
+# degenerate rule -- monotone, no interior optimum, every mixture worse
+# than the neural model alone -- because a log-sum-exp of two far-apart
+# terms is the smaller of them, so it *selects* a model per hypothesis
+# rather than blending two opinions.
+#
+# `sentence` is the default because every interpolated reading on record
+# was taken with it, and the order this project takes is measure,
+# re-anchor, then change the default. The decode directory's tag says
+# which: `_rsmix` for sentence and `_rsmixw` for word, so two runs
+# cannot overwrite each other's figures.
+interpolate_level=sentence
 # **Whether to measure the n-best list's oracle WER as well, which is a
 # ceiling and not a reading.** Rescoring can only ever pick a sequence
 # the list already holds, so the closest candidate to the reference
@@ -694,6 +712,8 @@ if want_stage 10; then
                         rs_opt="${rs_opt} data/local/lm/lm_${rescore_lm}.arpa.gz"
                         rs_opt="${rs_opt} --rescore-lm ${rescore_nn}"
                         rs_opt="${rs_opt} --interpolate ${interpolate}"
+                        rs_opt="${rs_opt} --interpolate-level"
+                        rs_opt="${rs_opt} ${interpolate_level}"
                         # **`_rsmix` and not a weight in the name.** The
                         # WER gate matches stage 10's tag vocabulary --
                         # `_cb`, `_as`, `_rs` -- and `_rs0.5` would put a
@@ -704,6 +724,13 @@ if want_stage 10; then
                         # last sorted, so the weight belongs in the log
                         # and the ledger rather than in the path.
                         rs_tag="_rsmix"
+                        if [ "${interpolate_level}" = "word" ]; then
+                            # Still inside `_rs[^_]+`, which is the tag
+                            # vocabulary the WER gate matches, and
+                            # distinct so a per-word run and a
+                            # sentence-level one keep their own figures.
+                            rs_tag="_rsmixw"
+                        fi
                     elif [ -n "${rescore_lm}" ]; then
                         rs_opt="--rescore-arpa"
                         rs_opt="${rs_opt} data/local/lm/lm_${rescore_lm}.arpa.gz"

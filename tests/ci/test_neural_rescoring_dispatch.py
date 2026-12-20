@@ -190,7 +190,7 @@ class TestTheTwoModelsCannotBothBeSet:
                 # built, and this is where that shows.
                 "ORACLE": "false",
                 "INTERPOLATE": "",
-                "INTERPOLATE": "",
+                "INTERPOLATE_LEVEL": "",
                 "PATH": "/usr/bin:/bin",
             },
         )
@@ -236,7 +236,7 @@ class TestTheTwoModelsCannotBothBeSet:
                 # built, and this is where that shows.
                 "ORACLE": "false",
                 "INTERPOLATE": "",
-                "INTERPOLATE": "",
+                "INTERPOLATE_LEVEL": "",
                 "PATH": "/usr/bin:/bin",
             },
         )

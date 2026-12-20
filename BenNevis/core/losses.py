@@ -6,12 +6,13 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2024
 """
 
+from typing import List, Optional
+
 import k2
 import torch
-from typing import List, Optional
+
 from BenNevis.core.lang import Lang
 from BenNevis.utils.platform import graph_loss_device
-
 
 #: How many distinct `(batch_size, device)` denominator graphs to keep.
 #: Eight covers every batch size mini-librispeech's dynamic sampler

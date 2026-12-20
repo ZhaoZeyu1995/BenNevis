@@ -17,11 +17,12 @@ Authors:
 
 import logging
 import os
+
 import torch
-import torch.nn as nn
-import torchaudio
-import torch.nn.functional as F
 import torch.distributed as dist
+import torch.nn as nn
+import torch.nn.functional as F
+import torchaudio
 
 
 class Wav2Vec2Model(torch.nn.Module):

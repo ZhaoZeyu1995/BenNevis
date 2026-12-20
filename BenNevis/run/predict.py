@@ -29,14 +29,16 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2024
 """
 
-import os
-import torch
-import logging
 import argparse
-from torch.utils.data.distributed import DistributedSampler
+import logging
+import os
+
+import torch
 import torch.distributed as dist
 from omegaconf import OmegaConf
-from BenNevis.core.dataset import Dataset, CollateFunc
+from torch.utils.data.distributed import DistributedSampler
+
+from BenNevis.core.dataset import CollateFunc, Dataset
 from BenNevis.core.trainer import Trainer
 from BenNevis.utils.misc import dynamic_import
 from BenNevis.utils.platform import (
@@ -117,11 +119,7 @@ def main(args):
             # because both files are keyed by utterance, but it was wrong.
             from pathlib import Path
 
-            from BenNevis.utils.merge import (
-                FIRST_FIELD,
-                merge_unique,
-                rank_sorted,
-            )
+            from BenNevis.utils.merge import FIRST_FIELD, merge_unique, rank_sorted
 
             split = Path(args.output_dir) / f"split{world_size}"
             Path(f"{args.output_dir}/ref.wrd.trn").write_text(

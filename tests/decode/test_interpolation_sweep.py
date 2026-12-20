@@ -36,6 +36,7 @@ from BenNevis.decode.rescore import (
     InterpolatedScorer,
     LanguageModelScorer,
     NbestRescorer,
+    WordInterpolatedScorer,
     interpolation_sweep,
 )
 
@@ -318,3 +319,103 @@ class TestTheCache:
         line saying "cache" would say nothing about that.
         """
         assert CachedScorer(inner=Stub(NEURAL, "a 4-gram")).describe() == "a 4-gram"
+
+
+class PerWordStub(Stub):
+    """A stub whose sentence cost is its per-word costs summed."""
+
+    def __init__(self, per_word, name="stub"):
+        super().__init__({tuple(k): sum(v) for k, v in per_word.items()}, name=name)
+        self.per_word = {tuple(k): list(v) for k, v in per_word.items()}
+
+    def word_costs(self, words):
+        key = tuple(words)
+        if key not in self.per_word:
+            raise KeyError(key)
+        return list(self.per_word[key])
+
+
+class TestTheSweepCanMixPerWord:
+    """
+    **The flag's own wiring, end to end through the sweep**, because
+    per-word and sentence-level mixing are different quantities and a
+    `per_word` that reached the sweep and not the scorer would report
+    one under the other's name.
+
+    The fixture is the one from `test_word_interpolation.py`: each model
+    wins one position and both have the same sentence cost, so the two
+    levels are forced apart -- a fixture where one model is better
+    everywhere would have them agree and the test would pass either way.
+    """
+
+    NEURAL = {("A", "B"): [1.0, 9.0, 0.5], ("B", "A"): [9.0, 1.0, 0.5]}
+    NGRAM = {("A", "B"): [9.0, 1.0, 0.5], ("B", "A"): [1.0, 9.0, 0.5]}
+    ALTERNATIVES = [("u1", [(0.0, ["A", "B"]), (0.0, ["B", "A"])])]
+    COSTS = {("A", "B"): 0.0, ("B", "A"): 0.0}
+
+    def swept(self, per_word):
+        with mock.patch(
+            "BenNevis.decode.rescore.graph_weights", return_value=dict(self.COSTS)
+        ):
+            return interpolation_sweep(
+                [0.5],
+                neural=PerWordStub(self.NEURAL, "neural"),
+                ngram=PerWordStub(self.NGRAM, "ngram"),
+                old_arpa="old.arpa",
+                lang_dir="lang",
+                alternatives=self.ALTERNATIVES,
+                per_word=per_word,
+            )
+
+    def test_the_two_levels_price_differently(self):
+        """
+        Both hypotheses have the same cost under either model, so the
+        sentence-level mixture cannot separate them and the per-word one
+        gives both a far cheaper score -- the blend, visible as a
+        number rather than inferred.
+        """
+        per_word_scorer = WordInterpolatedScorer(
+            neural=PerWordStub(self.NEURAL, "neural"),
+            ngram=PerWordStub(self.NGRAM, "ngram"),
+            weight_neural=0.5,
+        )
+        sentence_scorer = InterpolatedScorer(
+            neural=PerWordStub(self.NEURAL, "neural"),
+            ngram=PerWordStub(self.NGRAM, "ngram"),
+            weight_neural=0.5,
+        )
+        words = ["A", "B"]
+        assert per_word_scorer.weight(words) < sentence_scorer.weight(words)
+
+    def test_both_levels_run(self):
+        """
+        And both produce a hypothesis per utterance, which is what a
+        `per_word` dropped on the way to the scorer would also do -- so
+        this is the shape check and the test above is the discrimination.
+        """
+        for per_word in (False, True):
+            swept = self.swept(per_word)
+            assert len(swept) == 1
+            assert len(swept[0][1]) == 1
+            assert swept[0][2]["rescored"] == 1
+
+    def test_the_level_reaches_the_scorer(self):
+        """
+        Counted at the class rather than inferred from a figure: the
+        sweep must build `WordInterpolatedScorer` when asked and
+        `InterpolatedScorer` when not.
+        """
+        built = []
+        real = WordInterpolatedScorer.__init__
+
+        def spy(self, *args, **kwargs):
+            built.append("word")
+            return real(self, *args, **kwargs)
+
+        with mock.patch.object(WordInterpolatedScorer, "__init__", spy):
+            self.swept(True)
+        assert built == ["word"], built
+        built.clear()
+        with mock.patch.object(WordInterpolatedScorer, "__init__", spy):
+            self.swept(False)
+        assert built == [], built

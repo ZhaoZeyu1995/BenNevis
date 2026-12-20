@@ -53,10 +53,9 @@ Authors:
 import logging
 from typing import Optional, Tuple
 
+import k2
 import numpy as np
 import torch
-
-import k2
 
 #: Two odd 64-bit constants for the pair of independent hashes whose sums
 #: identify a state's arc set. **Two rather than one, with the arc count

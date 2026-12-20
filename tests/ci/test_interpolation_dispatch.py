@@ -64,6 +64,7 @@ def run_options(**environment) -> list:
         "RESCORE_NN_PATH": "",
         "ORACLE": "false",
         "INTERPOLATE": "",
+        "INTERPOLATE_LEVEL": "",
         "PATH": "/usr/bin:/bin",
     }
     env.update(environment)
@@ -156,3 +157,69 @@ class TestTheNgramSurvivesAnInterpolatedDispatch:
             "true",
             "",
         ]
+
+
+class TestTheMixingLevelIsDispatchable:
+    """
+    **A flag the recipe accepts and no dispatch can set is a flag no
+    measurement can use**, which is the last link in a chain this project
+    has had break at five levels. Per-word mixing is a different quantity
+    from the sentence-level form, not a setting of it, so a dispatch that
+    cannot ask for it cannot measure it.
+    """
+
+    def test_the_input_exists(self, workflow):
+        key = True if True in workflow else "on"
+        inputs = workflow[key]["workflow_dispatch"]["inputs"]
+        assert "interpolate_level" in inputs
+
+    def test_it_is_empty_by_default(self, workflow):
+        """
+        Empty, not `sentence`: an empty value passes no flag and leaves
+        the recipe's own default in place, so the two cannot disagree
+        about what an unqualified dispatch means.
+        """
+        key = True if True in workflow else "on"
+        got = workflow[key]["workflow_dispatch"]["inputs"]["interpolate_level"]
+        assert got.get("default", "") == ""
+
+    def test_the_environment_carries_it_at_the_workflow_level(self, workflow):
+        assert "INTERPOLATE_LEVEL" in workflow["env"]
+
+    @needs_a_posix_shell
+    def test_a_per_word_dispatch_passes_the_level(self):
+        produced = run_options(
+            RESCORE_NN_URL="https://example.invalid/lm.pt",
+            RESCORE_NN_PATH="/x.pt",
+            INTERPOLATE="0.9",
+            INTERPOLATE_LEVEL="word",
+        )
+        assert produced[produced.index("--interpolate_level") + 1] == "word"
+
+    @needs_a_posix_shell
+    def test_an_empty_level_passes_no_flag(self):
+        """
+        So the recipe's own default decides, rather than this block
+        asserting a copy of it.
+        """
+        produced = run_options(
+            RESCORE_NN_URL="https://example.invalid/lm.pt",
+            RESCORE_NN_PATH="/x.pt",
+            INTERPOLATE="0.9",
+            INTERPOLATE_LEVEL="",
+        )
+        assert "--interpolate_level" not in produced, produced
+
+    @needs_a_posix_shell
+    def test_a_level_without_a_weight_passes_nothing(self):
+        """
+        **The interaction that would otherwise fail after the graph is
+        built.** `decode_k2.py` refuses a level with nothing to mix --
+        correctly, since a run that asked for per-word mixing and mixed
+        nothing would report a single-model reading. The dispatch must
+        not put it in that position, so a level with no weights reaches
+        neither flag.
+        """
+        produced = run_options(INTERPOLATE="", INTERPOLATE_LEVEL="word")
+        assert "--interpolate_level" not in produced, produced
+        assert "--interpolate" not in produced, produced

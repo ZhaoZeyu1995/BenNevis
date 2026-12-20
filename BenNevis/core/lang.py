@@ -46,17 +46,18 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2024
 """
 
-import os
 import logging
+import os
 import warnings
-import k2
-import torch
 from pathlib import Path
 from typing import Dict, List, Tuple
+
+import k2
+import torch
+
 from BenNevis.topos import build as topo_build
 from BenNevis.topos import spec as topo_spec
-from BenNevis.utils.data import read_keys, read_dict
-
+from BenNevis.utils.data import read_dict, read_keys
 
 #: How many compiled numerator graphs to keep, per device.
 #:

@@ -96,6 +96,7 @@ def run_options(**environment) -> list:
         "RESCORE_NN_PATH": "",
         "ORACLE": "false",
         "INTERPOLATE": "",
+        "INTERPOLATE_LEVEL": "",
         "PATH": "/usr/bin:/bin",
     }
     env.update(environment)

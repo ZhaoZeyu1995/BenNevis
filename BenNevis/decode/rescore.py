@@ -86,6 +86,7 @@ __all__ = [
     "InterpolatedScorer",
     "LanguageModelScorer",
     "NbestRescorer",
+    "WordInterpolatedScorer",
     "graph_weights",
     "interpolation_sweep",
 ]
@@ -245,6 +246,43 @@ class LanguageModelScorer:
         """
         raise NotImplementedError
 
+    def word_costs(self, words: Sequence[str]) -> List[float]:
+        """
+        The same cost, one term per predicted symbol.
+
+        **`weight` must be this summed**, and that is a requirement on
+        the implementation rather than a remark: `WordInterpolatedScorer`
+        mixes two models position by position and every reading in
+        CLAUDE.md was taken against `weight`, so a decomposition that
+        does not add up would price a sentence differently from the
+        lane it is being compared with and nothing else would notice.
+        Both implementations here get it by construction -- `ArpaModel`
+        already accumulates one term per position and `sequence_logprobs`
+        is `token_logprobs` summed -- and `tests/decode/` asserts it.
+
+        Returns
+        -------
+        List[float]
+            `len(words) + 1` costs in nats: one per word given the words
+            before it, and a last for the end of the sentence. The end
+            is its own term rather than folded into the final word
+            because two models are lined up position for position and
+            both predict an end of their own.
+
+        Raises
+        ------
+        KeyError
+            If the model cannot price the sequence at all.
+        NotImplementedError
+            If this model has no per-word decomposition, which is not a
+            defect -- a scorer may be usable for sentence-level
+            rescoring and not for per-word interpolation.
+        """
+        raise NotImplementedError(
+            f"{type(self).__name__} has no per-word decomposition, so it "
+            f"cannot be interpolated per word"
+        )
+
 
 @dataclass
 class ArpaScorer(LanguageModelScorer):
@@ -291,6 +329,14 @@ class ArpaScorer(LanguageModelScorer):
                 "read needs to know which n-grams to keep"
             )
         return self._model.weight(words)
+
+    def word_costs(self, words: Sequence[str]) -> List[float]:
+        if self._model is None:
+            raise RuntimeError(
+                "ArpaScorer.word_costs was called before prepare; the sparse "
+                "read needs to know which n-grams to keep"
+            )
+        return self._model.word_weights(words)
 
 
 @dataclass
@@ -341,6 +387,14 @@ class CachedScorer(LanguageModelScorer):
     inner: LanguageModelScorer
     costs: Dict[Tuple[str, ...], float] = field(default_factory=dict)
     unscorable: Set[Tuple[str, ...]] = field(default_factory=set)
+    #: The per-word decomposition, filled **lazily** where `costs` is
+    #: filled eagerly. Two reasons: a scorer need not have one at all,
+    #: so pricing it in `prepare` would turn an optional capability into
+    #: a requirement and break the sentence-level lane for any model
+    #: without it; and nothing asks for it unless a weight sweep is
+    #: per-word, in which case the first weight fills the cache and the
+    #: rest read it, which is the saving either way.
+    word_cost_cache: Dict[Tuple[str, ...], List[float]] = field(default_factory=dict)
 
     def describe(self) -> str:
         return self.inner.describe()
@@ -371,6 +425,21 @@ class CachedScorer(LanguageModelScorer):
                 f"what it was given and does not read the model again"
             )
         return self.costs[key]
+
+    def word_costs(self, words: Sequence[str]) -> List[float]:
+        key = tuple(words)
+        if key in self.unscorable:
+            raise KeyError(f"{self.inner.describe()} cannot price {' '.join(key)!r}")
+        if key not in self.word_cost_cache:
+            if key not in self.costs:
+                raise RuntimeError(
+                    f"CachedScorer.word_costs was asked for "
+                    f"{' '.join(key)!r}, which was not among the sequences "
+                    f"it prepared; the cache answers what it was given and "
+                    f"does not read the model again"
+                )
+            self.word_cost_cache[key] = list(self.inner.word_costs(words))
+        return list(self.word_cost_cache[key])
 
 
 @dataclass
@@ -507,6 +576,162 @@ class InterpolatedScorer(LanguageModelScorer):
             for log_weight, cost in zip(logs, costs)
         )
         return shift - math.log(total)
+
+
+@dataclass
+class WordInterpolatedScorer(LanguageModelScorer):
+    """
+    Two models mixed **per word**, which is what an interpolated
+    language model means.
+
+    **This exists because the sentence-level form was measured and is a
+    degenerate rule.** `InterpolatedScorer` mixes the two *sentence*
+    probabilities, and a sweep of seven weights over one n-best list
+    came out monotone with no interior optimum -- every mixture worse
+    than the neural model alone. The arithmetic says why: a log-sum-exp
+    of two terms far apart is the smaller of them, so that ranking is
+    effectively `min(c_n - log lambda, c_g - log(1 - lambda))` and the
+    mixture *selects* a model per hypothesis rather than blending two
+    opinions. Selecting whichever model likes a hypothesis best rewards
+    whatever either model is most wrong about, which is the wrong
+    objective for re-ranking candidates that are all already plausible.
+
+    **Mixing per word blends instead, and that is a different quantity
+    rather than a tuning of the same one.** The literature's
+    interpolated LM is
+
+        P(w_i | h) = lambda * P_n(w_i | h) + (1 - lambda) * P_g(w_i | h)
+
+    with the sentence probability the **product** of the mixed per-word
+    probabilities. So each model contributes where it is confident, the
+    blend accumulates over positions, and one model being globally
+    sharper no longer decides the whole sentence: it decides the
+    positions where it is sharper. The degeneracy above is precisely
+    what the product prevents, because a model has to win *every*
+    position to win the sentence outright.
+
+    **It is exact on both sides, which is the thing that had to be
+    checked before this was worth building.** The n-gram gives a
+    per-word conditional directly -- `ArpaModel.score` already
+    accumulates one term per position, so `word_weights` is its
+    summand. The neural model is **subword**, which looks like an
+    obstacle and is not: `BpeTokeniser.encode` concatenates
+    `encode_word` over the words, so a word's pieces are a contiguous
+    block and the product of their conditional probabilities *is* that
+    word's probability given the words before it. Nothing is
+    apportioned, smoothed or redistributed.
+
+    **The end of the sentence is its own position.** Both models predict
+    an end -- the n-gram scores `</s>` and the neural model `</s>` after
+    the last piece -- so both decompositions are `len(words) + 1` terms
+    and the last pair is mixed like any other. Folding it into the final
+    word would mix a word against a word-and-an-end.
+
+    **The ends are still exactly the single-model lanes**, and now that
+    is an identity rather than a special case: at 1 the mixture is the
+    neural model's own per-word costs summed, which is its sentence
+    cost by construction, and at 0 the n-gram's. So a per-word sweep is
+    a superset of the two single-model readings for the same reason the
+    sentence-level one was.
+
+    **What is not claimed is that this is better.** It is the quantity
+    the literature reports and the sentence-level form is not; whether
+    mixing these two models helps at all on this corpus is a
+    measurement, and the sentence-level sweep is a warning against
+    assuming it.
+
+    Attributes
+    ----------
+    neural: LanguageModelScorer
+        The model weighted `lambda`. Must implement `word_costs`.
+    ngram: LanguageModelScorer
+        The other one, weighted `1 - lambda`. Likewise.
+    weight_neural: float
+        `lambda`, in [0, 1]. Untuned, like `lm_scale` and for the same
+        reason: this corpus's only test set is the one every reading is
+        taken on.
+    """
+
+    neural: LanguageModelScorer
+    ngram: LanguageModelScorer
+    weight_neural: float = 0.5
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.weight_neural <= 1.0:
+            raise ValueError(
+                f"the interpolation weight is a probability and must be in "
+                f"[0, 1], not {self.weight_neural}"
+            )
+
+    def describe(self) -> str:
+        return (
+            f"{self.weight_neural:g} * [{self.neural.describe()}] + "
+            f"{1.0 - self.weight_neural:g} * [{self.ngram.describe()}], "
+            f"mixed per word"
+        )
+
+    def prepare(self, sequences: Sequence[Tuple[str, ...]]) -> None:
+        self.neural.prepare(sequences)
+        self.ngram.prepare(sequences)
+
+    def word_costs(self, words: Sequence[str]) -> List[float]:
+        """
+        The mixed cost at each position.
+
+        Raises
+        ------
+        KeyError
+            If **either** model cannot price the sequence, for
+            `InterpolatedScorer`'s reason: a missing term is an unknown
+            probability rather than a zero one, and falling back to the
+            model that answered would price some hypotheses as a mixture
+            and others as a single model, then compare the numbers.
+        ValueError
+            If the two decompositions have different lengths, which
+            would mean they disagree about how many symbols the sentence
+            has. Loud, because mixing them position by position after
+            that would pair a word with the wrong word -- quietly, and
+            with a plausible figure out the other end.
+        """
+        if self.weight_neural >= 1.0:
+            return list(self.neural.word_costs(words))
+        if self.weight_neural <= 0.0:
+            return list(self.ngram.word_costs(words))
+        neural = self.neural.word_costs(words)
+        ngram = self.ngram.word_costs(words)
+        if len(neural) != len(ngram):
+            raise ValueError(
+                f"the two models decompose {' '.join(words)!r} into "
+                f"{len(neural)} and {len(ngram)} terms, so they cannot be "
+                f"mixed position by position"
+            )
+        logs = (math.log(self.weight_neural), math.log1p(-self.weight_neural))
+        mixed = []
+        for costs in zip(neural, ngram):
+            # Shifted on the smaller cost, as the sentence-level form
+            # is: the larger term becomes exp(0) and the other is in
+            # [0, 1]. It matters more here, since a *position* can be
+            # arbitrarily expensive under one model and cheap under the
+            # other -- a word the n-gram has never seen is the usual
+            # case -- and the gap at one position is not bounded by the
+            # sentence's own cost.
+            shift = min(costs)
+            total = sum(
+                math.exp(log_weight - (cost - shift))
+                for log_weight, cost in zip(logs, costs)
+            )
+            mixed.append(shift - math.log(total))
+        return mixed
+
+    def weight(self, words: Sequence[str]) -> float:
+        """
+        The mixture's sentence cost: the mixed positions, summed.
+
+        A **product** of mixed per-word probabilities, which is the
+        whole difference from `InterpolatedScorer`'s mixture of two
+        sentence probabilities.
+        """
+        return sum(self.word_costs(words))
 
 
 @dataclass
@@ -688,6 +913,7 @@ def interpolation_sweep(
     lang_dir: Path,
     alternatives: Sequence[Tuple[str, List[Tuple[float, List[str]]]]],
     lm_scale: float = 1.0,
+    per_word: bool = False,
 ) -> List[Tuple[float, List[Tuple[str, List[str]]], Dict[str, int]]]:
     """
     Re-rank one n-best list at several interpolation weights.
@@ -736,6 +962,16 @@ def interpolation_sweep(
         Per utterance, its id and its `(cost, words)` list.
     lm_scale: float
         What the mixture's weight is multiplied by, as elsewhere.
+    per_word: bool
+        Mix per word rather than per sentence -- `WordInterpolatedScorer`
+        rather than `InterpolatedScorer`. **Two different quantities
+        rather than two settings of one**, which is why it is a flag
+        here and a separate class there: the sentence-level form was
+        swept and is a degenerate selection rule, and the per-word form
+        is what the literature's interpolated LM means. False is the
+        sentence-level one, because every reading in CLAUDE.md was taken
+        with it and a default that silently changed the quantity would
+        re-interpret them.
 
     Returns
     -------
@@ -760,10 +996,11 @@ def interpolation_sweep(
     # read this function exists to do once. Empty only when the decode
     # found nothing, and `NbestRescorer` handles that itself.
     graph_costs = graph_weights(old_arpa, lang_dir, sequences) if sequences else {}
+    mixture = WordInterpolatedScorer if per_word else InterpolatedScorer
     swept = []
     for weight in weights:
         rescorer = NbestRescorer(
-            scorer=InterpolatedScorer(
+            scorer=mixture(
                 neural=cached_neural, ngram=cached_ngram, weight_neural=weight
             ),
             old_arpa=old_arpa,

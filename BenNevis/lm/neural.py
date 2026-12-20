@@ -56,7 +56,7 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Optional
+from typing import List, Optional, Tuple
 
 import torch
 from torch import nn
@@ -138,6 +138,50 @@ def encode_for_lm(tokeniser, words) -> list:
     """
     pieces = tokeniser.encode(words)
     return [BOS] + [tokeniser.index[piece] + PIECE_OFFSET for piece in pieces] + [EOS]
+
+
+def encode_for_lm_spans(tokeniser, words) -> Tuple[list, list]:
+    """
+    The same indices, with how many pieces each word contributed.
+
+    **This is what makes per-word interpolation exact rather than an
+    approximation**, and the reason is that `BpeTokeniser.encode` is a
+    flat concatenation of `encode_word` over the words -- so a word's
+    pieces are a *contiguous block*, and the product of their
+    conditional probabilities is exactly that word's probability given
+    the words before it. Nothing is being approximated or
+    redistributed; a subword model has a per-word probability and this
+    says where to find it.
+
+    Arguments
+    ---------
+    tokeniser: BpeTokeniser
+        The tokeniser.
+    words: Sequence[str]
+        The word sequence.
+
+    Returns
+    -------
+    Tuple[List[int], List[int]]
+        The indices as `encode_for_lm` gives them, and one piece count
+        per word, in order. The counts sum to the number of pieces, so
+        `</s>` is not in them -- it is a predicted symbol of its own and
+        the caller gives it its own term.
+
+    Raises
+    ------
+    KeyError
+        If a word holds a character the tokeniser's alphabet does not,
+        exactly as `encode_for_lm` does.
+    """
+    spans = []
+    pieces = []
+    for word in words:
+        encoded = tokeniser.encode_word(word)
+        spans.append(len(encoded))
+        pieces.extend(encoded)
+    tokens = [BOS] + [tokeniser.index[piece] + PIECE_OFFSET for piece in pieces] + [EOS]
+    return tokens, spans
 
 
 class CausalBlock(nn.Module):
@@ -382,6 +426,40 @@ class SubwordLanguageModel(nn.Module):
         torch.Tensor
             `(batch,)` of log probabilities, negative.
         """
+        return self.token_logprobs(tokens, lengths).sum(dim=1)
+
+    def token_logprobs(
+        self,
+        tokens: torch.Tensor,
+        lengths: torch.Tensor,
+    ) -> torch.Tensor:
+        """
+        The log probability of each predicted token, in nats.
+
+        **`sequence_logprobs` is this summed**, which is the whole design
+        rather than a convenience: per-word interpolation needs the
+        sentence cost broken into one term per word, and a decomposition
+        computed separately from the total could drift from the figure
+        every reading in CLAUDE.md was taken with. Here the total is
+        defined as this one's row sum, so they cannot.
+
+        Arguments
+        ---------
+        tokens: torch.Tensor
+            `(batch, time)`, each row `<s>` then the pieces then `</s>`.
+        lengths: torch.Tensor
+            `(batch,)`, how many positions are real, both boundary
+            symbols counted.
+
+        Returns
+        -------
+        torch.Tensor
+            `(batch, time - 1)`, column `t` being the log probability of
+            token `t + 1`, and **nought past each row's own length** --
+            so a row may be summed or sliced without consulting
+            `lengths` again, which is what keeps a batch's answer
+            independent of how it was batched.
+        """
         logits = self(tokens)
         logprobs = torch.log_softmax(logits.float(), dim=-1)
         # Position t predicts token t+1, so the last position predicts
@@ -391,7 +469,7 @@ class SubwordLanguageModel(nn.Module):
         steps = torch.arange(targets.shape[1], device=tokens.device)
         # `lengths - 1` predictions are real: one per token after `<s>`.
         keep = steps.unsqueeze(0) < (lengths - 1).unsqueeze(1)
-        return (picked * keep).sum(dim=1)
+        return picked * keep
 
     @torch.no_grad()
     def sequence_costs(
@@ -482,6 +560,7 @@ class NeuralScorer(LanguageModelScorer):
         self.batch_size = batch_size
         self.name = name
         self._costs: dict = {}
+        self._word_costs: dict = {}
         self._refused: set = set()
 
     def describe(self) -> str:
@@ -500,12 +579,13 @@ class NeuralScorer(LanguageModelScorer):
         self.model.eval()
         self.model.to(self.device)
         self._costs = {}
+        self._word_costs = {}
         self._refused = set()
 
         encoded = []
         for sequence in sequences:
             try:
-                tokens = encode_for_lm(self.tokeniser, sequence)
+                tokens, spans = encode_for_lm_spans(self.tokeniser, sequence)
             except KeyError:
                 # A character outside the alphabet. Recorded rather than
                 # raised here, so one impossible hypothesis does not stop
@@ -520,24 +600,34 @@ class NeuralScorer(LanguageModelScorer):
                 # rescorer would rank it against ones priced whole.
                 self._refused.add(tuple(sequence))
                 continue
-            encoded.append((tuple(sequence), tokens))
+            encoded.append((tuple(sequence), tokens, spans))
 
-        encoded.sort(key=lambda pair: len(pair[1]))
+        encoded.sort(key=lambda triple: len(triple[1]))
         for start in range(0, len(encoded), self.batch_size):
             chunk = encoded[start : start + self.batch_size]
-            width = max(len(tokens) for _, tokens in chunk)
+            width = max(len(tokens) for _, tokens, _ in chunk)
             batch = torch.full(
                 (len(chunk), width), PAD, dtype=torch.long, device=self.device
             )
             lengths = torch.empty(len(chunk), dtype=torch.long, device=self.device)
-            for row, (_, tokens) in enumerate(chunk):
+            for row, (_, tokens, _) in enumerate(chunk):
                 batch[row, : len(tokens)] = torch.tensor(
                     tokens, dtype=torch.long, device=self.device
                 )
                 lengths[row] = len(tokens)
-            costs = self.model.sequence_costs(batch, lengths, eos=EOS, padding=PAD)
-            for (sequence, _), cost in zip(chunk, costs.tolist()):
+            # **The per-token costs, with the sentence cost as their
+            # sum.** `sequence_costs` is `token_logprobs` summed and
+            # negated, so taking the row sum here is that figure rather
+            # than something close to it -- which is what lets the
+            # per-word decomposition be gated against every sentence
+            # reading already on record.
+            with torch.no_grad():
+                per_token = -self.model.token_logprobs(batch, lengths)
+            totals = per_token.sum(dim=1).tolist()
+            per_token = per_token.tolist()
+            for (sequence, _, spans), cost, row in zip(chunk, totals, per_token):
                 self._costs[sequence] = cost
+                self._word_costs[sequence] = _group_by_word(row, spans)
 
         if self._refused:
             logging.info(
@@ -570,6 +660,65 @@ class NeuralScorer(LanguageModelScorer):
                 f"advance and cannot answer for anything else"
             )
         return self._costs[key]
+
+    def word_costs(self, words) -> List[float]:
+        """
+        The prepared cost, one term per word plus `</s>`.
+
+        **Exact rather than apportioned.** A word's pieces are a
+        contiguous block of `encode`'s output, so the product of their
+        conditional probabilities *is* the word's probability given the
+        words before it -- see `encode_for_lm_spans`. The terms sum to
+        `weight`'s answer by construction, since both come from one
+        `token_logprobs` call.
+
+        Raises
+        ------
+        KeyError
+            On the same two conditions `weight` raises on, and for the
+            same reasons.
+        """
+        key = tuple(words)
+        if key in self._refused:
+            raise KeyError(f"{key!r} cannot be priced by {self.name}")
+        if key not in self._word_costs:
+            raise KeyError(
+                f"{key!r} was not given to prepare, so it has no price; "
+                f"a neural scorer batches what it is asked about in "
+                f"advance and cannot answer for anything else"
+            )
+        return list(self._word_costs[key])
+
+
+def _group_by_word(costs: List[float], spans: List[int]) -> List[float]:
+    """
+    Per-token costs as one per word, with `</s>` its own last term.
+
+    Arguments
+    ---------
+    costs: List[float]
+        One row of `token_logprobs`, negated: position `t` is the cost
+        of token `t + 1`, so the pieces come first and `</s>` after
+        them, with nought past the sequence's own length.
+    spans: List[int]
+        How many pieces each word contributed, in order.
+
+    Returns
+    -------
+    List[float]
+        `len(spans) + 1` costs. The last is `</s>`'s alone, because the
+        model it is mixed against predicts an end of its own and the two
+        must line up position for position -- folding it into the final
+        word would mix a word against a word-and-an-end.
+    """
+    grouped = []
+    at = 0
+    for span in spans:
+        grouped.append(sum(costs[at : at + span]))
+        at += span
+    # `at` is now the piece count, and the next position is `</s>`.
+    grouped.append(costs[at])
+    return grouped
 
 
 def load_scorer(

@@ -12,12 +12,13 @@ or a substitution of the word without penalty.
 Authors:
     * Zeyu Zhao (The University of Edinburgh) 2024
 """
-import numpy as np
+import argparse
 import time
 from typing import List
+
+import numpy as np
 from numba import jit
 from numba.typed import List as NumbaList
-import argparse
 
 
 @jit(nopython=True)
