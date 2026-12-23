@@ -1147,6 +1147,7 @@ jobs:
             -e HOME=/tmp \
             -e PYTHONPATH=/workspace \
             -e BENNEVIS_RECIPE="${RECIPE}" \
+            -e BENNEVIS_MODEL="${MODEL}" \
             "$IMAGE" \
             pytest tests/ -v -m kaldi
 
