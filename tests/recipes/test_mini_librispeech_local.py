@@ -715,6 +715,36 @@ class TestDownload:
         # The URL stays last, so the retry flags cannot displace it.
         assert argv[-1].endswith("3-gram.pruned.3e-7.arpa.gz"), argv
 
+    def test_the_retry_waits_long_enough_to_be_worth_having(self):
+        """
+        **The claim beside these flags was wrong by a factor of twelve,
+        and this is what stops that recurring.** It said "five tries 30
+        seconds apart is at most two minutes of waiting"; `--waitretry`
+        ramps from one second, so five tries waited 1 + 2 + 3 + 4 = ten
+        seconds and never reached the ceiling. Measured on the
+        dropout-0.3 dispatch of 23 December, which retried at 17:01:48,
+        :50, :53 and :58 -- ten seconds -- while openslr was down for
+        minutes.
+
+        Asserted as arithmetic over the flags rather than as a restated
+        number, which is the whole point: a comment and a constant kept
+        in step by hand is this repository's most-repeated defect, and
+        here the comment had already drifted.
+        """
+        assert download._retry_seconds() >= 120, download.RETRY_ARGS
+
+    def test_the_wait_is_the_ramp_and_not_the_ceiling(self):
+        """
+        The paired half, so the test above cannot be satisfied by a
+        function that returns the ceiling times the tries. Four tries at
+        a ceiling of 30 is 1 + 2 + 3 = 6 seconds, not 120.
+        """
+        ramped = download._retry_seconds(("--tries=4", "--waitretry=30"))
+        assert ramped == 6, ramped
+        # And the ceiling does bind once the ramp reaches it.
+        capped = download._retry_seconds(("--tries=5", "--waitretry=2"))
+        assert capped == 1 + 2 + 2 + 2, capped
+
     def test_tar_is_not_verbose(self, tmp_path, monkeypatch):
         """
         A verbose extraction of `train-clean-5` is some 1,500 lines of the

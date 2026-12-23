@@ -172,15 +172,61 @@ NEEDED_LM_FILES: Tuple[str, ...] = files_for(("tgsmall",))
 #: **not** here, and must not be -- a part that does not exist should
 #: fail at once rather than five times over.
 #:
-#: Five tries 30 seconds apart is at most two minutes of waiting against
-#: a download measured here at 25 minutes in the bad case, so the
-#: ceiling is small beside what it protects. `--waitretry` ramps to that
-#: ceiling rather than sleeping it each time.
+#: **This said "five tries 30 seconds apart is at most two minutes of
+#: waiting", and it was wrong by a factor of twelve.** `--waitretry`
+#: ramps *from one second*, adding a second per failure up to its
+#: ceiling, so five tries wait 1 + 2 + 3 + 4 = ten seconds and never
+#: reach 30 at all. The sentence even stated the mechanism -- "ramps to
+#: that ceiling rather than sleeping it each time" -- and then totalled
+#: it as though each wait were the ceiling.
+#:
+#: Measured, not reasoned: the dropout-0.3 dispatch of 23 December
+#: retried at 17:01:48, :50, :53 and :58, which is **ten seconds across
+#: four retries**, and openslr was still refusing. So the first version
+#: of this protected against a blip of seconds where the outage it was
+#: written for lasted minutes.
+#:
+#: `RETRY_SECONDS` below computes the real total from these flags, and a
+#: test asserts it clears two minutes -- so the claim cannot drift from
+#: the arithmetic again, which is what happened here.
+#:
+#: **Retrying is a band-aid and the honest fix is not to depend on
+#: openslr per session.** A Kaggle session has no cache, so every
+#: dispatch re-downloads 458MB, and a mirror attached as a dataset would
+#: remove the dependency outright. That is the thing to build; this is
+#: what keeps a transient 503 from costing a queued GPU slot until it
+#: exists.
 RETRY_ARGS: Tuple[str, ...] = (
-    "--tries=5",
+    "--tries=16",
     "--waitretry=30",
     "--retry-on-http-error=503,429,500,502,504",
 )
+
+
+def _retry_seconds(args: Tuple[str, ...] = RETRY_ARGS) -> int:
+    """
+    How long `RETRY_ARGS` really waits, computed from the flags.
+
+    `wget` waits one second after the first failure, two after the
+    second and so on, capped at `--waitretry`. The total is therefore
+    the sum of that ramp over every retry, which is **not** the ceiling
+    times the number of tries -- the mistake this function exists to
+    stop anyone making twice.
+
+    Arguments
+    ---------
+    args: Tuple[str, ...]
+        The flags to read, `RETRY_ARGS` by default.
+
+    Returns
+    -------
+    int
+        Seconds spent waiting across every retry, excluding the
+        requests themselves.
+    """
+    tries = next(int(a.split("=")[1]) for a in args if a.startswith("--tries="))
+    ceiling = next(int(a.split("=")[1]) for a in args if a.startswith("--waitretry="))
+    return sum(min(attempt, ceiling) for attempt in range(1, tries))
 
 
 def _wget(url: str, output: Path) -> bool:
