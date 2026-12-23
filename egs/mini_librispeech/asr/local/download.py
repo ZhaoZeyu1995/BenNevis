@@ -155,9 +155,37 @@ def files_for(suffixes: Iterable[str]) -> Tuple[str, ...]:
 NEEDED_LM_FILES: Tuple[str, ...] = files_for(("tgsmall",))
 
 
+#: What `wget` is told to retry, and why each is listed.
+#:
+#: **`wget` retries a dropped connection by default and a 503 not at
+#: all**, and openslr serves 503 under load: on 23 December it took two
+#: queued Kaggle GPU dispatches down inside a second, before either had
+#: fetched a byte, because stage 0 is the first thing a session runs and
+#: a failed part is fatal. The recipe cannot cache its way out of that --
+#: a Kaggle session has no cache -- so the fetch has to survive a
+#: refusal that the mirror will answer differently a minute later.
+#:
+#: `--retry-on-http-error` is what makes that happen; `--tries` alone
+#: does not, because `wget` treats a 5xx as a final answer. The list is
+#: the transient statuses only: 503 and 429 are "come back later" and
+#: 500, 502 and 504 are a gateway between us and the file. A 404 is
+#: **not** here, and must not be -- a part that does not exist should
+#: fail at once rather than five times over.
+#:
+#: Five tries 30 seconds apart is at most two minutes of waiting against
+#: a download measured here at 25 minutes in the bad case, so the
+#: ceiling is small beside what it protects. `--waitretry` ramps to that
+#: ceiling rather than sleeping it each time.
+RETRY_ARGS: Tuple[str, ...] = (
+    "--tries=5",
+    "--waitretry=30",
+    "--retry-on-http-error=503,429,500,502,504",
+)
+
+
 def _wget(url: str, output: Path) -> bool:
     """
-    Fetch one URL to one path with `wget`.
+    Fetch one URL to one path with `wget`, retrying a transient refusal.
 
     Arguments
     ---------
@@ -172,7 +200,7 @@ def _wget(url: str, output: Path) -> bool:
         Whether `wget` exited zero.
     """
     completed = subprocess.run(
-        ["wget", "--no-check-certificate", "-O", str(output), url],
+        ["wget", "--no-check-certificate", *RETRY_ARGS, "-O", str(output), url],
         check=False,
     )
     return completed.returncode == 0
