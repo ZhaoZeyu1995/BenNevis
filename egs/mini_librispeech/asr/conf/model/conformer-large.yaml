@@ -1,5 +1,12 @@
 # The conformer sized for a WER rather than for a comparison.
 #
+# **Measured: 27.68% and 28.36% over two runs, against 28.77% and 30.03%
+# for `conformer.yaml`**, all rescored with `tglarge`. Unrescored, under
+# `decode-faster`, the two sizes tie at a mean of 31.15%. It overfits after
+# epoch 34 to 39, so the underfitting argument below was wrong about the
+# curve although the larger model did win. See CLAUDE.md. What follows is
+# the reasoning the experiment was dispatched on.
+#
 # **`conformer.yaml` is a control, and its own comment says so.** It is
 # "4 blocks at 256, which is 6.74M parameters against the transformer's
 # 6.72M and `rnnp.yaml`'s 5.1M ... the capacity-matched pairing", chosen
