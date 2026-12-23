@@ -1575,6 +1575,50 @@ reading is 27.03%; the two large runs average 27.48% at that weight.
 **Neither the default model nor the ledger has moved**, because of the
 `decode-faster` readings above.
 
+**The fourth checkpoint's sweep completes the table, and the oracle is
+where the size shows.** Run 51320461129 swept the default model's second
+run, the one checkpoint of the four that had only a `tglarge` reading:
+
+| lambda | 6.74M run 1 | 6.74M run 2 | 29.4M run 1 | 29.4M run 2 |
+| --- | --- | --- | --- | --- |
+| 0 -- `tglarge` | 28.77% | 30.04% | 27.68% | 28.36% |
+| **0.5** | 28.05% | **29.29%** | **27.03%** | **27.93%** |
+| 0.9 | 28.01% | 29.40% | 27.20% | 28.09% |
+| 0.95 | 28.09% | 29.52% | 27.30% | 28.11% |
+| 1 -- the neural model | 28.28% | 29.73% | 27.51% | 28.42% |
+| oracle of the 20-best | 24.24% | 25.22% | 23.25% | 23.96% |
+
+At 0.5 the means are **28.67% and 27.48%, 1.19 points apart**, and 0.5 is
+best or within 0.11 of best on all four. So the interpolation result
+holds on every checkpoint this corpus has.
+**The oracle moves with the model and `decode-faster` does not**, which
+is the one new thing here. The oracle means are 24.73% and **23.61%**,
+1.12 points -- so the larger model's 20-best lists genuinely hold better
+candidates, while its one-best under `tgmed` is no better at all. Our
+rescored gain of 1.19 to 1.38 points is therefore *in the lattice*
+rather than in the chooser, and the thing that would localise it further
+is our own **unrescored** reading of these four checkpoints, which does
+not exist.
+
+**And the ends of a sweep are not bit-identical to the single-model
+lanes, which this file claimed they were.** The entry above says "at 0
+and 1 the other model is not consulted, so both sweeps must agree
+there -- and they do, to all four counts". They agreed on three
+checkpoints and this one is **one word off**: 6,049 errors at lambda 0
+against the 6,048 the ledger records for the same checkpoint under plain
+`tglarge`, on the same AMD EPYC 7763. The cause is summation order, not
+the mixing. `ArpaModel.weight` is `-(sum of base-ten logprobs) * ln(10)`
+and `word_weights` multiplies each term by `ln(10)` separately, so the
+sum of the parts differs from the whole by about 2e-15 -- measured, one
+sequence of six on a hand-built ARPA. A 2e-15 difference flips a word
+only where two hypotheses are within that of each other, which is why it
+showed on the fourth checkpoint and not the first three.
+The honest statement is that the ends are the single-model lanes *in
+arithmetic* and agree to float rounding rather than to the bit. Nothing
+is wrong with the mixing, the self-check is still worth running, and a
+one-word disagreement at an end should be read as this rather than as a
+defect.
+
 **`--sentences` has a memory ceiling, and it is the encoded corpus
 rather than the text.** The corpus is streamed, but `main` holds what it
 encodes, measured at **272 bytes a sentence** -- a Python list of small
