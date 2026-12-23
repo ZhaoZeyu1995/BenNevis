@@ -159,6 +159,58 @@ class TestTheNgramSurvivesAnInterpolatedDispatch:
         ]
 
 
+class TestAnUnrescoredDecodeIsDispatchable:
+    """
+    **The recipe's default is `rescore_lm=tglarge`, so "no rescoring" is
+    not the absence of a flag.** `run.sh` turns rescoring off with an
+    empty `--rescore_lm`, and an empty dispatch input passes no flag at
+    all, which leaves the default in place. Without a sentinel an
+    unrescored reading could not be asked for -- and that reading is the
+    one that would say whether the large conformer's gain survives
+    without a larger grammar.
+    """
+
+    @needs_a_posix_shell
+    def test_none_turns_rescoring_off(self):
+        produced = run_options(RESCORE_LM="none")
+        at = produced.index("--rescore_lm")
+        assert produced[at + 1] == "", produced
+
+    @needs_a_posix_shell
+    def test_empty_leaves_the_recipes_default_alone(self):
+        """
+        The control, and the half that keeps every reading in the ledger
+        reproducible: an unqualified dispatch must still rescore with
+        the recipe's own `tglarge`.
+        """
+        assert "--rescore_lm" not in run_options(RESCORE_LM=""), "the default moved"
+
+    @needs_a_posix_shell
+    def test_a_named_model_is_still_forwarded(self):
+        produced = run_options(RESCORE_LM="tgmed")
+        assert produced[produced.index("--rescore_lm") + 1] == "tgmed", produced
+
+    def test_the_input_documents_what_empty_means(self, workflow):
+        """
+        The description had said empty "rescores nothing", which stopped
+        being true when `tglarge` became the recipe's default -- a reader
+        meets that sentence first and has no reason to doubt it.
+
+        **Asserted as the true claim rather than the absence of the false
+        one**, and the first version of this test is why: it forbade the
+        old wording, and the correction *quotes* that wording while
+        correcting it, so the test failed on the text that fixes the
+        defect. That is this repository's most-repeated test shape -- a
+        scan matching its own explanatory prose -- arriving in a test
+        written to retire a stale sentence. A revert would drop the
+        positive claim, which is what this now looks for.
+        """
+        key = True if True in workflow else "on"
+        text = workflow[key]["workflow_dispatch"]["inputs"]["rescore_lm"]["description"]
+        assert "`none`" in text, text
+        assert "takes the recipe's own default" in text, text
+
+
 class TestTheMixingLevelIsDispatchable:
     """
     **A flag the recipe accepts and no dispatch can set is a flag no
