@@ -52,8 +52,26 @@ on:
         default: ""
       rescore_lm:
         description: >-
-          Rescore stage 10's n-best list against a larger model: tgmed or
-          tglarge. Empty by default, which rescores nothing. This is the
+          Rescore stage 10's n-best list against a larger model: tgmed,
+          tglarge, or `none` for no rescoring at all.
+
+          **Empty takes the recipe's own default, which is tglarge and so
+          rescores.** This said "empty by default, which rescores
+          nothing", which was true until `rescore_lm=tglarge` became the
+          recipe's default and was left saying otherwise -- the stale
+          description this project keeps paying for. `none` is what asks
+          for an unrescored reading, and nothing else can: the recipe
+          takes an empty `--rescore_lm` for that, and an empty input here
+          passes no flag at all.
+
+          An unrescored reading of our own search is the measurement that
+          would localise the large conformer's gain. It is worth 1.19 to
+          1.38 points rescored and 1.12 at the oracle, where
+          `decode-faster` -- unrescored, on its own graph -- sees none of
+          it, so what is not known is whether our *unrescored* one-best
+          moves.
+
+          This is the
           only way tglarge can be used at all -- composing the unpruned
           3-gram into a TLG exceeds a 16GiB runner, while rescoring reads
           only the n-grams the hypotheses ask for and composes nothing.
@@ -1029,7 +1047,16 @@ jobs:
               # reached only the decode would ask for a file nothing
               # downloaded. That is the defect class #208 retired, and
               # the single invocation is what makes it unreachable.
-              if [ -n "${RESCORE_LM}" ]; then
+              # `none` is the sentinel for no rescoring, and it has to
+              # be one: the recipe turns rescoring off with an *empty*
+              # `--rescore_lm`, and an empty input here passes no flag,
+              # which leaves the recipe's own `tglarge` default in place.
+              # So without a sentinel an unrescored decode is not
+              # dispatchable at all. Same shape as `default` for the
+              # closure beam and the acoustic scale.
+              if [ "${RESCORE_LM}" = "none" ]; then
+                opts+=(--rescore_lm "")
+              elif [ -n "${RESCORE_LM}" ]; then
                 opts+=(--rescore_lm "${RESCORE_LM}")
               fi
               # **A neural model turns the n-gram off explicitly**, and
