@@ -1524,6 +1524,57 @@ oracle says 4.53 points sit in this list and the best chooser now takes
 `tri3b` GMM on the same five hours. **The language-model side is now
 behaving correctly and is still the small lever.**
 
+**A 4.34x larger conformer is about a point better once rescored, over
+two runs each, and no better under `decode-faster`.** `conf/model/conformer-large.yaml`
+is 8 blocks at 384 with 6 heads, 29.4M parameters against the default's
+6.74M, with every other setting the recipe's. Two runs of each size on
+two T4s, decoded in CI and rescored with `tglarge`:
+
+| model | run | best epoch | valid loss | WER | sub | del | ins |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 6.74M | 1, the anchor | 56 | 2.2681 | 28.77% | 4,039 | 1,409 | 345 |
+| 6.74M | 2 | 56 | 2.2808 | 30.03% | 4,081 | 1,698 | 269 |
+| **29.4M** | 1 | 34 | 2.2412 | **27.68%** | 4,018 | 1,168 | 389 |
+| **29.4M** | 2 | 39 | 2.2562 | **28.36%** | 4,132 | 1,201 | 378 |
+
+The means are 28.02% and 29.40%, **1.38 points** apart, and both large
+runs beat both small ones. That is evidence and not proof: the worst
+large run beats the best small one by only 0.41 points, and two against
+two separate that cleanly by chance one time in six. The gain is
+deletions, down on both runs, with substitutions level.
+**`decode-faster` sees none of it.** Its unrescored readings of the same
+four checkpoints are 30.6% and 31.7% for the default and 30.7% and 31.6%
+for the large one, a mean of 31.15% each. So the larger model is worth
+something to our lattice and the larger grammar, and nothing measurable
+to a one-best search over `tgmed`. Why is not known. Our own unrescored
+reading of these checkpoints would say whether it is the search or the
+rescoring, and has not been taken.
+The first run was misread from its curve before it was decoded. Its loss
+turned over at epoch 34 and training ended 1.54 nats below validation,
+which was reported as "capacity is not the binding constraint". The model
+does overfit after its best epoch, and `best.pt` is still the better
+model. Decode before concluding.
+
+**And the per-word interpolation result repeats on both.** The same
+sweep as above, on each large checkpoint, runs 50675751001 and
+51209491992:
+
+| lambda on the neural model | 6.74M, run 1 | 29.4M, run 1 | 29.4M, run 2 |
+| --- | --- | --- | --- |
+| 0 -- `tglarge` alone | 28.77% | 27.68% | 28.36% |
+| **0.5** | 28.05% | **27.03%** | **27.93%** |
+| 0.9 | 28.01% | 27.20% | 28.09% |
+| 0.95 | 28.09% | 27.30% | 28.11% |
+| 1 -- the neural model alone | 28.28% | 27.51% | 28.42% |
+| oracle of the 20-best | 24.24% | 23.25% | 23.96% |
+
+Every interior weight beats both ends on all three models. 0.5 is best or
+within 0.04 of it each time, worth 0.4 to 0.7 points over `tglarge`, and
+it is the untuned choice, so it is the weight to use. The best single
+reading is 27.03%; the two large runs average 27.48% at that weight.
+**Neither the default model nor the ledger has moved**, because of the
+`decode-faster` readings above.
+
 **`--sentences` has a memory ceiling, and it is the encoded corpus
 rather than the text.** The corpus is streamed, but `main` holds what it
 encodes, measured at **272 bytes a sentence** -- a Python list of small
