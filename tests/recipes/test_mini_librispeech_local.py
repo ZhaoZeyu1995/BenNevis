@@ -670,6 +670,51 @@ class TestDownload:
             "www.openslr.org/resources/11/3-gram.pruned.3e-7.arpa.gz"
         )
 
+    def test_wget_is_told_to_retry_a_transient_refusal(self, tmp_path, monkeypatch):
+        """
+        **openslr answers 503 under load, and `wget` does not retry a 5xx
+        on its own.** On 23 December that took down two queued Kaggle GPU
+        dispatches inside a second, before either had fetched a byte.
+        `--tries` alone would not have saved them: `wget` treats a 5xx as
+        a final answer unless `--retry-on-http-error` names it.
+
+        Asserted on the argv for the reason the test above gives -- the
+        list is built in Python, so it can be pinned here rather than in
+        the run that pays for it.
+        """
+        seen = {}
+
+        def fake_run(argv, **kwargs):
+            seen["argv"] = argv
+            (tmp_path / "3-gram.pruned.3e-7.arpa.gz").write_bytes(b"")
+
+            class Completed:
+                returncode = 0
+
+            return Completed()
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        download.fetch_lms(
+            tmp_path,
+            "www.openslr.org/resources/11",
+            tmp_path / "lm",
+            ["3-gram.pruned.3e-7.arpa.gz"],
+        )
+        argv = seen["argv"]
+        statuses = next(
+            arg.split("=", 1)[1]
+            for arg in argv
+            if arg.startswith("--retry-on-http-error=")
+        ).split(",")
+        assert "503" in statuses, argv
+        # **A 404 must not be retried.** A part that does not exist
+        # should fail at once, not five times over -- the list is for
+        # "come back later", not for "no such file".
+        assert "404" not in statuses, argv
+        assert any(arg.startswith("--tries=") for arg in argv), argv
+        # The URL stays last, so the retry flags cannot displace it.
+        assert argv[-1].endswith("3-gram.pruned.3e-7.arpa.gz"), argv
+
     def test_tar_is_not_verbose(self, tmp_path, monkeypatch):
         """
         A verbose extraction of `train-clean-5` is some 1,500 lines of the
