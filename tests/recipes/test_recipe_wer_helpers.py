@@ -155,6 +155,75 @@ class TestItFindsTheOutputWhateverItIsTagged:
         assert found == {}
 
 
+class TestItGatesTheModelThatWasDecoded:
+    """
+    Run 50675751001 decoded `conformer-large` and the gate looked in
+    `exp/conformer-ctc`, the ledger's model, so a finished decode was
+    reported as a failure.
+    """
+
+    LEDGER = {"model": "conformer"}
+
+    def test_the_dispatched_model_is_used(self, gate, monkeypatch):
+        monkeypatch.setenv("BENNEVIS_RECIPE", "egs/mini_librispeech/asr")
+        monkeypatch.setenv("BENNEVIS_MODEL", "conformer-large")
+        assert gate.model_for("mini_librispeech", self.LEDGER) == "conformer-large"
+
+    @pytest.mark.parametrize("value", [None, "", " "])
+    def test_no_dispatched_model_means_the_ledgers(self, gate, monkeypatch, value):
+        # The workflow passes an empty string when the input is unset.
+        monkeypatch.setenv("BENNEVIS_RECIPE", "egs/mini_librispeech/asr")
+        monkeypatch.delenv("BENNEVIS_MODEL", raising=False)
+        if value is not None:
+            monkeypatch.setenv("BENNEVIS_MODEL", value)
+        assert gate.model_for("mini_librispeech", self.LEDGER) == "conformer"
+
+    def test_another_corpus_keeps_its_own(self, gate, monkeypatch):
+        monkeypatch.setenv("BENNEVIS_RECIPE", "egs/mini_librispeech/asr")
+        monkeypatch.setenv("BENNEVIS_MODEL", "conformer-large")
+        assert gate.model_for("yesno", {"model": "rnnp"}) == "rnnp"
+
+    def planted(self, gate, monkeypatch, tmp_path, hypothesis):
+        """A finished `conformer-large` decode, and a ledger to gate it."""
+        import json
+
+        experiment = tmp_path / "exp" / "conformer-large-ctc"
+        out = plant(experiment, "dec_k2_dev_clean_2_rsmixw", gate.K2_DECODE_DIR)
+        out.write_text(f"{hypothesis} (s-1)\n", encoding="utf-8")
+        reference = experiment / "pred_dev_clean_2" / "ref.wrd.trn"
+        reference.parent.mkdir(parents=True)
+        reference.write_text("A B C D (s-1)\n", encoding="utf-8")
+        ledger = tmp_path / "ledger.json"
+        entry = {"max_wer": 30.0, "measured_wer": 28.0}
+        ledger.write_text(
+            json.dumps(
+                {
+                    "model": "conformer",
+                    "test_set": "dev_clean_2",
+                    "reference_words": 4,
+                    "topologies": {"ctc": entry},
+                }
+            ),
+            encoding="utf-8",
+        )
+        monkeypatch.setenv("BENNEVIS_RECIPE", "egs/mini_librispeech/asr")
+        monkeypatch.setenv("BENNEVIS_MODEL", "conformer-large")
+        monkeypatch.setattr(gate, "recipe_for", lambda corpus: tmp_path)
+        return ledger
+
+    def test_both_gates_read_its_output(self, gate, monkeypatch, tmp_path):
+        ledger = self.planted(gate, monkeypatch, tmp_path, "A B C X")
+        gate.test_wer_is_within_the_ledger("mini_librispeech", ledger, "ctc")
+        gate.test_the_reference_word_count_is_the_one_recorded(
+            "mini_librispeech", ledger, "ctc"
+        )
+
+    def test_it_is_still_held_to_the_ceiling(self, gate, monkeypatch, tmp_path):
+        ledger = self.planted(gate, monkeypatch, tmp_path, "A B X X")
+        with pytest.raises(AssertionError, match="50.00%"):
+            gate.test_wer_is_within_the_ledger("mini_librispeech", ledger, "ctc")
+
+
 class TestTheCeilingMatchesTheDecoder:
     LEDGER = {
         "measured": {"rescore_lm": "tglarge"},

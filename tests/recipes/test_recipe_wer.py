@@ -104,6 +104,38 @@ def required_corpus():
     return parts[-2] if len(parts) >= 2 else None
 
 
+def model_for(corpus: str, ledger: dict) -> str:
+    """
+    The model whose output is gated: the one dispatched, else the ledger's.
+
+    The nightly takes a `model` input and the recipe writes to
+    `exp/<model>-<topology>`, so reading the ledger's name alone looked
+    in `exp/conformer-ctc` after run 50675751001 had written
+    `exp/conformer-large-ctc`: a finished decode reported as a failure.
+
+    The ceiling stays the ledger's. It belongs to the corpus's default
+    model, so another model is asked to be no worse than that one.
+
+    Arguments
+    ---------
+    corpus: str
+        The ledger's corpus.
+    ledger: dict
+        The parsed ledger.
+
+    Returns
+    -------
+    str
+        `BENNEVIS_MODEL` when it is set and `BENNEVIS_RECIPE` names this
+        corpus, since a dispatch says nothing about any other corpus's
+        output. The ledger's `model` otherwise.
+    """
+    dispatched = os.environ.get("BENNEVIS_MODEL", "").strip()
+    if dispatched and required_corpus() == corpus:
+        return dispatched
+    return ledger["model"]
+
+
 def skip_or_fail(corpus: str, reason: str) -> None:
     """
     Skip, unless this is the corpus the workflow said it ran.
@@ -290,7 +322,7 @@ def test_wer_is_within_the_ledger(corpus, path, topology):
     """
     with open(path, "r", encoding="utf-8") as handle:
         ledger = json.load(handle)
-    model = ledger["model"]
+    model = model_for(corpus, ledger)
     test_set = ledger["test_set"]
     recipe = recipe_for(corpus)
 
@@ -343,7 +375,7 @@ def test_the_reference_word_count_is_the_one_recorded(corpus, path, topology):
     reference_path = (
         recipe
         / "exp"
-        / f"{ledger['model']}-{topology}"
+        / f"{model_for(corpus, ledger)}-{topology}"
         / f"pred_{ledger['test_set']}"
         / "ref.wrd.trn"
     )
@@ -393,6 +425,13 @@ class TestTheWorkflowMakesTheGateMandatory:
             "BENNEVIS_RECIPE is mentioned but not passed to docker with -e, "
             "so it never reaches pytest"
         )
+
+    def test_it_passes_the_model_into_the_container(self):
+        """
+        The recipe takes the dispatch's `model`, so the gate must too, or
+        it looks for the default model's output after another was decoded.
+        """
+        assert '-e BENNEVIS_MODEL="${MODEL}"' in self.inspection_step()["run"]
 
     def test_it_runs_the_kaldi_tier(self):
         """
