@@ -1683,6 +1683,50 @@ recorded on this corpus**, 3.12 points below the ledger anchor. One run,
 so the magnitude wants a repeat; the direction is well clear of the
 noise.
 
+**The repeat is in and the magnitude is 1.51 rather than 1.83, which is
+what one run against a mean was always liable to be.** Run 51500826148
+decoded a second dropout 0.2 training, and run 51501190346 a dropout 0.3
+one, both `conformer-large` at 60 epochs pinned to `5008af0` and both
+swept identically -- so the five configurations differ in the training
+run and in nothing else:
+
+| lambda | 0.1 run 1 | 0.1 run 2 | 0.2 run 1 | 0.2 run 2 | 0.3 |
+| --- | --- | --- | --- | --- | --- |
+| 0 -- `tglarge` | 27.68% | 28.36% | 26.10% | 27.07% | 27.60% |
+| **0.5** | 27.03% | 27.93% | **25.65%** | **26.28%** | **27.11%** |
+| 0.9 | 27.20% | 28.09% | 25.66% | 26.35% | 27.19% |
+| 0.95 | 27.30% | 28.11% | 25.72% | 26.43% | 27.27% |
+| 1 -- the neural model | 27.51% | 28.42% | 25.84% | 26.59% | 27.38% |
+| the oracle | 23.25% | 23.96% | 22.11% | 22.79% | 23.19% |
+| hypotheses priced | 20,144 | 19,754 | 19,259 | 19,412 | 19,857 |
+| best validation loss | 2.2412 | 2.2562 | 2.2835 | 2.2481 | 2.2584 |
+| at epoch | 34 | 39 | 50 | 46 | 43 |
+
+**So the dropout curve has an interior optimum, which is what the
+campaign was for.** The means at the 0.5 weight are **27.48% at 0.1,
+25.97% at 0.2 and 27.11% at 0.3**: raising it past 0.2 gives the gain
+back and lands inside the 0.1 range rather than below it.
+**What each comparison can carry is not the same, and the spread is why.**
+Within-configuration spread is measured twice now -- 0.90 points between
+the two 0.1 runs and **0.63** between the two 0.2 runs -- against the
+1.26 points the default conformer gave. So 0.3 against 0.1 is 0.37
+points and is **nothing**; 0.3 against 0.2's mean is 1.14 and is *inside*
+1.26; and the statement that survives is that **0.3 is worse than both
+0.2 runs**, by 0.83 to 1.46 points, with no case for going further.
+**The two-against-two comparison is the one that carries.** Both 0.2
+runs beat both 0.1 runs, the worst 0.2 run bettering the best 0.1 run by
+**0.75 points** -- the same shape as the capacity result, and the thing
+one run could not say. 25.65% is still the best single reading on this
+corpus and **25.97% is the best configuration mean**.
+**And 0.3's error shape is a failure mode new to this file.** At its
+best weight it has the most substitutions of any large run, 4,054
+against 0.2 run 2's 3,884, while its deletions are slightly *lower*, 959
+against 978. So it is not deleting more -- it is discriminating less,
+which is over-regularisation and is neither the blank-dominance every
+earlier gain here corrected nor the over-emission perturbation produces.
+`decode-faster` reads 31.5% against 30.7% on the 0.2 repeat, so it sees
+the ordering and, as ever, none of the margin.
+
 **It is the validation-loss trap for the seventh time and the sharpest
 yet, because the two levers are ranked in exactly the reverse order by
 loss and by WER.** Speed perturbation has the best loss of any
@@ -1691,6 +1735,17 @@ dropout 0.2 is 1.16 points better in WER. This file already records that
 a regulariser's validation loss is not a preview of its WER here; what
 is new is that the loss ordering is *inverted* across two regularisers
 rather than merely uninformative.
+**And the five-run table takes that further than a regulariser
+comparison can: the loss is uninformative *within one configuration*.**
+The two dropout 0.2 runs are the same code, the same settings and the
+same commit, and the one with the **better** loss has the **worse** WER
+-- 2.2481 against 2.2835 and 26.28% against 25.65%, 0.63 points. Across
+all five runs the best loss belongs to 0.1 run 1, which is 1.38 points
+off the best WER, and 0.3's loss sits *between* the two 0.2 runs while
+its WER is worse than both. So on this corpus a validation loss does not
+order two trainings of one configuration, let alone two configurations,
+and the only thing it has reliably been good for is choosing `best.pt`
+within a run.
 
 **Speed perturbation is not an established gain, and the figures first
 written here said it was.** They were 0.67 points over the better
@@ -1730,7 +1785,8 @@ would be **worse** than no mirror, since the download would succeed and
 leave a corrupt archive, and a `HEAD` cannot see that -- both answer it
 200 with no `content-length`.
 The two dispatches those outages cost were re-dispatched once openslr
-answered 206 again, and both got past the download.
+answered 206 again, and both trained and decoded -- they are the 0.2
+repeat and the 0.3 run in the five-run table above.
 
 **`--sentences` has a memory ceiling, and it is the encoded corpus
 rather than the text.** The corpus is streamed, but `main` holds what it
