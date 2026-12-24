@@ -1574,6 +1574,13 @@ it is the untuned choice, so it is the weight to use. The best single
 reading is 27.03%; the two large runs average 27.48% at that weight.
 **Neither the default model nor the ledger has moved**, because of the
 `decode-faster` readings above.
+**Both have moved since**, on 24 December: the recipe trains
+`conformer-large` at dropout 0.2 and the ledger anchors at 26.10%. What
+retired the objection is the unrescored measurement two entries down --
+our own search sees 1.40 points of the capacity where `decode-faster`
+sees nothing -- so the flat figure belonged to the dependency being
+deleted. Corrected where it sits rather than deleted, because a reader
+meets this sentence first and has no reason to doubt it.
 
 **The fourth checkpoint's sweep completes the table, and the oracle is
 where the size shows.** Run 51320461129 swept the default model's second
@@ -1656,6 +1663,10 @@ to the dependency being deleted. What it does not retire is the
 ledger's `kaldi_wer` gate, which would have to have its reasoning
 extended rather than loosened: Kaldi's reading has stopped tracking
 ours.
+**That is done, and the divergence is a figure in the ledger now** --
+`kaldi_tracking`, ours 4.25 points against its 0.30 over seven readings.
+Two gates were extended on it, neither relaxed; see the re-anchoring
+entry below.
 
 **And raising the dropout is worth 1.83 points, where its validation
 loss said it would be worse.** `conformer-large` with `dropout` and
@@ -1746,6 +1757,123 @@ its WER is worse than both. So on this corpus a validation loss does not
 order two trainings of one configuration, let alone two configurations,
 and the only thing it has reliably been good for is choosing `best.pt`
 within a run.
+
+**And the recipe trains `conformer-large` at dropout 0.2 now: the ledger
+anchors at 26.10%, 2.67 points better, and two gates had to be extended
+rather than loosened to let it.** `egs/mini_librispeech/asr/run.sh`
+declares `model=conformer-large` and `conf/model/conformer-large.yaml`
+carries 0.2 in both dropouts, which is the order this file prescribes --
+measure, re-anchor, then change the default -- taken in that order and
+in one commit.
+
+| | the anchor until now | the anchor | gain |
+| --- | --- | --- | --- |
+| WER | 28.77% | **26.10%** | **2.67** |
+| errors of 20,138 | 5,793 | **5,257** | 536 |
+| substitutions | 4,039 | **3,847** | 192 |
+| deletions | 1,409 | **1,041** | 368 |
+| insertions | 345 | 369 | -24 |
+| `decode-faster` | 30.6% | 30.7% | **-0.10** |
+| parameters | 6.74M | 29.4M | 4.34x |
+| best validation loss | 2.268073 | **2.28353** | **-0.015** |
+
+**Both error columns improve, which only the conformer itself has done
+before**, and the deletions carry two thirds of it -- the signature every
+acoustic gain on this corpus has had.
+
+**26.10% and not 25.65%, and the difference is which figure the recipe
+produces.** The best reading of this checkpoint is 25.65% at a word-level
+interpolation weight of 0.5, and `interpolate` is **off** by default, so
+anchoring on it would gate a configuration nobody gets from `./run.sh`.
+The ledger takes the lambda-0 column -- `tglarge` rescoring alone -- which
+is what the recipe's own defaults decode with. The same restraint the
+`lm` coupling exists for, arriving one knob along.
+
+**The anchor takes two levers at once and is a measurement of neither.**
+Capacity is worth 1.09 points rescored and 1.40 unrescored, over two runs
+of each size; the dropout is worth 1.51 on the configuration means. Those
+roughly add to the 2.67 and nothing here separates what goes missing, so
+the honest statement is that the pair is 2.67 and each half keeps its own
+reading.
+**Run 2 is the other reading and it gives this configuration its own
+training spread: 0.97 points.** 27.07% against 26.10%, 194 word errors,
+from a **better** validation loss -- 2.248118 at epoch 46 against 2.28353
+at 50. Both runs decoded on Intel runners, so neither the decode nor the
+cross-vendor residual is in that figure. It replaces the 6.74M model's
+1.26 points as this configuration's noise floor and does **not** replace
+it as the figure to read the rest of this file against: almost every
+comparison here was taken on the smaller model.
+
+**`decode-faster` has stopped tracking us, and it is a recorded figure
+now rather than an observation.** `kaldi_tracking` holds every reading in
+the ledger carrying both decoders' figures on a conformer checkpoint --
+seven of them, five checkpoints -- and the spans are the point: **ours
+moves 4.25 points and its 0.30**, a quarter of the 6.74M spread and a
+third of this one's. Through the `rnnp` era the two moved together at
+every step, 46.56/48.8, 47.21/49.1, 47.52/49.7; the unrescored
+measurement above says what changed, 1.40 points of capacity to us and
+0.00 to it.
+**So two gates rested on a tracking that no longer happens, and both were
+extended rather than relaxed.**
+`test_the_python_decoder_won_on_every_comparable_run` **forbade** a
+rescored reading from carrying a Kaldi figure at all, which made the
+anchor the one exception -- it carries one with a `kaldi_note` saying why
+-- and left `other_runs` unable to record a figure that had been
+measured. That is backwards: recording a measurement is never the error
+and reading it as a comparison is. A rescored reading may now carry it
+given its own note, and what is asserted of it is the **necessary**
+condition alone, ours below Kaldi's; the deletion comparison, which is
+the half that read a property of the model as a property of the search,
+is still asserted wherever our reading is unrescored.
+And the Kaldi half of
+`test_every_superseded_reading_is_worse_than_the_anchor` required every
+superseded Kaldi figure to be **at or above** the anchor's. Three of them
+are now 30.6% against 30.7% -- better, on models 2.67 points worse by
+every reading of ours -- so the bound is `kaldi_tracking.kaldi_points`
+and nothing looser, the same shape as `superseded_tolerance` taking the
+measured spread.
+**The two halves interlock, which is what keeps the second from being a
+hole.** The band must be *smaller* than the training spread, asserted
+directly, because a bound wider than the noise would admit a real
+regression in the one figure that cannot be ours; and deleting the block
+fails **two** tests rather than one, since the bound falls back to nought
+and the superseded check then rejects the very readings the block exists
+to admit. Eleven mutations were tried and all eleven fail: a typed
+figure on either side, a reading the ledger does not record, a span that
+is not the arithmetic of its readings, a band at 1.50 points, the block
+removed, a superseded Kaldi reading better by points, a rescored figure
+with no note, and a rescored reading losing to `decode-faster`.
+
+**The dropout is the fifth setting the anchor's coupling test reads, and
+it was already in the state the fourth was found in.** The measurement
+reached its run as `model.kwargs.dropout=0.2` on the dispatch, so the
+recipe trained 0.1 while every figure on record was of 0.2 -- exactly
+`warmup_steps`, where the anchor had 500 and the recipe declared 0. The
+ledger records both dropouts and the test reads them out of
+`conf/model/<model>.yaml`, which is the only file that decides what
+`./run.sh` trains.
+
+**Two tests had to change with the default rather than be satisfied, and
+one of them was vacuous for a reason worth keeping.**
+`tests/recipes/test_conformer_sizes.py` asserted that the two conformer
+configurations differ in **capacity and nothing else**, which was the
+whole point while the large one was an experiment against a control. It
+is the default now and carries a different dropout, so the allowed set is
+capacity plus the regulariser, each with its own reading -- and the
+consequence is stated where the file can be read: a fresh comparison of
+those two files is **no longer a capacity comparison**, so the capacity
+readings stand where they were taken. What the test still prevents is a
+*fifth* key drifting -- the frame rate, the kernel, the normalisation,
+the context -- which is what would make a reading about something nobody
+chose.
+And the nightly's capture-fallback coupling matched
+`--model \$\{MODEL:-(\w+)\}`, which **does not match a hyphen**: on the
+first model whose name holds one it found neither mini-librispeech
+branch and the coupling below it went vacuous for that recipe. It failed
+loudly all the same, because that test counts what its pattern found --
+`assert len(found) == 4` -- which is the paired half this file keeps
+prescribing for a detector, working as intended on the first name it had
+not anticipated.
 
 **Speed perturbation is not an established gain, and the figures first
 written here said it was.** They were 0.67 points over the better

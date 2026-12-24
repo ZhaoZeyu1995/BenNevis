@@ -214,12 +214,12 @@ on:
       checkpoint_exp:
         description: >-
           Which exp/<name>/checkpoints/best.pt the downloaded checkpoint
-          is, e.g. conformer-ctc. Stated rather than derived from topos,
-          because a checkpoint placed under the wrong name decodes
+          is, e.g. conformer-large-ctc. Stated rather than derived from
+          topos, because a checkpoint placed under the wrong name decodes
           against the wrong topology's graph -- wrong rather than broken.
           Only read when checkpoint_url is set.
         required: false
-        default: conformer-ctc
+        default: conformer-large-ctc
 
 # **A decode-only run gets its own lane, and the first one is why.**
 # One group for the whole workflow serialises every dispatch behind
@@ -356,7 +356,7 @@ jobs:
             egs/yesno/asr)
               args="--corpus yesno --model ${MODEL:-rnnp} --test-set test_yesno --datasets train_yesno test_yesno" ;;
             egs/mini_librispeech/asr)
-              args="--corpus mini_librispeech --model ${MODEL:-conformer} --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp" ;;
+              args="--corpus mini_librispeech --model ${MODEL:-conformer-large} --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp" ;;
             *)
               echo "no capture arguments for ${RECIPE}" >&2; exit 1 ;;
           esac
@@ -702,7 +702,7 @@ jobs:
             egs/yesno/asr)
               args="--corpus yesno --model ${MODEL:-rnnp} --test-set test_yesno --datasets train_yesno test_yesno" ;;
             egs/mini_librispeech/asr)
-              args="--corpus mini_librispeech --model ${MODEL:-conformer} --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp" ;;
+              args="--corpus mini_librispeech --model ${MODEL:-conformer-large} --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp" ;;
             *)
               echo "no capture arguments for ${RECIPE}" >&2; exit 1 ;;
           esac

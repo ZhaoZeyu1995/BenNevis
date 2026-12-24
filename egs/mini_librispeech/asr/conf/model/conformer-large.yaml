@@ -1,11 +1,20 @@
-# The conformer sized for a WER rather than for a comparison.
+# The conformer sized for a WER rather than for a comparison, and the
+# model this recipe trains.
 #
-# **Measured: 27.68% and 28.36% over two runs, against 28.77% and 30.03%
-# for `conformer.yaml`**, all rescored with `tglarge`. Unrescored, under
-# `decode-faster`, the two sizes tie at a mean of 31.15%. It overfits after
-# epoch 34 to 39, so the underfitting argument below was wrong about the
-# curve although the larger model did win. See CLAUDE.md. What follows is
-# the reasoning the experiment was dispatched on.
+# **Measured: 27.68% and 28.36% at dropout 0.1 over two runs, against
+# 28.77% and 30.03% for `conformer.yaml`**, all rescored with `tglarge`.
+# Unrescored, under `decode-faster`, the two sizes tie at a mean of
+# 31.15% -- and under *our* search, unrescored, the larger model is 1.40
+# points better, so the tie was that decoder's inability to use a
+# better-calibrated model rather than a model that is no better. It
+# overfits after epoch 34 to 39, so the underfitting argument below was
+# wrong about the curve although the larger model did win.
+#
+# **And it is the default now, at dropout 0.2 rather than 0.1**, which is
+# the one value below that has changed since: 26.10% and 27.07% over two
+# runs, both beating both 0.1 runs, with the WER ledger anchored on the
+# first of them. See CLAUDE.md. What follows is the reasoning the
+# experiment was dispatched on.
 #
 # **`conformer.yaml` is a control, and its own comment says so.** It is
 # "4 blocks at 256, which is 6.74M parameters against the transformer's
@@ -62,7 +71,8 @@
 # dropout 0.1. One variable, so a difference is the capacity.
 #
 # **The dropout is the thing most likely to need changing next**, and it
-# is deliberately not changed here. 29.4M parameters on five hours is
+# was deliberately not changed for that experiment. 29.4M parameters on
+# five hours is
 # 33 parameters a subsampled frame against the default's 7.5, so if this
 # overfits the curve will turn over early and the answer is a
 # regulariser rather than a smaller model -- and on this corpus dropout
@@ -70,6 +80,23 @@
 # SpecAugment's widths, which are already at the paper's most aggressive
 # published policy. A turnover here would therefore be a finding about
 # the data rather than a knob to turn.
+#
+# **That prediction was right about the turnover and wrong about the
+# knob, and the dropout below is 0.2 because of it.** The curve did turn
+# over early -- epoch 34 of 60 -- and the regulariser that answered it
+# was the dropout after all: 0.2 is worth **1.51 points** over 0.1 on the
+# configuration means, both 0.2 runs beat both 0.1 runs, and the worst
+# 0.2 run betters the best 0.1 run by 0.75. The "0.3 worse than 0.1"
+# reading that pointed away from this knob was taken on `conformer.yaml`
+# at 6.74M, where there was little to regularise; at 29.4M the curve has
+# an interior optimum, and 0.3 is worse than both 0.2 runs by 0.83 to
+# 1.46 points -- so **0.2 is the top of the curve rather than a direction
+# to keep going in**. SpecAugment's widths are still untouched and are
+# still the next thing.
+#
+# The two dropouts move together, as they did in the measurement: nothing
+# has measured them apart, so splitting them here would be a setting with
+# no reading behind it.
 module: BenNevis.models.conformer
 name: ConformerModel
 kwargs:
@@ -82,6 +109,6 @@ kwargs:
   input_layer: ConvSub2
   conv_kernel: 15
   conv_norm: layer
-  dropout: 0.1
-  attention_dropout: 0.1
+  dropout: 0.2
+  attention_dropout: 0.2
   ffn_expansion: 4
