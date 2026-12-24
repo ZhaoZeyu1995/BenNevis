@@ -264,7 +264,13 @@ lm_url=www.openslr.org/resources/11
 train_set=train_clean_5
 dev_set=dev_clean_2
 recog_sets="dev_clean_2"
-model=conformer
+# `conformer-large` at dropout 0.2, which is what the WER ledger anchors
+# on: 26.10% against `conformer.yaml`'s 28.77%, both rescored with
+# `tglarge`, and both dropout 0.2 runs beating both dropout 0.1 runs of the
+# same size. The order is the one CLAUDE.md prescribes -- measure,
+# re-anchor, then change the default -- so this line moved after the
+# re-anchoring and not before it.
+model=conformer-large
 hydra_opts=""
 
 # The language directory Kaldi's preparation produces, and the one carrying

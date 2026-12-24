@@ -428,7 +428,14 @@ class TestEachRecipesFallbackIsItsOwnDefault:
         for job_name in ("train", "decode"):
             body = step(job_name, "Work out the capture arguments")["run"]
             for corpus, fallback in re.findall(
-                r"--corpus (\w+) --model \$\{MODEL:-(\w+)\}", body
+                # `[\w-]` rather than `\w` for the model: a model name
+                # may hold a hyphen, and `conformer-large` is the first
+                # that does. With `\w+` the pattern matched neither
+                # mini-librispeech branch, which made the coupling below
+                # vacuous for that recipe -- and it failed loudly here
+                # only because this test counts what it found.
+                r"--corpus (\w+) --model \$\{MODEL:-([\w-]+)\}",
+                body,
             ):
                 found.setdefault((job_name, corpus), fallback)
         return found
