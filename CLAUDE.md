@@ -1709,11 +1709,28 @@ column at once. A shape is a weaker claim than a WER and this one is
 consistent with the perturbation entry above, which found the same
 direction on the conformer.
 
-**Three Kaggle dispatches were lost to openslr and the retry was
-mis-sized**, which is recorded at `RETRY_ARGS` rather than here: five
-tries ramping from one second is ten seconds of patience, not the two
-minutes its comment claimed, against an outage that lasted minutes. The
-repeat of dropout 0.2 and a dropout 0.3 run are owed.
+**Five Kaggle dispatches were lost to openslr, and retrying one host
+harder is what failed each time.** The arithmetic of the retry is
+recorded at `RETRY_ARGS`, and it was wrong by 12x where it was first
+written: `--waitretry` ramps from one second rather than sleeping its
+ceiling each time, so **five tries 30 seconds apart is ten seconds of
+patience and not the two minutes the comment claimed**. It is `--tries=16`
+now, which `_retry_seconds` computes at 120 seconds from the flags
+themselves so the claim cannot drift again -- and 120 seconds was still
+not the fix, because the outage that took the fifth dispatch answered 503
+to every try of a file it had already served two larger ones beside.
+**So the fix is a second host rather than a longer wait**, which is
+recorded at `MIRRORS`: openslr publishes mirrors,
+and two of the three it lists serve `application/x-gzip` with identical
+leading bytes and identical totals on both the corpus and the
+language-model paths, so they are copies rather than redirects and
+`_size_ok` compares against the same bytes whichever answers. The
+measurement mattered: a mirror serving a catch-all page for every path
+would be **worse** than no mirror, since the download would succeed and
+leave a corrupt archive, and a `HEAD` cannot see that -- both answer it
+200 with no `content-length`.
+The two dispatches those outages cost were re-dispatched once openslr
+answered 206 again, and both got past the download.
 
 **`--sentences` has a memory ceiling, and it is the encoded corpus
 rather than the text.** The corpus is streamed, but `main` holds what it

@@ -229,9 +229,114 @@ def _retry_seconds(args: Tuple[str, ...] = RETRY_ARGS) -> int:
     return sum(min(attempt, ceiling) for attempt in range(1, tries))
 
 
+#: The openslr hosts that serve this corpus, in the order to try them.
+#:
+#: **Retrying one host harder is a band-aid, and five dispatches have now
+#: been lost to it.** openslr answers 503 under load and the retry only
+#: buys seconds; what the fetch really lacks is somewhere else to ask.
+#: openslr publishes mirrors, so it has one.
+#:
+#: Checked on 24 December before this list was written, because a mirror
+#: that served a catch-all page for every path would be **worse** than no
+#: mirror -- the download would succeed and leave a corrupt archive.
+#: A `HEAD` is not enough to see that: both mirrors answer it 200 with no
+#: `content-length`. A range request is, and all three hosts serve
+#: `application/x-gzip` with identical leading bytes and identical totals
+#: -- 126,046,265 for `dev-clean-2.tar.gz` -- on the corpus path and the
+#: language-model path alike. So they are copies rather than redirects,
+#: and `_size_ok` is comparing against the same bytes whichever answers.
+#:
+#: **`us.openslr.org` is deliberately absent.** openslr lists it, and it
+#: refused a connection outright on the same probe where the other three
+#: answered. A dead host in this list costs a connect timeout on every
+#: fallback, so the list is what was measured live rather than what the
+#: site advertises.
+MIRRORS: Tuple[str, ...] = (
+    "www.openslr.org",
+    "openslr.elda.org",
+    "openslr.magicdatatech.com",
+)
+
+
+def _host_of(url: str) -> str:
+    """
+    The host of a URL that may have no scheme.
+
+    Arguments
+    ---------
+    url: str
+        The URL, with or without a scheme.
+
+    Returns
+    -------
+    str
+        Its host, lower-cased, or `""` if it has none.
+    """
+    return url.rpartition("://")[2].split("/", 1)[0].lower()
+
+
+def _with_host(url: str, host: str) -> str:
+    """
+    The same URL against a different host.
+
+    Arguments
+    ---------
+    url: str
+        The URL, with or without a scheme.
+    host: str
+        The host to put in its place.
+
+    Returns
+    -------
+    str
+        The URL with its host replaced and its scheme and path kept.
+
+    Notes
+    -----
+    Rebuilt from the parts rather than by `str.replace`, which would also
+    rewrite a host that happened to appear further along the path.
+    """
+    scheme, sep, rest = url.rpartition("://")
+    _, slash, path = rest.partition("/")
+    return f"{scheme}{sep}{host}{slash}{path}"
+
+
+def _candidates(url: str) -> Tuple[str, ...]:
+    """
+    The URL, followed by the same file on every other openslr mirror.
+
+    Arguments
+    ---------
+    url: str
+        The URL, which may have no scheme.
+
+    Returns
+    -------
+    Tuple[str, ...]
+        The URL alone where its host is not one this list knows, and the
+        URL followed by the alternatives where it is.
+
+    Notes
+    -----
+    **A host this function does not recognise is returned untouched, and
+    that is the whole of its safety.** Substituting the host of any URL
+    would mean a recipe pointed at some other server quietly fetching
+    from openslr instead -- a download that succeeds while answering a
+    different question, which is this project's "wrong rather than
+    broken" shape and the one that costs a run rather than a minute.
+    """
+    host = _host_of(url)
+    if host not in MIRRORS:
+        return (url,)
+    return (url,) + tuple(
+        _with_host(url, mirror) for mirror in MIRRORS if mirror != host
+    )
+
+
 def _wget(url: str, output: Path) -> bool:
     """
-    Fetch one URL to one path with `wget`, retrying a transient refusal.
+    Fetch one URL to one path with `wget`, retrying a transient refusal
+    and then falling back to openslr's mirrors.
 
     Arguments
     ---------
@@ -243,13 +348,39 @@ def _wget(url: str, output: Path) -> bool:
     Returns
     -------
     bool
-        Whether `wget` exited zero.
+        Whether any host served it, `wget` exiting zero.
+
+    Notes
+    -----
+    A file that is simply absent now costs one attempt per mirror rather
+    than one. That is accepted rather than worked around: a 404 comes
+    back at once, so three of them are still immediate, and telling one
+    apart from a 503 would mean parsing `--server-response` to save no
+    measurable time.
+
+    Each attempt passes `-O`, which truncates, so a mirror never
+    continues another's partial file.
     """
-    completed = subprocess.run(
-        ["wget", "--no-check-certificate", *RETRY_ARGS, "-O", str(output), url],
-        check=False,
-    )
-    return completed.returncode == 0
+    for attempt, candidate in enumerate(_candidates(url)):
+        if attempt:
+            print(
+                f"trying the mirror at {_host_of(candidate)}",
+                file=sys.stderr,
+            )
+        completed = subprocess.run(
+            [
+                "wget",
+                "--no-check-certificate",
+                *RETRY_ARGS,
+                "-O",
+                str(output),
+                candidate,
+            ],
+            check=False,
+        )
+        if completed.returncode == 0:
+            return True
+    return False
 
 
 def _size_ok(path: Path, expected: int, known: List[int]) -> bool:
