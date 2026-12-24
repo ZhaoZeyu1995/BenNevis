@@ -788,6 +788,153 @@ class TestDownload:
         assert not download._size_ok(path, download.PARTS["dev-clean-2"], known)
 
 
+class TestTheFetchHasSomewhereElseToAsk:
+    """
+    Five Kaggle dispatches have been lost to openslr answering 503, and
+    retrying one host harder is what failed each time. These pin the
+    fallback and, more importantly, pin what it must **not** do.
+    """
+
+    def _wget_that_fails(self, outcomes, tmp_path, monkeypatch):
+        """
+        Replace `subprocess.run` with one that answers per attempt.
+
+        Arguments
+        ---------
+        outcomes: List[int]
+            A return code per call, in order.
+        tmp_path: Path
+            Where a successful call writes its file.
+        monkeypatch: pytest.MonkeyPatch
+            The patcher.
+
+        Returns
+        -------
+        List[str]
+            The URL of each attempt, appended as it is made.
+        """
+        tried = []
+        codes = list(outcomes)
+
+        def fake_run(argv, **kwargs):
+            tried.append(argv[-1])
+            code = codes.pop(0) if codes else 0
+            if code == 0:
+                Path(argv[argv.index("-O") + 1]).write_bytes(b"")
+
+            class Completed:
+                returncode = code
+
+            return Completed()
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+        return tried
+
+    def test_a_refusal_is_retried_against_the_other_mirrors(
+        self, tmp_path, monkeypatch
+    ):
+        """
+        The failure this exists for: openslr refuses and the second host
+        answers. Both dropout dispatches of 23 December died with the
+        primary returning 503 to every try.
+        """
+        tried = self._wget_that_fails([1, 0], tmp_path, monkeypatch)
+        assert download._wget(
+            "www.openslr.org/resources/31/dev-clean-2.tar.gz",
+            tmp_path / "dev-clean-2.tar.gz",
+        )
+        assert [download._host_of(url) for url in tried] == [
+            "www.openslr.org",
+            "openslr.elda.org",
+        ], tried
+        # The path is carried across unchanged; a mirror that was asked
+        # for the wrong file would answer 404 and look like an outage.
+        assert all(
+            url.endswith("/resources/31/dev-clean-2.tar.gz") for url in tried
+        ), tried
+
+    def test_every_mirror_refusing_is_still_a_failure(self, tmp_path, monkeypatch):
+        """
+        The fallback must not turn an outage into a success. Stage 0
+        treats a failed part as fatal, which is what makes a silent one
+        expensive.
+        """
+        tried = self._wget_that_fails([1, 1, 1], tmp_path, monkeypatch)
+        assert not download._wget(
+            "www.openslr.org/resources/31/dev-clean-2.tar.gz",
+            tmp_path / "dev-clean-2.tar.gz",
+        )
+        assert len(tried) == len(download.MIRRORS), tried
+
+    def test_a_host_we_do_not_know_is_left_alone(self, tmp_path, monkeypatch):
+        """
+        **The safety of the whole change is here.** Substituting the host
+        of any URL would mean a recipe pointed at another server quietly
+        fetching from openslr -- a download that succeeds while answering
+        a different question, which is this project's "wrong rather than
+        broken" shape.
+        """
+        tried = self._wget_that_fails([1, 1, 1, 1], tmp_path, monkeypatch)
+        assert not download._wget(
+            "mirror.example.org/resources/31/dev-clean-2.tar.gz",
+            tmp_path / "dev-clean-2.tar.gz",
+        )
+        assert tried == ["mirror.example.org/resources/31/dev-clean-2.tar.gz"], tried
+
+    def test_the_first_host_asked_is_the_one_the_recipe_gave(
+        self, tmp_path, monkeypatch
+    ):
+        """
+        A mirror is a fallback and not a preference: a run that succeeds
+        must have fetched from the URL `run.sh` passed, so the ordinary
+        path is unchanged and only an outage takes a different one.
+        """
+        tried = self._wget_that_fails([0], tmp_path, monkeypatch)
+        assert download._wget(
+            "openslr.magicdatatech.com/resources/11/librispeech-lexicon.txt",
+            tmp_path / "librispeech-lexicon.txt",
+        )
+        assert tried == [
+            "openslr.magicdatatech.com/resources/11/librispeech-lexicon.txt"
+        ], tried
+
+    def test_the_scheme_survives_the_substitution(self):
+        """
+        `run.sh` passes no scheme and a developer may pass one; a
+        substitution that dropped it would hand `wget` a relative path.
+        """
+        swapped = download._with_host(
+            "https://www.openslr.org/resources/11/x.gz", "openslr.elda.org"
+        )
+        assert swapped == "https://openslr.elda.org/resources/11/x.gz"
+
+    def test_a_host_repeated_in_the_path_is_not_rewritten(self):
+        """
+        Rebuilt from the parts rather than by `str.replace`, which would
+        also rewrite a host appearing further along the path.
+        """
+        swapped = download._with_host(
+            "www.openslr.org/mirrors/www.openslr.org/x.gz", "openslr.elda.org"
+        )
+        assert swapped == "openslr.elda.org/mirrors/www.openslr.org/x.gz"
+
+    def test_no_mirror_is_listed_twice(self):
+        """
+        A duplicate would ask one host twice over and read as two hosts.
+        """
+        assert len(set(download.MIRRORS)) == len(download.MIRRORS)
+
+    def test_the_recipes_own_host_is_the_first_mirror(self):
+        """
+        `run.sh` passes `www.openslr.org`, so that host must be in the
+        list or the ordinary path would get no fallback at all -- the
+        defect being fixed, surviving the fix.
+        """
+        run_sh = (RECIPE / "run.sh").read_text()
+        assert "www.openslr.org" in run_sh
+        assert download.MIRRORS[0] == "www.openslr.org"
+
+
 class TestTheChainReachesALanguageDirectory:
     """
     The three scripts, `prepare-lang`, and no Kaldi -- run rather than
