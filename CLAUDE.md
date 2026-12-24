@@ -4566,6 +4566,61 @@ applies to tightening and the same restraint mini-librispeech's
 re-anchoring recorded when it set `spread` to 0.00 over two runs
 rather than claiming the gate could narrow.
 
+**The fifth reading agrees with the fourth topology for topology, so the
+ledger is re-anchored -- and the agreement is the finding, not the
+total.** Run 51560291939, the scheduled nightly of 24 December on
+`2eb526d`, scored **seven word errors of 1,856**, level with the fourth
+reading. The five readings, in run order -- 46139958942, 46155782177,
+46750079044, 48401941273, 51560291939:
+
+| topology | | | | | | |
+| --- | --- | --- | --- | --- | --- | --- |
+| `2state` | 0.43 | 0.43 | 0.43 | 0.43 | 0.43 | stable |
+| `2state-1` | 0.43 | 0.43 | 0.43 | 0.43 | 0.43 | stable |
+| `3state-skip` | 0.00 | 0.43 | 0.00 | 0.00 | 0.00 | moved |
+| `3state-skip-1` | 0.43 | 0.00 | 0.43 | 0.43 | 0.43 | moved |
+| `3state-skip-2` | 0.86 | 0.86 | 0.86 | 0.86 | 0.86 | stable |
+| `ctc` | 0.00 | 0.00 | 0.00 | 0.00 | 0.00 | stable |
+| `mmictc` | 0.43 | 0.86 | 0.86 | 0.43 | 0.43 | moved |
+| `mmictc-1` | 0.86 | 0.86 | 0.43 | 0.43 | 0.43 | moved |
+
+**Four of the eight moved across the three dropout-on readings and none
+moved across the two dropout-off ones**, which is the first time two
+consecutive yesno readings have agreed on every topology. The entry
+above said `measured_wer` stays "until a second dropout-off reading
+agrees"; this is that reading, and it agrees to the error rather than to
+the total, so the re-anchoring is the rule being applied rather than a
+decision taken. Nine errors become **seven**, with `mmictc`, `mmictc-1`
+and `3state-skip` each recovering one.
+**`3state-skip-1` moves the other way, 0.00 to 0.43, and that is an
+anchor moving upward.** This file calls that the way a ledger stops
+meaning anything -- when it is done to admit a run. It is not that here:
+its gate is unchanged, so nothing is relaxed, and the 0.00 it replaces
+is a dropout-on figure for a quantity that no longer exists. Keeping one
+topology on the old era while the other seven move would be the worse
+answer.
+**And the gates tighten by exactly one, which is less than "tighten the
+gates" suggests and is what the rule gives.** The rule is the one this
+file stated at the third reading, extended from three readings to five:
+the worst dropout-off reading plus two errors where every reading
+agrees, plus three where any moved, never widening, and never moving for
+less than one word error. `mmictc-1` goes **2.16 to 1.72**; the other
+seven are already at or inside what that gives, and `3state-skip-2` is
+the one the rule would *widen*, 1.29 to 1.72, so it keeps 1.29.
+**Two readings agreeing is not evidence that a topology cannot move**,
+which is why the four that have moved keep three errors of headroom
+rather than two. The two whose movement the fix predicts -- `mmictc` and
+`mmictc-1`, which each recovered an error and kept it -- would gate at
+1.29 if that attribution were taken as established, and it is not: two
+readings cannot separate the fix from the noise, which is the same
+reasoning that refused to re-anchor on the fourth reading alone.
+The run's other gates passed with nothing to report, and two figures in
+them are worth keeping as the shape of a healthy nightly: the filterbank
+and the normalised features differ from Kaldi's on **0 of 1,412,080 and
+0 of 1,519,680 elements** past 1.5 local grid steps with a worst case of
+exactly **1.00 steps** -- the boundary-flip signature -- and all eight
+topologies' language directories match on seven tables each.
+
 **There are two ledgers now, and they are discovered rather than listed.**
 `tests/recipes/test_ledger.py` had yesno's path as a module constant, which
 is the shape that left mini-librispeech's captured reference unread until
