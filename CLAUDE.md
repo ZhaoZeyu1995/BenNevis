@@ -1619,6 +1619,102 @@ is wrong with the mixing, the self-check is still worth running, and a
 one-word disagreement at an end should be read as this rather than as a
 defect.
 
+**Our own search sees the capacity gain and `decode-faster` does not,
+measured unrescored on both sizes.** Runs 51348725051 and 51372293598
+decoded the two checkpoints with no rescoring at all -- the `none`
+sentinel the dispatch gained for this -- so the graph, the search and
+the posteriors are the only things in it:
+
+| unrescored, our search | 6.74M | 29.4M | gain |
+| --- | --- | --- | --- |
+| WER | 30.59% | **29.19%** | **1.40** |
+| sub | 4,315 | 4,277 | 38 |
+| del | 1,492 | **1,206** | **286** |
+| ins | 354 | 396 | -42 |
+
+So the larger model is 1.40 points better **before any grammar helps
+it**, and the gain is almost entirely deletions, which is this file's
+signature for an acoustic improvement rather than a search effect. Put
+beside the other three readings of the same two checkpoints:
+
+| | 6.74M | 29.4M | gain |
+| --- | --- | --- | --- |
+| our search, unrescored | 30.59% | 29.19% | **1.40** |
+| our search, rescored | 28.77% | 27.68% | 1.09 |
+| the oracle of the 20-best | 24.24% | 23.25% | 0.99 |
+| `decode-faster`, unrescored | 30.6% | 30.7% | **0.00** |
+
+**Our unrescored search and Kaldi's read the same posteriors and
+disagree completely**, 1.40 points against nothing, differing only in
+the graph and the search. So the `decode-faster` tie was never evidence
+that the model is no better -- only that that decoder cannot use it, and
+this file's own entry on the narrowing margin says why it would be the
+one to miss a better-calibrated model. **That retires the objection
+recorded above against making `conformer-large` the default**, since
+every reading of *our* system improves and the one flat figure belongs
+to the dependency being deleted. What it does not retire is the
+ledger's `kaldi_wer` gate, which would have to have its reasoning
+extended rather than loosened: Kaldi's reading has stopped tracking
+ours.
+
+**And raising the dropout is worth 1.83 points, where its validation
+loss said it would be worse.** `conformer-large` with `dropout` and
+`attention_dropout` at 0.2 rather than 0.1, 60 epochs, decoded in run
+51359295744 with the same sweep:
+
+| lambda | dropout 0.2 | 0.1 run 1 | 0.1 run 2 | speed perturbed |
+| --- | --- | --- | --- | --- |
+| 0 -- `tglarge` | 26.10% | 27.68% | 28.36% | 27.41% |
+| 0.5 | **25.65%** | 27.03% | 27.93% | 26.84% |
+| 0.9 | 25.66% | 27.20% | 28.09% | 26.83% |
+| 0.95 | 25.72% | 27.30% | 28.11% | **26.81%** |
+| 1 -- the neural model | 25.84% | 27.51% | 28.42% | 26.95% |
+| the oracle | **22.11%** | 23.25% | 23.96% | 23.43% |
+| best validation loss | 2.2835 | 2.2412 | 2.2562 | **2.2359** |
+| at epoch | 50 | 34 | 39 | 20 of 30 |
+
+At each configuration's best weight, dropout 0.2 beats the two 0.1 runs'
+mean of 27.48% by **1.83 points** and the better of them by 1.38 --
+both outside the 1.26-point training spread. Every column improves:
+3,765 substitutions against 3,936 and 1,034 deletions against 1,124. The
+oracle improves with it, 22.11% from **fewer** candidates, 19,259
+against 20,144 and 19,754. **25.65% is the best figure this project has
+recorded on this corpus**, 3.12 points below the ledger anchor. One run,
+so the magnitude wants a repeat; the direction is well clear of the
+noise.
+
+**It is the validation-loss trap for the seventh time and the sharpest
+yet, because the two levers are ranked in exactly the reverse order by
+loss and by WER.** Speed perturbation has the best loss of any
+`conformer-large` run, 2.2359, and dropout 0.2 the worst, 2.2835 -- and
+dropout 0.2 is 1.16 points better in WER. This file already records that
+a regulariser's validation loss is not a preview of its WER here; what
+is new is that the loss ordering is *inverted* across two regularisers
+rather than merely uninformative.
+
+**Speed perturbation is not an established gain, and the figures first
+written here said it was.** They were 0.67 points over the better
+unperturbed run and 1.12 over the mean; the arithmetic is **0.22 and
+0.67**, the two having been swapped and one inflated. 0.22 is well
+inside the 1.26-point spread and 0.67 is still inside it, so the honest
+statement is that three-fold perturbation is **indistinguishable** from
+the unperturbed runs at three times the data and three times the epoch
+cost -- which is what it was on the default conformer too.
+What does survive is the error *shape*, and it is unlike anything else
+here: deletions fall to **826**, the fewest of any run on this corpus,
+while insertions rise to 515, the most, and substitutions stay at 4,057.
+So it moves the model from deleting to **over-emitting** -- the failure
+mode this file records for `2state` -- where dropout 0.2 improves every
+column at once. A shape is a weaker claim than a WER and this one is
+consistent with the perturbation entry above, which found the same
+direction on the conformer.
+
+**Three Kaggle dispatches were lost to openslr and the retry was
+mis-sized**, which is recorded at `RETRY_ARGS` rather than here: five
+tries ramping from one second is ten seconds of patience, not the two
+minutes its comment claimed, against an outage that lasted minutes. The
+repeat of dropout 0.2 and a dropout 0.3 run are owed.
+
 **`--sentences` has a memory ceiling, and it is the encoded corpus
 rather than the text.** The corpus is streamed, but `main` holds what it
 encodes, measured at **272 bytes a sentence** -- a Python list of small
