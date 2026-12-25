@@ -74,6 +74,26 @@ def test_every_slot_holds_one_entry_a_system():
         assert [slot[system] for slot in slots if slot[system]] == words.split()
 
 
+def test_different_words_in_one_place_share_a_slot():
+    """
+    Dearer than two gaps, a substitution would never be chosen: each word
+    would take a slot of its own and neither would be voted against.
+    """
+    assert align([["the"], ["cat"], ["sat"]], ["the", "bat", "sat"]) == [
+        ["the", "the"],
+        ["cat", "bat"],
+        ["sat", "sat"],
+    ]
+
+
+def test_a_word_joins_the_slot_no_system_left_empty():
+    """Leaving out what another system left out is agreement, so it is free."""
+    assert align([["no", "no"], ["no", None]], ["no"]) == [
+        ["no", "no", "no"],
+        ["no", None, None],
+    ]
+
+
 def test_no_systems_are_refused():
     with pytest.raises(ValueError):
         vote([])
