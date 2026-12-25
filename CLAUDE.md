@@ -2052,6 +2052,57 @@ anchor's 30.7%. **The gate extensions stand**: recording a measurement
 is never the error and hiding it was, which never depended on the
 flatness.
 
+**And the decision the four readings forced is taken: the ledger
+anchors on a best case, deliberately.** `measured_wer` stays at 26.10%,
+the best of four readings whose spread is 2.22 points, rather than
+moving to a mean or widening to the three-point cap -- the three
+answers that were open. **What makes it coherent is that the allowance
+is wider than the spread**: `max_wer` sits **2.95** points above the
+anchor against a spread of **2.22**, so a reading anywhere within the
+measured spread of the best one passes, the worst of the four doing so
+by 0.73.
+**The arithmetic the decision rests on is asserted in three parts, and
+only one of them existed.** The allowance must cover the whole recorded
+spread and every recorded reading must be inside the gate, both of
+which were already checked; what nothing stated is that the anchor
+really is the best reading, which is the whole content of "best case".
+`test_the_anchor_is_the_best_reading_on_record` states it, and a
+**coherent** re-anchoring onto the middling reading -- its WER, errors,
+breakdown, run, date, runner and checkpoint all moved together, with
+`max_wer` following as this ledger's convention has it -- is seen by
+**that test and none of the other 45**. The incoherent version, moving
+the figures without their provenance, is caught by two more, which is
+worth knowing: a mutation that is easy to write can make a new gate
+look redundant.
+**The risk it accepts, stated rather than hedged**: a fifth reading
+*below* the observed range fails, and the spread has doubled twice
+while being measured, so that is a live case. When it comes the answer
+is a wider spread honestly recorded -- which widens what the gate must
+cover and may exhaust the three-point cap -- and **not** a `max_wer`
+raised to admit the run.
+**The case against a mean is what settled it.** A mean of four readings
+is a figure **no run produces**, so `measured_errors`, the breakdown
+and `checkpoint` would describe a run that is not the anchor, or would
+have to be dropped, and a change would be judged against an average
+rather than against something a dispatch can reproduce. Anchoring on
+the best reading keeps the whole entry the record of one dispatch,
+which is what every other field in it already assumes.
+**And one line of arithmetic in the ledger was wrong and is corrected
+where it sat.** The fourth reading's note said a fifth run "at the
+bottom of that range fails" -- 28.32% *is* the bottom of the range and
+it passes by 0.73. What fails is a reading below the range, which is a
+different claim and the one the decision actually accepts.
+**Four stale claims in the ledger's own `_comment` went with it**, all
+of them things #263 retracted in CLAUDE.md and in `spread` while
+leaving the ledger describing the campaign as it stood: "both 0.2 runs
+beating both 0.1 runs", "dropout 0.2 is the top of the curve", Kaldi's
+span as **0.30** over seven readings, and both readings of this
+configuration being Intel. That is this file's own stale-prose rule
+arriving one file along -- **a reader meets the stale sentence first
+and has no reason to doubt it** -- and it is why the new gate is worth
+having at all: the best case is claimed in prose, and prose is what
+goes stale.
+
 **Speed perturbation is not an established gain, and the figures first
 written here said it was.** They were 0.67 points over the better
 unperturbed run and 1.12 over the mean; the arithmetic is **0.22 and
