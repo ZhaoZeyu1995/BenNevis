@@ -70,7 +70,7 @@
     "asset, sha256",
     "`6dda123cfffa8e3fa2dbbd292a63e3ffdd6cfd11ef2261702f51c6cc4e430875`.",
     "",
-    "**The four readings of this configuration span three runners** -- a",
+    "**The first four readings of it span three runners** -- a",
     "Xeon Platinum 8370C, a Xeon 6975P-C twice and an AMD EPYC 9V74 --",
     "so the cross-vendor feature residual is inside the spread rather",
     "than excluded from it. It is about one word of 20,138 against a",
@@ -99,9 +99,9 @@
     "-- and it refutes the drift that four readings falling in the order",
     "they were run had suggested. A spread can only widen or hold, so",
     "holding once is what *not* growing looks like and no more than that;",
-    "what it does settle is the ordering.",
+    "what it does settle is the ordering. A sixth, 27.91%, held it again.",
     "",
-    "**And the anchor is the best of five readings rather than a typical",
+    "**And the anchor is the best of six readings rather than a typical",
     "one. That is a decision taken rather than one outstanding: the",
     "best-case anchor is accepted.** Anchoring on a mean, widening to the",
     "three-point cap and accepting the anchor as a best case were the",
@@ -110,7 +110,7 @@
     "**What makes it coherent is that the allowance is wider than the",
     "spread.** `max_wer` sits 2.95 points above the anchor where the",
     "measured spread is 2.22, so a reading anywhere within that spread of",
-    "the best one passes -- the worst of the five does so by 0.73. The",
+    "the best one passes -- the worst of the six does so by 0.73. The",
     "arithmetic is asserted rather than written down, in three parts: the",
     "anchor must be the best reading on record",
     "(`test_the_anchor_is_the_best_reading_on_record`), the allowance must",
@@ -122,7 +122,7 @@
     "before.",
     "",
     "**Why not a mean, which is the alternative with the better story.**",
-    "A mean of five readings is a figure **no run produces**, so a change",
+    "A mean of six readings is a figure **no run produces**, so a change",
     "would be judged against an average rather than against something a",
     "dispatch can reproduce -- and `measured_errors`, the breakdown and",
     "`checkpoint` would all then describe a run that is not the anchor,",
@@ -403,19 +403,54 @@
       },
       "kaldi_note": "Rescored, so this is `decode-faster`'s unrescored reading of the same posteriors and not of the same thing. It lands **inside** that decoder's existing range -- 31.0% against 30.7%, 30.7%, 31.1% and 32.7% -- so `kaldi_tracking`'s two spans are unchanged at 4.25 and 2.10 points.",
       "note": "**The fifth training of this configuration, dispatched to test the best-case anchor, and the first reading that does not widen the spread.** 27.11% against 26.10%, 27.07%, 27.74% and 28.32%, so it lands between the second and the third and the spread stays at **2.22 points** -- the first time in four additions that the figure has held. It passes `max_wer` by 1.94.\n\n**What it refutes is the drift that four points in a line suggested.** The first four readings fell in the order they were run, 26.10, 27.07, 27.74, 28.32, which this ledger recorded as indistinguishable from noise by four observations; the fifth lands back near the second, so whatever ordering looked monotone was the noise it was allowed to be. That was the one open question the data could answer, and the answer required a fifth run rather than an argument.\n\n**It makes the dropout dead heat exact.** 0.2's mean over five readings is **27.27%** and 0.3's over two is **27.27%**, equal to the second decimal, which is the retraction in #263 arriving at its limit: the two configurations are not merely inseparable, they are measuring the same thing.\n\n**The error shape is the one thing that moves.** 939 deletions is the fewest of the five and 459 insertions the most, against substitutions at 4,061, so this run is the least blank-dominant of the configuration -- the direction every acoustic gain on this corpus has had, arriving inside one configuration's noise rather than from a change.\n\nBest validation loss **2.234945** at epoch 43, the best of the five, with the third WER of the five. All five losses now sit inside 0.049 nats while their WERs span 2.22 points, so the curve is still ordering nothing here."
+    },
+    {
+      "topology": "ctc",
+      "wer": 27.91,
+      "errors": 5621,
+      "breakdown": {
+        "substitutions": 4073,
+        "deletions": 1117,
+        "insertions": 431
+      },
+      "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/51843213187",
+      "date": "2026-12-25",
+      "image": "ghcr.io/zhaozeyu1995/bennevis-kaldi@sha256:2966c80fb4122ebf5f43b6d2bccbf0586a7af3dcedd2124520b48a0ec8382c1a",
+      "runner": "AMD EPYC 7763, 4 cores, 16GiB",
+      "decode_only": true,
+      "checkpoint": "https://github.com/ZhaoZeyu1995/BenNevis/releases/download/models/mini-librispeech-large-conformer-dropout02-run6-ep38/best.pt",
+      "lm": "tgmed",
+      "rescore_lm": "tglarge",
+      "lm_scale": 1,
+      "max_sum_dur": 120.0,
+      "accum_grad_steps": 1,
+      "amp": true,
+      "dropout": 0.2,
+      "attention_dropout": 0.2,
+      "kaldi_wer": 30.7,
+      "kaldi_breakdown": {
+        "correct": 71.2,
+        "substitutions": 21.0,
+        "deletions": 7.8,
+        "insertions": 1.9,
+        "sentence_error": 93.8
+      },
+      "kaldi_note": "Rescored, so this is `decode-faster`'s unrescored reading of the same posteriors and not of the same thing. It lands inside that decoder's existing range, so `kaldi_tracking`'s two spans are unchanged.",
+      "note": "**The sixth training of this configuration.** 27.91% is inside the range the first five gave, so the spread holds at 2.22 points for the second time running, and `max_wer` is cleared by 1.14. Best validation loss 2.222347 at epoch 38, the lowest of the six, with the second-worst WER of the six.\n\nThis is the best epoch, like every other reading here. The mean of the same training's ten best epochs scored 25.83%, which is a different configuration and is recorded in CLAUDE.md rather than in this list, because `spread` is derived from it."
     }
   ],
   "spread": {
-    "runs": 5,
+    "runs": 6,
     "wer": [
       26.1,
       27.07,
       27.11,
       27.74,
+      27.91,
       28.32
     ],
     "points": 2.22,
-    "note": "**A training spread over five runs of one configuration: 2.22 points, 447 word errors.** 26.10%, 27.07%, 27.74%, 28.32% and 27.11% of `conformer-large` at dropout 0.2, trained separately and decoded once each, on identical data -- 1,909,193 training frames and 5,100 steps in every one of them.\n\n**It held for the first time with the fifth reading**, having doubled twice while being measured: 0.97 over two runs, 1.64 over three, 2.22 over four and 2.22 over five. One reading landing inside the range is weak evidence that the range is the range -- a spread can only widen or hold, so holding once is what *not* growing looks like and nothing more -- but it is the first observation pointing that way, and the lesson that two runs of a configuration say almost nothing about its spread is untouched.\n\n**The apparent drift is refuted.** The first four readings fell in the order they were run and the fifth landed between the second and the third, so the monotone ordering was noise, as four points could not distinguish. The data was already known not to be what moved: all five trainings read 1,909,193 training frames and 730,948 validation frames over 85 batches an epoch and 5,100 steps, to the digit.\n\n**What it does to the dropout campaign is to finish it.** 0.2's mean over five is 27.27% against 0.3's 27.27% over two -- equal to the second decimal -- and 0.2's range contains both other configurations entirely. The recipe trains 0.2 because it holds the best single reading, not because the curve has a top.\n\n**And it is the reading the accepted best-case anchor was dispatched against.** The anchor is 26.10% with an allowance of 2.95 over this spread of 2.22; 27.11% passes by 1.94. See the ledger's own comment for the decision and for the risk it takes."
+    "note": "**A training spread over six runs of one configuration: 2.22 points, 447 word errors.** 26.10%, 27.07%, 27.74%, 28.32%, 27.11% and 27.91% of `conformer-large` at dropout 0.2, trained separately and decoded once each, on identical data -- 1,909,193 training frames and 5,100 steps in every one of them.\n\n**It held for the first time with the fifth reading**, having doubled twice while being measured: 0.97 over two runs, 1.64 over three, 2.22 over four, five and six. One reading landing inside the range is weak evidence that the range is the range -- a spread can only widen or hold, so holding once is what *not* growing looks like and nothing more -- but it is the first observation pointing that way, and the lesson that two runs of a configuration say almost nothing about its spread is untouched.\n\n**The apparent drift is refuted.** The first four readings fell in the order they were run and the fifth landed between the second and the third, so the monotone ordering was noise, as four points could not distinguish. The data was already known not to be what moved: all five trainings read 1,909,193 training frames and 730,948 validation frames over 85 batches an epoch and 5,100 steps, to the digit.\n\n**What it does to the dropout campaign is to finish it.** 0.2's mean over six is 27.38% against 0.3's 27.27% over two and 0.2's range contains both other configurations entirely. The recipe trains 0.2 because it holds the best single reading, not because the curve has a top.\n\n**And it is the reading the accepted best-case anchor was dispatched against.** The anchor is 26.10% with an allowance of 2.95 over this spread of 2.22; 27.11% passes by 1.94. See the ledger's own comment for the decision and for the risk it takes."
   },
   "features": {
     "measured_at": "fbank, 80 dimensions",
@@ -718,6 +753,11 @@
         "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/51810062403",
         "ours": 27.11,
         "kaldi": 31.0
+      },
+      {
+        "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/51843213187",
+        "ours": 27.91,
+        "kaldi": 30.7
       }
     ],
     "ours_points": 4.25,

@@ -266,6 +266,18 @@ class TestItKeepsTheCheckpoint:
         self.checkpoint(tmp_path / "recipe", kernel)
         assert kernel.keep_checkpoint(str(tmp_path / "recipe")) is None
 
+    def test_an_average_is_kept_beside_it(self, kernel, tmp_path, monkeypatch):
+        published = tmp_path / "working"
+        published.mkdir()
+        monkeypatch.setattr(kernel, "PUBLISHED", str(published))
+        best = self.checkpoint(tmp_path / "recipe", kernel)
+        (best.parent / "avg10.pt").write_bytes(b"mean")
+        kernel.keep_checkpoint(str(tmp_path / "recipe"))
+        assert {p.name: p.read_bytes() for p in published.iterdir()} == {
+            f"best-{kernel.TOPOS}.pt": b"weights",
+            f"avg10-{kernel.TOPOS}.pt": b"mean",
+        }
+
     def test_a_run_that_trained_nothing_says_so(self, kernel, tmp_path, monkeypatch):
         published = tmp_path / "working"
         published.mkdir()

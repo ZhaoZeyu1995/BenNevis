@@ -97,9 +97,9 @@ class TestTheOverrideIsWhereItBelongs:
     def test_the_branch_is_on_the_topology_being_ctc(self):
         # Not on the model, the grammar or anything else: the reason is a
         # property of the topology's own graph.
-        text = (RECIPE / "run.sh").read_text(encoding="utf-8")
-        head = re.search(r"if want_stage 5; then(.{0,400})", text, re.DOTALL)
-        assert head and 'topo} == "ctc"' in head.group(1), head.group(1)[:200]
+        before = stage_five().split("use_den=false")[0]
+        branches = re.findall(r"^\s*(?:if|elif|else|fi)\b.*", before, re.MULTILINE)
+        assert branches and 'topo} == "ctc"' in branches[-1], branches
 
     def test_the_config_still_asks_for_it(self):
         """
