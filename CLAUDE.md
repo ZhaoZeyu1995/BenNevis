@@ -2103,6 +2103,62 @@ and has no reason to doubt it** -- and it is why the new gate is worth
 having at all: the best case is claimed in prose, and prose is what
 goes stale.
 
+**And the fifth dropout-0.2 reading is in: the spread holds at 2.22 for
+the first time, and the drift four points in a line suggested is
+refuted.** Run 51810062403 decoded a fifth 60-epoch training of the same
+configuration, pinned to `747aa5c`, dispatched to test the anchor
+accepted above:
+
+| | run 1 | run 2 | run 3 | run 4 | **run 5** |
+| --- | --- | --- | --- | --- | --- |
+| WER, `tglarge` | **26.10%** | 27.07% | 27.74% | 28.32% | **27.11%** |
+| errors of 20,138 | 5,257 | 5,451 | 5,586 | 5,704 | 5,459 |
+| sub | 3,847 | 4,017 | 3,992 | 4,170 | 4,061 |
+| del | 1,041 | 1,009 | 1,157 | 1,111 | **939** |
+| ins | 369 | 425 | 437 | 423 | **459** |
+| the oracle | 22.11% | 22.79% | 23.56% | 24.02% | 23.02% |
+| `decode-faster` | 30.7% | 30.7% | 31.1% | **32.7%** | 31.0% |
+| best valid loss | 2.28353 | 2.248118 | 2.259448 | 2.251312 | **2.234945** |
+| at epoch | 50 | 46 | 38 | 43 | 43 |
+| runner | Intel 8370C | Intel 6975P-C | AMD 9V74 | Intel 6975P-C | AMD 7763 |
+
+**27.11% lands between the second and the third readings, so the spread
+stays at 2.22 points and `max_wer` is cleared by 1.94.** That is the
+first of four additions not to widen it -- 0.97, 1.64, 2.22, 2.22 -- and
+it is worth exactly what it is: a spread can only widen or hold, so
+holding once is what *not* growing looks like and is one observation,
+not a trend.
+**What it does settle is the ordering, which is why it was worth
+dispatching.** The first four readings fell in the order they were run,
+and this file recorded that four points in a line cannot be told from
+noise by four points. The fifth lands back near the second, so the
+monotone appearance **was** noise -- settled by a run rather than by an
+argument, which is the only way this corpus has ever settled anything.
+The corpus was already exonerated by measurement: all five trainings
+read 1,909,193 training frames and 730,948 validation frames over 85
+batches an epoch and 5,100 steps, to the digit.
+**And it makes the dropout dead heat exact.** 0.2's mean over five
+readings is **27.27%** and 0.3's over two is **27.27%** -- equal to the
+second decimal. The retraction in #263 said the two were not separable;
+five readings against two say they are measuring the same thing.
+**The error shape is the only column that moves, and it moves the way a
+gain does.** 939 deletions is the fewest of the five and 459 insertions
+the most, so this is the least blank-dominant run of the configuration
+-- the signature every acoustic improvement on this corpus has had,
+arriving here inside one configuration's noise rather than from any
+change. A shape that appears without a cause is a useful reminder of how
+little the shape alone carries.
+**The loss is now wrong for the ninth time, and more sharply.** 2.234945
+is the **best** validation loss of the five and its WER is the third of
+five; all five losses sit inside 0.049 nats while the WERs span 2.22
+points. The curve chooses `best.pt` within a run and orders nothing
+else.
+**`decode-faster` reads 31.0%, interior to its own range**, so
+`kaldi_tracking`'s two spans are unchanged at 4.25 and 2.10 points and
+the band still sits inside the training spread -- by 0.12, which is the
+thinnest it has been and the thing to watch next, since
+`test_the_band_the_kaldi_gates_rest_on_is_measured` requires it.
+
 **Speed perturbation is not an established gain, and the figures first
 written here said it was.** They were 0.67 points over the better
 unperturbed run and 1.12 over the mean; the arithmetic is **0.22 and
