@@ -63,11 +63,20 @@
     "**`max_wer` tightens with the anchor and its allowance does not.**",
     "33.0 became 31.72 with the fast configuration and is **29.05** now,",
     "which is the same 2.95 points over a better anchor rather than a",
-    "gate sized to a spread. The spread it must cover is 0.97 points, so",
-    "there is room to tighten this honestly once a third reading of the",
-    "configuration exists -- and `test_the_gate_covers_the_spread_it_",
+    "gate sized to a spread. The spread it must cover was 0.97 points over",
+    "two runs, so the entry here said there was room to tighten this once",
+    "a third reading existed -- and `test_the_gate_covers_the_spread_it_",
     "recorded` is doing real work again, where at a 0.01-point decode",
     "spread it was nearly vacuous.",
+    "",
+    "**The third reading landed and the tightening is off, which is the",
+    "measurement rather than a failed run.** Run 51687071909 scored",
+    "27.74%, outside the 26.10 to 27.07 band the tightening was made",
+    "conditional on before it was dispatched, so the spread is **1.64",
+    "points** and 29.05 stays. The allowance is 2.95 over a spread of",
+    "1.64, which is no longer the comfortable multiple it was at 0.97 --",
+    "and what the run established is that 0.97 was an unlucky pair rather",
+    "than a noise floor. A gate sized to it would have been sized to luck.",
     "",
     "Judge a change against `measured_wer`, not against `max_wer`.",
     "**Raising `max_wer` to make a run pass is how a ledger stops meaning",
@@ -231,16 +240,51 @@
       },
       "kaldi_note": "Rescored, so this `decode-faster` figure is not of the same thing -- it is that decoder's unrescored reading of the same posteriors, recorded because it was taken rather than hidden because it is not comparable. **Hiding it is what the gate used to require**, and the two readings of this configuration are why that changed: both are 30.7% under `decode-faster` while ours differ by 0.97 points, which is the clearest statement in this file that its reading has stopped tracking ours.",
       "note": "**The second training run of the identical configuration, and the half of the dropout result that one run could not give.** Same 60 epochs on two T4s, same overrides, pinned to `5008af0`; it trained to a best validation loss of 2.248118 at epoch 46 against the anchor's 2.28353 at 50 -- a **better** loss and a 0.97-point worse WER, which is the loss trap arriving within one configuration.\n\n**0.97 points is this configuration's training spread**, measured the way the 6.74M's 1.26 was, and it is the figure every comparison on this corpus should now be read against. Both runs were decoded on Intel runners, so neither the vendor residual nor the decode is in it."
+    },
+    {
+      "topology": "ctc",
+      "wer": 27.74,
+      "errors": 5586,
+      "breakdown": {
+        "substitutions": 3992,
+        "deletions": 1157,
+        "insertions": 437
+      },
+      "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/51687071909",
+      "date": "2026-12-24",
+      "image": "ghcr.io/zhaozeyu1995/bennevis-kaldi@sha256:2966c80fb4122ebf5f43b6d2bccbf0586a7af3dcedd2124520b48a0ec8382c1a",
+      "runner": "AMD EPYC 9V74, 4 cores, 16GiB",
+      "decode_only": true,
+      "checkpoint": "https://github.com/ZhaoZeyu1995/BenNevis/releases/download/models/mini-librispeech-large-conformer-dropout02-run3-ep38/best.pt",
+      "lm": "tgmed",
+      "rescore_lm": "tglarge",
+      "lm_scale": 1,
+      "max_sum_dur": 120.0,
+      "accum_grad_steps": 1,
+      "amp": true,
+      "dropout": 0.2,
+      "attention_dropout": 0.2,
+      "kaldi_wer": 31.1,
+      "kaldi_breakdown": {
+        "correct": 70.8,
+        "substitutions": 21.0,
+        "deletions": 8.2,
+        "insertions": 1.9,
+        "sentence_error": 94.5
+      },
+      "kaldi_note": "Rescored, so this is `decode-faster`'s unrescored reading of the same posteriors and not of the same thing -- recorded because it was taken. **It is the worst of the three on that decoder as well**, 31.1% against 30.7% twice, so within this configuration the two decoders do agree on the ordering; what they disagree on is the size, 0.40 points against our 1.64.",
+      "note": "**The third training of this configuration, dispatched to tighten the gate, and it widened the spread instead.** 27.74% against 26.10% and 27.07%, so the three readings span **1.64 points** rather than 0.97 and `max_wer` stays at 29.05. That is the honest outcome of the measurement rather than a failed run: a spread is a maximum minus a minimum, so a third reading can only widen it or leave it alone, and the rule this run was dispatched under -- tighten only if it lands inside 26.10 to 27.07 -- was written down before the number arrived.\n\n**It is the first reading of this configuration taken from the recipe's own defaults.** Runs 1 and 2 were pinned to `5008af0` and set `model.kwargs.dropout=0.2` as a Hydra override; this one is pinned to `d1f0a46` and took the dropout from `conf/model/conformer-large.yaml`, with the kernel logging `--model conformer-large --hydra_opts trainer.max_epochs=60` and 29,417,435 parameters. So the re-anchoring commit reproduces the configuration it anchored on, which nothing else checks end to end.\n\n**And it is the first decoded on AMD**, an EPYC 9V74 against two Intel runners, so the cross-vendor feature residual is in this reading and the two before it. That residual is about one word of 20,138 and this gap is 329, so it explains none of it.\n\nBest validation loss 2.259448 at epoch 38, between the other two runs' 2.28353 and 2.248118 -- so the loss orders these three runs 2, 3, 1 and their WERs order them 1, 2, 3, which is the exact reverse and the eighth time on this corpus that the curve has pointed the wrong way."
     }
   ],
   "spread": {
-    "runs": 2,
+    "runs": 3,
     "wer": [
       26.1,
-      27.07
+      27.07,
+      27.74
     ],
-    "points": 0.97,
-    "note": "**A training spread, and the second this corpus has measured.** Two runs of `conformer-large` at dropout 0.2, trained separately and decoded once each, 0.97 points and 194 word errors apart from validation losses 0.035 nats apart -- the better loss belonging to the worse WER.\n\nIt replaces the 6.74M configuration's **1.26 points**, which is still the figure to read every comparison in CLAUDE.md against, since almost all of them were taken on that model. The two are of the same quantity measured on different models, so the narrower figure here is not evidence that training has become more reproducible: two runs give one observation of the gap rather than an estimate of its distribution, and 0.97 is a **lower bound** on the noise.\n\n**What it does to the capacity and dropout results.** Both survive it: the dropout's 1.51 points on the means is over 1.5 spreads, both 0.2 runs beat both 0.1 runs, and the worst 0.2 run betters the best 0.1 run by 0.75 points, which is the comparison that does not need a spread at all. 0.3 against 0.1, at 0.37 points, remains nothing."
+    "points": 1.64,
+    "note": "**A training spread over three runs of one configuration, and it grew when the third was meant to shrink it.** 26.10%, 27.07% and 27.74% of `conformer-large` at dropout 0.2, trained separately and decoded once each: **1.64 points, 329 word errors**. Run 3 was dispatched to tighten `max_wer` and the arithmetic of a spread is why it could not -- max minus min only ever widens.\n\n**Three observations are still three**, and the figure is a lower bound on the noise rather than an estimate of its distribution. What it does buy is that 0.97 was an unlucky pair: the two Intel readings happened to be the closest two of three, and a gate sized to them would have been sized to luck. **That is the finding of this run**, and it is worth more than the 0.95 points of tightening it did not deliver.\n\nIt replaces the 6.74M configuration's 1.26 points as this configuration's noise floor and does **not** replace it as the figure to read the rest of CLAUDE.md against: almost every comparison there was taken on the smaller model.\n\n**What survives it.** The dropout result does: 0.2's three runs are 26.10, 27.07 and 27.74 against 0.1's 27.68 and 28.36, so the ranges now **overlap** -- 27.74 is worse than 27.68 -- and the mean is 26.97% against 28.02%, 1.05 points. The clean claim that both 0.2 runs beat both 0.1 runs is **gone**: what stands is a 1.05-point difference of means against a 1.64-point spread, which is a direction rather than a measurement. The capacity result is untouched, having been taken at a fixed dropout on both sides."
   },
   "features": {
     "measured_at": "fbank, 80 dimensions",
@@ -492,10 +536,15 @@
         "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/51359295744",
         "ours": 26.1,
         "kaldi": 30.7
+      },
+      {
+        "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/51687071909",
+        "ours": 27.74,
+        "kaldi": 31.1
       }
     ],
     "ours_points": 4.25,
-    "kaldi_points": 0.3,
-    "note": "**How far `decode-faster`'s reading has drifted from ours, recorded as a figure because two gates rested on it tracking.** Every reading in this file that carries both decoders' figures on a conformer checkpoint, oldest first: our search improves by **4.25 points** across them while Kaldi's moves **0.30**, which is a quarter of the 1.26-point spread the 6.74M configuration measured and a third of this one's 0.97.\n\n**So the margin beside `kaldi_wer` is not a measurement of the search.** It was read as one -- 'the Python search wins by deleting less', on eight checkpoints -- and that reading was sound while the two moved together, which they did through the `rnnp` era: 46.56% against 48.8%, 47.21% against 49.1%, 47.52% against 49.7%, every step in both. It stopped at the conformer, and the unrescored measurement says why rather than leaving it to inference: on the same two checkpoints our own unrescored search gains **1.40 points** for the capacity where `decode-faster` gains **0.00**, so what it cannot see is a better-calibrated model rather than a better search.\n\n**Which is why the gates were extended rather than loosened.** A rescored reading may now carry this figure -- recording a measurement is never the error; hiding it was -- and a superseded reading's Kaldi figure may beat the anchor's by up to `kaldi_points`, because an unchanged reading of an improved model is what this block measures. Nothing else was relaxed: ours must still beat it on every reading, and the like-for-like deletion comparison is still asserted wherever our reading is unrescored."
+    "kaldi_points": 0.5,
+    "note": "**How far `decode-faster`'s reading has drifted from ours, recorded as a figure because two gates rested on it tracking.** Every reading in this file that carries both decoders' figures on a conformer checkpoint, oldest first: our search improves by **4.25 points** across them while Kaldi's moves **0.50**, which is under a third of the 1.64-point training spread.\n\n**So the margin beside `kaldi_wer` is not a measurement of the search.** It was read as one -- 'the Python search wins by deleting less', on eight checkpoints -- and that reading was sound while the two moved together, which they did through the `rnnp` era: 46.56% against 48.8%, 47.21% against 49.1%, 47.52% against 49.7%, every step in both. It stopped at the conformer, and the unrescored measurement says why rather than leaving it to inference: on the same two checkpoints our own unrescored search gains **1.40 points** for the capacity where `decode-faster` gains **0.00**, so what it cannot see is a better-calibrated model rather than a better search.\n\n**Within one configuration it does still order the runs**, which is the one thing the third dropout-0.2 reading added: 30.7%, 30.7% and 31.1% against our 26.10%, 27.07% and 27.74%, so the worst run is the worst on both decoders. The ordering survives and the scale does not -- 0.40 points of its range against 1.64 of ours.\n\n**Which is why the gates were extended rather than loosened.** A rescored reading may now carry this figure -- recording a measurement is never the error; hiding it was -- and a superseded reading's Kaldi figure may beat the anchor's by up to `kaldi_points`, because an unchanged reading of an improved model is what this block measures. Nothing else was relaxed: ours must still beat it on every reading, and the like-for-like deletion comparison is still asserted wherever our reading is unrescored."
   }
 }

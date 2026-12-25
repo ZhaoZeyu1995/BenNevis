@@ -84,15 +84,24 @@
 # **That prediction was right about the turnover and wrong about the
 # knob, and the dropout below is 0.2 because of it.** The curve did turn
 # over early -- epoch 34 of 60 -- and the regulariser that answered it
-# was the dropout after all: 0.2 is worth **1.51 points** over 0.1 on the
-# configuration means, both 0.2 runs beat both 0.1 runs, and the worst
-# 0.2 run betters the best 0.1 run by 0.75. The "0.3 worse than 0.1"
+# was the dropout after all: 0.2 is worth **1.05 points** over 0.1 on the
+# configuration means, three runs against two. The "0.3 worse than 0.1"
 # reading that pointed away from this knob was taken on `conformer.yaml`
 # at 6.74M, where there was little to regularise; at 29.4M the curve has
-# an interior optimum, and 0.3 is worse than both 0.2 runs by 0.83 to
-# 1.46 points -- so **0.2 is the top of the curve rather than a direction
-# to keep going in**. SpecAugment's widths are still untouched and are
-# still the next thing.
+# an interior optimum at 0.2, which is **0.68 points** better in the mean
+# than 0.3 -- so it is the top of the curve rather than a direction to
+# keep going in. SpecAugment's widths are still untouched and are still
+# the next thing.
+#
+# **Those figures were 1.51 and "both 0.2 runs beat both 0.1 runs" until
+# a third 0.2 run landed, and the clean version of the claim is gone.**
+# Run 3 scored 27.74% against 0.1's 27.68% and 28.36%, so the two
+# configurations' ranges now overlap and 0.3's single reading is better
+# than it by 0.24 points at the shared best weight. What stands is a
+# difference of means, 1.05 points against a **1.64-point** training
+# spread -- a direction rather than a measurement, and 0.2 is the default
+# because it is the best mean of the three rather than because it is
+# cleanly separated. The three readings are in the WER ledger.
 #
 # The two dropouts move together, as they did in the measurement: nothing
 # has measured them apart, so splitting them here would be a setting with
