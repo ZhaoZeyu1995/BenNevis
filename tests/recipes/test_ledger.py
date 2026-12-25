@@ -972,6 +972,42 @@ class TestMiniLibrispeech:
             for key in ("run", "date", "note"):
                 assert run.get(key), f"{run['run']}: {key}"
 
+    def test_the_anchor_is_the_best_reading_on_record(self, ledger):
+        """
+        This corpus anchors on a **best case**, deliberately and on the
+        author's decision: `measured_wer` is the best of the recorded
+        readings rather than a mean or a typical one, because a mean is
+        a figure no run produces and `measured_errors`, the breakdown
+        and `checkpoint` would then describe a run that is not the
+        anchor.
+
+        That is only safe in conjunction with two checks that already
+        exist -- the allowance covers the whole recorded spread, and
+        every recorded reading is inside the gate -- so what this adds
+        is the leg neither of them states: that the anchor really is
+        the best reading. Re-anchoring on a middling reading passes
+        both of those and fails here, which matters because the
+        ledger's own comment asserts the best case in prose and prose
+        is what goes stale.
+
+        It is a claim about `other_runs`, which hold readings of the
+        anchor's own configuration. `superseded_runs` is a different
+        question and has its own check, since a reading superseded by
+        a change taken for speed at parity may legitimately be better.
+        """
+        anchor = {
+            topology: entry["measured_wer"]
+            for topology, entry in ledger["topologies"].items()
+        }
+        for run in ledger["other_runs"]:
+            best = anchor[run["topology"]]
+            assert run["wer"] >= best, (
+                f"{run['run']} reads {run['wer']}% against the "
+                f"{run['topology']} anchor's {best}%, so the anchor is "
+                f"not the best reading on record -- either re-anchor on "
+                f"this run or stop claiming a best case in `_comment`"
+            )
+
     def test_the_superseded_readings_are_not_in_the_spread(self, ledger):
         """
         `spread` is derived from the anchor and `other_runs`, and the
