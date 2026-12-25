@@ -1220,6 +1220,13 @@ def keep_checkpoint(recipe: str) -> Optional[str]:
         f"{target}, {os.path.getsize(target) / 1e6:.0f}MB -- "
         f"`kaggle kernels output` will carry it",
     )
+    # `--average N` in RECIPE_OPTS leaves an `avgN.pt` beside it.
+    folder = os.path.dirname(source)
+    for name in sorted(os.listdir(folder)):
+        if re.fullmatch(r"avg\d+\.pt", name):
+            kept = os.path.join(PUBLISHED, f"{name[:-3]}-{TOPOS}.pt")
+            shutil.copyfile(os.path.join(folder, name), kept)
+            report("kept", kept)
     return target
 
 
@@ -1780,6 +1787,8 @@ def train_predict_score(recipe: str, environment: dict, world: int) -> int:
     elapsed = time.time() - started
     if status:
         report("FAIL", f"training failed after {elapsed:.0f}s")
+        # Stage 5 averages after it trains, so there may be a good model.
+        keep_checkpoint(recipe)
         return 1
     report(
         "OK",

@@ -2194,6 +2194,45 @@ four. Two is barely a vote, a tie going to the first.
 trainings and five decodes, where the ledger gates what one `./run.sh`
 produces, and the readings it is built from are already recorded there.
 
+**Averaging the weights of one training's ten best epochs is worth 2.08
+points, the largest gain on this corpus since the conformer.** The sixth
+dropout 0.2 training kept its ten epochs with the lowest validation loss,
+and the same decode read the best one and the two means:
+
+| run 6 | WER | sub | del | ins | at the 0.5 weight | oracle | `decode-faster` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| best epoch, 38 | 27.91% | 4,073 | 1,117 | 431 | 27.10% | 23.19% | 30.7% |
+| mean of 5 epochs | 26.15% | 3,840 | 1,048 | 378 | 25.46% | 21.77% | 29.5% |
+| **mean of 10 epochs** | **25.83%** | 3,826 | 981 | 394 | **25.12%** | 21.48% | **29.5%** |
+
+**The training spread does not apply to this gap**, which is why one
+training can show it: all three rows are one training, so the 2.22 points
+between trainings is held still. Resampling the 26 chapters puts the gain
+of the ten-epoch mean at 1.42 to 2.75 points, and 22 of them improve. The
+ten-epoch mean was named the main result before any of it was decoded.
+What one training cannot show is that the *next* one gains as much.
+**25.12% is the best single-model figure on record**, from a training
+whose best epoch was the second worst of six.
+**`decode-faster` gains 1.2 points as well**, so it is the model rather
+than our search. The model is the same size and costs the same to decode.
+**This does not contradict the averaged posteriors above.** Epochs of one
+training share an alignment; separate trainings do not, and neither their
+posteriors nor their weights can be averaged.
+**`--average 10` does it in the recipe, and it is off.** Stage 5 then keeps
+ten epochs and writes `avg10.pt`, and stage 6 predicts with it. The ledger
+anchors on the best epoch, so the default changes together with the
+anchor, once a second training has been measured. Runs 51843213187,
+51857016386 and 51850214040, in the table's order.
+
+**The best epoch is an ordinary sixth reading: the spread holds at 2.22
+points**, `max_wer` is cleared by 1.14 and the mean of the six is 27.38%.
+Its validation loss, 2.222347, is the lowest of the six and its WER the
+second worst.
+**As a sixth voter it takes the vote from 23.64% to 23.47%**, and its
+ten-epoch mean in its place to **23.22%**; both are means over 60 sampled
+orders. Voting over transcripts at the 0.5 weight instead, which run 5
+lacks, five systems give 23.06% and 22.83%.
+
 **Speed perturbation is not an established gain, and the figures first
 written here said it was.** They were 0.67 points over the better
 unperturbed run and 1.12 over the mean; the arithmetic is **0.22 and
