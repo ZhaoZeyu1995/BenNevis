@@ -1729,6 +1729,30 @@ runs beat both 0.1 runs, the worst 0.2 run bettering the best 0.1 run by
 **0.75 points** -- the same shape as the capacity result, and the thing
 one run could not say. 25.65% is still the best single reading on this
 corpus and **25.97% is the best configuration mean**.
+
+**A third dropout-0.2 run has landed and it takes the clean half of that
+claim away: the ranges overlap now and what stands is a difference of
+means.** Run 51687071909 decoded a third 60-epoch training of the same
+configuration -- the figures are in the entry below, with the training
+spread it widened -- and at the shared best weight it reads **27.35%**
+against 0.1's 27.03% and 27.93%. So:
+
+| at the 0.5 weight | 0.1 | 0.2 | 0.3 |
+| --- | --- | --- | --- |
+| runs | 27.03, 27.93 | 25.65, 26.28, **27.35** | 27.11 |
+| mean | 27.48% | **26.43%** | 27.11% |
+| against 0.2's mean | 1.05 | -- | 0.68 |
+
+**"Both 0.2 runs beat both 0.1 runs" is gone** -- 27.35 is worse than
+27.03 -- and so is "0.3 is worse than both 0.2 runs", since 27.11 betters
+the third by 0.24. The interior optimum survives and nothing else of the
+shape does: 0.2 is the best mean of the three configurations, by 1.05
+points over 0.1 and 0.68 over 0.3, against a spread now measured at
+**1.64**. Both gaps are inside it, so this is a direction rather than a
+measurement, and the recipe trains 0.2 because it is the best mean rather
+than because it is cleanly separated. The three-against-two counting is
+the strongest form left, and it is weaker than the two-against-two
+counting it replaces -- which is what a third observation is for.
 **And 0.3's error shape is a failure mode new to this file.** At its
 best weight it has the most substitutions of any large run, 4,054
 against 0.2 run 2's 3,884, while its deletions are slightly *lower*, 959
@@ -1874,6 +1898,68 @@ loudly all the same, because that test counts what its pattern found --
 `assert len(found) == 4` -- which is the paired half this file keeps
 prescribing for a detector, working as intended on the first name it had
 not anticipated.
+
+**And the third reading of that configuration was dispatched to tighten
+the gate and widened the spread instead, which is the measurement rather
+than a failed run.** Run 51687071909 decoded a third 60-epoch training of
+`conformer-large` at dropout 0.2, and the rule it was dispatched under
+was written down before the number arrived: tighten `max_wer` only if the
+reading lands inside the 26.10 to 27.07 the first two gave, because a
+spread is a maximum minus a minimum and a third observation can only
+widen it or leave it alone. It landed outside.
+
+| | run 1 | run 2 | **run 3** |
+| --- | --- | --- | --- |
+| WER, `tglarge` | **26.10%** | 27.07% | 27.74% |
+| errors of 20,138 | 5,257 | 5,451 | 5,586 |
+| sub / del / ins | 3,847/1,041/369 | 4,017/1,009/425 | 3,992/1,157/437 |
+| at the 0.5 weight | 25.65% | 26.28% | 27.35% |
+| the oracle of the 20-best | 22.11% | 22.79% | 23.56% |
+| `decode-faster` | 30.7% | 30.7% | 31.1% |
+| best validation loss | 2.28353 | **2.248118** | 2.259448 |
+| at epoch | 50 | 46 | **38** |
+| runner | Intel 8370C | Intel 6975P-C | **AMD 9V74** |
+
+**So the spread is 1.64 points, 329 word errors, and `max_wer` stays at
+29.05.** The allowance is 2.95 over 1.64, which is no longer the
+comfortable multiple it was over 0.97 -- and the finding is that **0.97
+was an unlucky pair rather than a noise floor**: the two Intel readings
+happened to be the closest two of three, and a gate sized to them would
+have been sized to luck. That is worth more than the 0.95 points of
+tightening it did not buy, and it is the second time on this corpus that
+a figure taken from two runs has been revised by a third.
+**The deletion column is where it moves, in the wrong direction**: 1,157
+against 1,041 and 1,009, with substitutions level across all three. So
+the worst of the three is the most blank-dominant, which is this file's
+standing signature read backwards.
+**It is the first reading of this configuration taken from the recipe's
+own defaults**, which is what makes it a check as well as a reading. Runs
+1 and 2 were pinned to `5008af0` with `model.kwargs.dropout=0.2` as a
+Hydra override; this one is pinned to `d1f0a46` and took the dropout from
+`conf/model/conformer-large.yaml`, the kernel logging
+`--model conformer-large --hydra_opts trainer.max_epochs=60` and
+29,417,435 parameters. So the re-anchoring commit reproduces the
+configuration it anchored on, end to end, which the coupling test can
+only assert one file at a time.
+**And it is the first decoded on AMD**, so the cross-vendor residual is
+now inside this configuration's spread. It is about one word of 20,138
+and the gap is 329, so it explains none of it -- but a fourth reading
+should be read knowing that the three differ in the runner as well as in
+the training.
+**The loss ordering is the exact reverse of the WER ordering, which is
+the eighth time.** 2.248118, 2.259448 and 2.28353 order the runs 2, 3, 1;
+their WERs order them 1, 2, 3. Within one configuration, one commit and
+one set of overrides, the curve is not merely uninformative about which
+training is better -- on these three it is anti-correlated, and the only
+thing it has reliably been good for remains choosing `best.pt` inside a
+run.
+**`decode-faster` orders the three correctly and at a quarter of the
+scale**, 30.7%, 30.7% and 31.1% against our 26.10%, 27.07% and 27.74%, so
+`kaldi_tracking.kaldi_points` is 0.50 now rather than 0.30. That is the
+first evidence that the divergence recorded there is one of *scale*
+rather than of direction: within a configuration the two decoders agree
+on which run is worst and disagree by 0.40 points against 1.64 on how
+much.
 
 **Speed perturbation is not an established gain, and the figures first
 written here said it was.** They were 0.67 points over the better
