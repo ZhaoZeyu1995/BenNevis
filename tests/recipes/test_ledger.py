@@ -648,32 +648,39 @@ class TestMiniLibrispeech:
                 "considered asymmetry from a lost measurement"
             )
 
-    def test_kaldis_reading_has_stopped_tracking_ours(self, ledger):
+    def test_the_band_the_kaldi_gates_rest_on_is_measured(self, ledger):
         """
-        **The divergence, asserted from the readings rather than written
-        down -- because two gates in this file used to rest on it not
-        existing.**
+        **The band two gates in this file are bounded by, checked against
+        the readings it is derived from -- and the assertion it used to
+        make has been retracted by a measurement.**
 
-        `kaldi_wer` was recorded as a cross-check on the graph and search
-        chain, and the margin beside it was read as the search's: "the
-        Python search wins by deleting less", on eight checkpoints. That
-        reading was sound while the two decoders moved together, which
-        they did through the `rnnp` era -- 46.56% against 48.8%, 47.21%
-        against 49.1%, 47.52% against 49.7%, every step in both. It
-        stopped at the conformer. Measured unrescored on the same two
-        checkpoints, our search gains **1.40 points** for the capacity
-        where `decode-faster` gains **0.00**, so what that decoder cannot
-        see is a better-calibrated model rather than a better search.
+        This test asserted that our figure had moved across the conformer
+        readings by more than `decode-faster`'s **by more than the
+        training spread**, which was true when it was written: 4.25
+        points against 0.30. Run 51705394868 then read 32.7% on that
+        decoder against 30.7%, 30.7% and 31.1% for the other three runs
+        of one configuration, taking its span to 2.10 -- and the spread
+        those readings sit in to 2.22. So the flatness was an artefact of
+        comparing configurations that differ by less than their own
+        noise, and two spans over a set that mixes rescored and
+        unrescored readings of ours was the wrong instrument for the
+        claim anyway.
 
-        So the block is derived data, checked the way `spread` is: each
-        reading it names must be a reading this file records, with those
-        two figures, and the spans must be the arithmetic of them. What
-        it then asserts is the claim itself -- that our figure has moved
-        by more than Kaldi's by more than the noise -- and that the band
-        it licences elsewhere is **smaller than the training spread**,
-        which is what stops `kaldi_band` becoming a hole: a bound wider
-        than the noise would admit a real regression in the one figure
-        that cannot be ours.
+        **What replaces it is the like-for-like pair**, which holds the
+        grammar still: `unrescored` names two readings where *both*
+        columns are unrescored, and there our search gains 1.40 points
+        for the capacity step where `decode-faster` gains 0.10 in the
+        wrong direction. One checkpoint pair, measured properly, against
+        eight readings measured across a confound.
+
+        So what is asserted here is: the block exists and says why, each
+        reading it names is a reading this file records with those two
+        figures, the spans are the arithmetic of them, the like-for-like
+        pair shows our search moving further than Kaldi's, and the band
+        is **smaller than the training spread** -- which is what stops
+        `kaldi_band` becoming a hole, since a bound wider than the noise
+        would admit a real regression in the one figure that cannot be
+        ours.
         """
         tracking = ledger.get("kaldi_tracking")
         assert tracking, (
@@ -718,14 +725,36 @@ class TestMiniLibrispeech:
         assert abs(tracking["ours_points"] - (max(ours) - min(ours))) < 0.01
         assert abs(tracking["kaldi_points"] - (max(kaldi) - min(kaldi))) < 0.01
 
-        spread = float(ledger["spread"]["points"])
-        assert tracking["ours_points"] - tracking["kaldi_points"] > spread, (
-            f"our figure moves {tracking['ours_points']} points across "
-            f"these readings and decode-faster's {tracking['kaldi_points']}, "
-            f"a divergence inside the {spread}-point training spread -- so "
-            f"the two still track and this block should not be licencing a "
-            f"band at all"
+        # **The like-for-like pair, which is what licences the band now
+        # that the two spans above do not.** Both columns unrescored on
+        # the same checkpoints, so the grammar is held still and what is
+        # left is the searches.
+        pair = tracking.get("unrescored")
+        assert pair and pair.get("note"), (
+            "kaldi_tracking records no unrescored pair, so the only "
+            "like-for-like comparison of the two decoders is not in this "
+            "file and the band rests on two spans over a mixed set"
         )
+        assert len(pair["runs"]) >= 2, "a comparison needs two readings"
+        for reading in pair["runs"]:
+            assert reading["run"] in recorded, (
+                f"{reading['run']} is named in kaldi_tracking.unrescored "
+                f"and is not a reading this ledger records"
+            )
+            ours_here, kaldi_here = recorded[reading["run"]]
+            assert abs(reading["ours"] - ours_here) < 0.01, reading["run"]
+            assert kaldi_here is not None, reading["run"]
+            assert abs(reading["kaldi"] - kaldi_here) < 0.01, reading["run"]
+        mine = [reading["ours"] for reading in pair["runs"]]
+        theirs = [reading["kaldi"] for reading in pair["runs"]]
+        assert (max(mine) - min(mine)) > (max(theirs) - min(theirs)), (
+            f"our unrescored search moves {max(mine) - min(mine):.2f} "
+            f"points across these checkpoints and decode-faster's moves "
+            f"{max(theirs) - min(theirs):.2f} -- with the grammar held "
+            f"still the two track, so nothing here licences a band"
+        )
+
+        spread = float(ledger["spread"]["points"])
         assert tracking["kaldi_points"] < spread, (
             f"the band this block licences, {tracking['kaldi_points']} "
             f"points, is not smaller than the {spread}-point training "

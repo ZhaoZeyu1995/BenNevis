@@ -1753,6 +1753,62 @@ measurement, and the recipe trains 0.2 because it is the best mean rather
 than because it is cleanly separated. The three-against-two counting is
 the strongest form left, and it is weaker than the two-against-two
 counting it replaces -- which is what a third observation is for.
+
+**A fourth 0.2 run and a second 0.3 run finish the job: the interior
+optimum is not there, and the dropout campaign's conclusion is
+retracted.** Runs 51705394868 and 51710808699 decoded a fourth 60-epoch
+training at 0.2 and a second at 0.3, identically to the four before
+them:
+
+| `tglarge` | 0.1 | 0.2 | 0.3 |
+| --- | --- | --- | --- |
+| readings | 27.68, 28.36 | 26.10, 27.07, 27.74, **28.32** | 27.60, **26.94** |
+| mean | 28.02% | 27.31% | **27.27%** |
+| range | 0.68 | **2.22** | 0.66 |
+| at the 0.5 weight | 27.48% | 26.74% | **26.70%** |
+| the oracle | 23.25, 23.96 | 22.11, 22.79, 23.56, 24.02 | 23.19, 22.47 |
+| `decode-faster` | 30.7, 31.6 | 30.7, 30.7, 31.1, **32.7** | 31.5, 31.5 |
+
+**0.3 is ahead of 0.2 by 0.04 points on the means, and 0.2's range
+contains both of the others entirely.** So the shape the campaign was
+built to find -- a maximum at 0.2 with both ends worse -- survives as
+nothing more than 0.2 holding the best *single* reading, 26.10%. The
+honest table is three configurations whose means span 0.75 points
+against a training spread of **2.22**, which is to say they are not
+separable on this corpus at all.
+**The recipe keeps 0.2 and the reason is now narrow**: it holds the best
+single reading and its mean is within 0.04 points of 0.3's, so moving the
+default would re-anchor the ledger on a coin toss. What is no longer
+claimed is that the dropout was *tuned*.
+**It is the two-against-two lesson for the third time in three days, and
+each time the correction went the same way.** 1.83 points became 1.51 on
+a repeat, 1.51 became 1.05 on a third run, and 1.05 became 0.04 against
+0.3 on a fourth -- every revision shrinking, because the first comparison
+of any pair of configurations here is a comparison of two draws from a
+2.22-point distribution and the extreme draws are what get reported. The
+rule this yields is worth more than the dropout result it dissolved:
+**on this corpus, two runs a side cannot measure anything smaller than
+about two points**, and that covers almost every acoustic comparison in
+this file.
+**The spread itself has doubled twice while being measured** -- 0.97 over
+two runs, 1.64 over three, 2.22 over four -- which is what a lower bound
+on a range does as observations accumulate. The 6.74M model's 1.26 points
+is two runs and should be read as the same kind of floor.
+**The four 0.2 readings fall in the order they were run**, 26.10, 27.07,
+27.74, 28.32, and four points in a line is not something four points can
+distinguish from noise. **The data is not what drifted**: all five
+trainings read **1,909,193 training frames and 730,948 validation
+frames** over 85 batches an epoch and 5,100 steps, to the digit, so the
+openslr mirror fallback that landed between runs 2 and 3 changed nothing
+about the corpus. That was worth measuring rather than inferring from the
+mirrors being byte-identical.
+**And the loss is now useless at this scale in a way worth stating
+once.** All six large-conformer runs' best validation losses sit between
+2.248 and 2.284 -- 0.036 nats -- while their WERs span 2.22 points, and
+0.3 run 2's loss lands *inside* the 0.2 cluster. Within the four 0.2 runs
+the second-best loss belongs to the worst WER. So the curve orders
+neither configurations nor runs of one configuration here; it chooses
+`best.pt` within a run and nothing else.
 **And 0.3's error shape is a failure mode new to this file.** At its
 best weight it has the most substitutions of any large run, 4,054
 against 0.2 run 2's 3,884, while its deletions are slightly *lower*, 959
@@ -1960,6 +2016,41 @@ first evidence that the divergence recorded there is one of *scale*
 rather than of direction: within a configuration the two decoders agree
 on which run is worst and disagree by 0.40 points against 1.64 on how
 much.
+
+**And the fourth reading retracted that block's claim outright, which is
+the gate catching its own premise.** Run 51705394868 read **32.7%** on
+`decode-faster` against 30.7%, 30.7% and 31.1% for the other three runs
+of one configuration -- so its span over the conformer readings is
+**2.10 points**, not the 0.30 the block recorded, and
+`test_kaldis_reading_has_stopped_tracking_ours` failed with its own
+message: *a divergence inside the training spread means the two still
+track and this block should not be licencing a band at all*. The
+flatness was an artefact of comparing configurations that differ by less
+than their own noise, now measured at 2.22 points.
+**Two spans over that set were the wrong instrument anyway**, and the
+confound is the one this file complains about elsewhere: three of the
+readings are unrescored on our side and all are unrescored on Kaldi's,
+so the margin jumps from 0.55 points to 3.4 when rescoring becomes the
+default and the span measures *that* rather than any property of a
+search.
+**What survives is the like-for-like pair, and it is now in the ledger
+rather than only here.** Runs 51348725051 and 51372293598 decoded the two
+checkpoints unrescored on both sides, holding the grammar still: our
+search gains **1.40 points** for the capacity step where `decode-faster`
+gains **0.10 in the wrong direction**. One checkpoint pair measured
+properly is worth more than eight readings measured across a confound,
+and `kaldi_tracking.unrescored` is what the two extended gates rest on
+now. The test is `test_the_band_the_kaldi_gates_rest_on_is_measured` and
+it asserts that pair instead of the spans; four further mutations fail
+it, fifteen in all.
+**The band itself is unchanged in size and changed in meaning**: it is a
+*noise* band rather than a divergence band -- that decoder's readings of
+one configuration span about as much as ours do -- and it is still
+measured, still smaller than the training spread, and still the only
+thing admitting the three superseded readings at 30.6% against this
+anchor's 30.7%. **The gate extensions stand**: recording a measurement
+is never the error and hiding it was, which never depended on the
+flatness.
 
 **Speed perturbation is not an established gain, and the figures first
 written here said it was.** They were 0.67 points over the better
