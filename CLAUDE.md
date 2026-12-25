@@ -2159,6 +2159,41 @@ the band still sits inside the training spread -- by 0.12, which is the
 thinnest it has been and the thing to watch next, since
 `test_the_band_the_kaldi_gates_rest_on_is_measured` requires it.
 
+**Five trainings voting on each word score 23.47%, and averaging their
+output probabilities scores 48.43%.** Both combine the five dropout 0.2
+readings above, and which quantity is combined is the whole difference:
+
+| five dropout 0.2 models | WER | sub | del | ins |
+| --- | --- | --- | --- | --- |
+| the best of them, the ledger's anchor | 26.10% | 3,847 | 1,041 | 369 |
+| their mean | 27.27% | -- | -- | -- |
+| probabilities averaged per frame | **48.43%** | 3,205 | **6,514** | 34 |
+| **transcripts voted on per word** | **23.47%** | 3,223 | 1,210 | 293 |
+
+**Averaging fails because CTC models do not agree on frames.** On 25
+utterances of `dev_clean_2`, two of these models emitting the same token
+put it on a different frame **37%** of the time, nearly always one frame
+apart. Each spike is then averaged against the others' blanks, blank wins
+the frame, and the averaged posteriors hold 979 tokens where each model
+emits about 1,150. `decode-faster` read the same average at 51.8%, so it
+was not our search. Run 51830563433 is the reading and `9d682d1` the code,
+which is removed rather than left as a flag that costs twenty points.
+**Voting is `BenNevis/run/vote_transcripts.py`**, ROVER with one vote a
+system and no confidences, over `hyp.wrd.trn` files that already exist --
+so it costs seconds and no decoding.
+**The figure to quote is 23.6% rather than 23.47%.** Alignment is
+sequential and a tie goes to the earliest system, so the order matters:
+all 120 orders give 23.47 to 23.80%, mean **23.64%**, and the order the
+models were trained in happens to be the best of them. Every order beats
+the best member, by at least 2.30 points. It was also the second rule
+tried, on the only test set there is.
+**More systems keep helping, by less each time**, over every subset in
+training order: a mean of 26.94% for two, 24.70% for three, 23.98% for
+four. Two is barely a vote, a tie going to the first.
+**It is not a ledger entry and does not move the anchor.** It is five
+trainings and five decodes, where the ledger gates what one `./run.sh`
+produces, and the readings it is built from are already recorded there.
+
 **Speed perturbation is not an established gain, and the figures first
 written here said it was.** They were 0.67 points over the better
 unperturbed run and 1.12 over the mean; the arithmetic is **0.22 and

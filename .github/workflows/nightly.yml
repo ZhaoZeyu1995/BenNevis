@@ -146,10 +146,6 @@ on:
           exists because every decoding measurement this project has made
           had to be bought with a training run first, and four of those
           runs were cancelled at the ceiling *after* paying for it.
-          Several URLs, space separated, are decoded together as an
-          ensemble: their output probabilities are averaged, which costs
-          one prediction each -- about thirteen minutes for
-          conformer-large.
         required: false
         default: ""
       rescore_nn_url:
@@ -673,10 +669,7 @@ jobs:
     # stage 10 twenty-one at --nj 8 against the real TLG. Three times that
     # is still comfortable, and a ceiling hit here is a cheap retry
     # instead of a lost training run.
-    #
-    # An ensemble predicts once per model, thirteen minutes each for
-    # conformer-large, so five models are an hour on top of that.
-    timeout-minutes: 180
+    timeout-minutes: 120
     permissions:
       contents: read
       packages: read
@@ -883,28 +876,17 @@ jobs:
         run: |
           set -euo pipefail
           target="artefacts/checkpoints/${EXP}"
-          mkdir -p "${target}/ensemble"
-          # The first is best.pt and any others are ensemble members, so
-          # a single URL leaves exactly the layout it always has.
-          files=()
-          for url in ${URL}; do
-            if [ "${#files[@]}" = 0 ]; then
-              file="${target}/best.pt"
-            else
-              file="${target}/ensemble/$((${#files[@]} + 1)).pt"
-            fi
-            curl --fail --location --silent --show-error \
-              --output "${file}" "${url}"
-            bytes=$(wc -c < "${file}")
-            echo "downloaded ${bytes} bytes to ${file} from ${url}"
-            if [ "${bytes}" -lt 1000000 ]; then
-              echo "::error::${url} served ${bytes} bytes, which is too" \
-                "small to be a checkpoint -- a 404 page or a redirect?"
-              exit 1
-            fi
-            files+=("${file}")
-          done
-          python3 - "${files[@]}" <<'PYTHON'
+          mkdir -p "${target}"
+          curl --fail --location --silent --show-error \
+            --output "${target}/best.pt" "${URL}"
+          bytes=$(wc -c < "${target}/best.pt")
+          echo "downloaded ${bytes} bytes to ${target}/best.pt"
+          if [ "${bytes}" -lt 1000000 ]; then
+            echo "::error::${URL} served ${bytes} bytes, which is too" \
+              "small to be a checkpoint -- a 404 page or a redirect?"
+            exit 1
+          fi
+          python3 - "${target}/best.pt" <<'PYTHON'
           import sys
           import zipfile
 
@@ -912,10 +894,10 @@ jobs:
           # by importing torch, which this job does not have outside the
           # container, and it is the cheapest thing that distinguishes a
           # checkpoint from anything else a web server might have served.
-          for path in sys.argv[1:]:
-              if not zipfile.is_zipfile(path):
-                  sys.exit(f"{path} is not a zip archive, so it is not a checkpoint")
-              print(f"{path} is a zip archive, as a torch checkpoint is")
+          path = sys.argv[1]
+          if not zipfile.is_zipfile(path):
+              sys.exit(f"{path} is not a zip archive, so it is not a checkpoint")
+          print(f"{path} is a zip archive, as a torch checkpoint is")
           PYTHON
 
       # The same three guards as the checkpoint above, and for the same
@@ -967,7 +949,6 @@ jobs:
         run: |
           set -euo pipefail
           found=0
-          members=""
           for staged in artefacts/checkpoints/*/best.pt; do
             [ -e "${staged}" ] || continue
             name=$(basename "$(dirname "${staged}")")
@@ -975,17 +956,9 @@ jobs:
             mkdir -p "${target}"
             cp "${staged}" "${target}/best.pt"
             found=$((found + 1))
-            for member in "$(dirname "${staged}")"/ensemble/*.pt; do
-              [ -e "${member}" ] || continue
-              mkdir -p "${target}/ensemble"
-              cp "${member}" "${target}/ensemble/"
-              # Relative to the recipe, which is where it is read from.
-              members="${members:+${members} }exp/${name}/checkpoints/ensemble/$(basename "${member}")"
-            done
           done
-          echo "placed ${found} checkpoint(s), ensemble members: ${members:-none}"
+          echo "placed ${found} checkpoint(s)"
           echo "count=${found}" >> "$GITHUB_OUTPUT"
-          echo "ensemble=${members}" >> "$GITHUB_OUTPUT"
 
       # **One invocation, which is the whole point of the step.** It was
       # two -- `--stop_stage 4` to rebuild the inputs and `--stage 6` to
@@ -1014,7 +987,6 @@ jobs:
         if: env.NO_OPENFST != 'true'
         env:
           PLACED: ${{ steps.place.outputs.count }}
-          ENSEMBLE: ${{ steps.place.outputs.ensemble }}
         run: |
           set -euo pipefail
           # The stage range, and the one thing that may differ by what
@@ -1028,13 +1000,6 @@ jobs:
             opts=(--stop_stage 4)
           else
             opts=(--skip_stages 5)
-          fi
-          # Refused rather than dropped, because dropping it would report
-          # one model's WER as an ensemble's.
-          if [ -n "${ENSEMBLE:-}" ] \
-            && [ "${RECIPE}" != "egs/mini_librispeech/asr" ]; then
-            echo "::error::${RECIPE} cannot decode an ensemble"
-            exit 1
           fi
           if [ -n "${TOPOS}" ]; then
             opts+=(--topos "${TOPOS}")
@@ -1134,9 +1099,6 @@ jobs:
               # the same, and this says which runs carry it.
               if [ "${ORACLE}" = "true" ]; then
                 opts+=(--oracle true)
-              fi
-              if [ -n "${ENSEMBLE:-}" ]; then
-                opts+=(--ensemble "${ENSEMBLE}")
               fi
               opts+=(--kaldi_decode true) ;;
           esac

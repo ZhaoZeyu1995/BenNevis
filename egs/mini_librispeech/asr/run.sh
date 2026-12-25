@@ -272,13 +272,6 @@ recog_sets="dev_clean_2"
 # re-anchoring and not before it.
 model=conformer-large
 hydra_opts=""
-# **More checkpoints to decode together with `best.pt`, space separated,
-# and empty for the single model the WER ledger gates.** Stage 6 predicts
-# with each and averages their probabilities, so every later stage reads
-# the ensemble as one model. They must share `${model}` and the topology,
-# and a figure from several models is **not** comparable with the ledger
-# anchor, which is one: it costs one prediction per model.
-ensemble=""
 
 # The language directory Kaldi's preparation produces, and the one carrying
 # the small 3-gram G.fst that decoding composes against. "nosp" is Kaldi's
@@ -532,25 +525,10 @@ if want_stage 6; then
             # `mini-librispeech-ctc-tuned-ep47` predicted from stage
             # 3's and reported the same four numbers. Every Kaggle
             # reading in this project was produced this way.
-            pred=exp/${model}-${topo}/pred_${x}
-            if [ -z "${ensemble}" ]; then
-                ./run/predict.sh --ngpu ${ngpu} \
-                    data/${x} data/lang_${topo} \
-                    exp/${model}-${topo}/checkpoints/best.pt \
-                    ${pred} || exit 1;
-                continue
-            fi
-            members=""
-            count=0
-            for ckpt in exp/${model}-${topo}/checkpoints/best.pt ${ensemble}; do
-                count=$((count + 1))
-                echo "$0: stage 6: ensemble member ${count}: ${ckpt}"
-                ./run/predict.sh --ngpu ${ngpu} \
-                    data/${x} data/lang_${topo} \
-                    ${ckpt} ${pred}/member${count} || exit 1;
-                members="${members} ${pred}/member${count}"
-            done
-            python3 run/combine_predictions.py ${members} ${pred} || exit 1;
+            ./run/predict.sh --ngpu ${ngpu} \
+                data/${x} data/lang_${topo} \
+                exp/${model}-${topo}/checkpoints/best.pt \
+                exp/${model}-${topo}/pred_${x} || exit 1;
         done
     done
 fi
