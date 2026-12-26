@@ -11,7 +11,8 @@
     "1.40 unrescored, over two runs of each size; raising the dropout",
     "from 0.1 to 0.2 was worth 1.51 points on the configuration means",
     "as they stood when the anchor was set. 28.77% becomes **26.10%**,",
-    "which is the best figure this project has recorded on this corpus.",
+    "which was the best figure on this corpus then and is still the best",
+    "of any single epoch. Averaged weights score lower: see CLAUDE.md.",
     "",
     "**The dropout half of that is retracted and the 26.10% is not.**",
     "Four readings at 0.2 and two at 0.3 put the configuration means at",
@@ -35,7 +36,7 @@
     "**`decode-faster`'s reading is not evidence about our search, and",
     "what says so is a like-for-like pair rather than the two spans this",
     "entry used to cite.** `kaldi_tracking` records ours moving 4.25",
-    "points against that decoder's **2.10**, where it read 0.30 until the",
+    "points against that decoder's **2.20**, where it read 0.30 until the",
     "fourth dropout-0.2 reading scored 32.7% and refuted the flatness --",
     "so the spans measure configurations separated by less than their own",
     "2.22-point noise, and nothing else. What survives is",
@@ -99,9 +100,10 @@
     "-- and it refutes the drift that four readings falling in the order",
     "they were run had suggested. A spread can only widen or hold, so",
     "holding once is what *not* growing looks like and no more than that;",
-    "what it does settle is the ordering. A sixth, 27.91%, held it again.",
+    "what it does settle is the ordering. A sixth, 27.91%, and a",
+    "seventh, 27.08%, held it again.",
     "",
-    "**And the anchor is the best of six readings rather than a typical",
+    "**And the anchor is the best of seven readings rather than a typical",
     "one. That is a decision taken rather than one outstanding: the",
     "best-case anchor is accepted.** Anchoring on a mean, widening to the",
     "three-point cap and accepting the anchor as a best case were the",
@@ -110,7 +112,7 @@
     "**What makes it coherent is that the allowance is wider than the",
     "spread.** `max_wer` sits 2.95 points above the anchor where the",
     "measured spread is 2.22, so a reading anywhere within that spread of",
-    "the best one passes -- the worst of the six does so by 0.73. The",
+    "the best one passes -- the worst of the seven does so by 0.73. The",
     "arithmetic is asserted rather than written down, in three parts: the",
     "anchor must be the best reading on record",
     "(`test_the_anchor_is_the_best_reading_on_record`), the allowance must",
@@ -122,7 +124,7 @@
     "before.",
     "",
     "**Why not a mean, which is the alternative with the better story.**",
-    "A mean of six readings is a figure **no run produces**, so a change",
+    "A mean of seven readings is a figure **no run produces**, so a change",
     "would be judged against an average rather than against something a",
     "dispatch can reproduce -- and `measured_errors`, the breakdown and",
     "`checkpoint` would all then describe a run that is not the anchor,",
@@ -437,20 +439,55 @@
       },
       "kaldi_note": "Rescored, so this is `decode-faster`'s unrescored reading of the same posteriors and not of the same thing. It lands inside that decoder's existing range, so `kaldi_tracking`'s two spans are unchanged.",
       "note": "**The sixth training of this configuration.** 27.91% is inside the range the first five gave, so the spread holds at 2.22 points for the second time running, and `max_wer` is cleared by 1.14. Best validation loss 2.222347 at epoch 38, the lowest of the six, with the second-worst WER of the six.\n\nThis is the best epoch, like every other reading here. The mean of the same training's ten best epochs scored 25.83%, which is a different configuration and is recorded in CLAUDE.md rather than in this list, because `spread` is derived from it."
+    },
+    {
+      "topology": "ctc",
+      "wer": 27.08,
+      "errors": 5453,
+      "breakdown": {
+        "substitutions": 3941,
+        "deletions": 1117,
+        "insertions": 395
+      },
+      "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/51872853587",
+      "date": "2026-12-26",
+      "image": "ghcr.io/zhaozeyu1995/bennevis-kaldi@sha256:2966c80fb4122ebf5f43b6d2bccbf0586a7af3dcedd2124520b48a0ec8382c1a",
+      "runner": "Intel Xeon 6973P-C, 4 cores, 16GiB",
+      "decode_only": true,
+      "checkpoint": "https://github.com/ZhaoZeyu1995/BenNevis/releases/download/models/mini-librispeech-large-conformer-dropout02-run7-ep42/best.pt",
+      "lm": "tgmed",
+      "rescore_lm": "tglarge",
+      "lm_scale": 1,
+      "max_sum_dur": 120.0,
+      "accum_grad_steps": 1,
+      "amp": true,
+      "dropout": 0.2,
+      "attention_dropout": 0.2,
+      "kaldi_wer": 30.5,
+      "kaldi_breakdown": {
+        "correct": 71.2,
+        "substitutions": 20.5,
+        "deletions": 8.3,
+        "insertions": 1.7,
+        "sentence_error": 94.0
+      },
+      "kaldi_note": "Rescored, so this is `decode-faster`'s unrescored reading of the same posteriors and not of the same thing. It is the lowest that decoder has given among the readings in this ledger, 0.1 below the previous lowest, so `kaldi_tracking.kaldi_points` goes from 2.10 to 2.20.",
+      "note": "**The seventh training of this configuration.** 27.08% is inside the range the first six gave, so the spread stays at 2.22 points, and `max_wer` is cleared by 1.97. Best validation loss 2.224135 at epoch 42.\n\nThis is the best epoch, like every other reading here. The mean of the same training's ten best epochs scored 26.08%, which is a different configuration and is recorded in CLAUDE.md rather than in this list, because `spread` is derived from it."
     }
   ],
   "spread": {
-    "runs": 6,
+    "runs": 7,
     "wer": [
       26.1,
       27.07,
+      27.08,
       27.11,
       27.74,
       27.91,
       28.32
     ],
     "points": 2.22,
-    "note": "**A training spread over six runs of one configuration: 2.22 points, 447 word errors.** 26.10%, 27.07%, 27.74%, 28.32%, 27.11% and 27.91% of `conformer-large` at dropout 0.2, trained separately and decoded once each, on identical data -- 1,909,193 training frames and 5,100 steps in every one of them.\n\n**It held for the first time with the fifth reading**, having doubled twice while being measured: 0.97 over two runs, 1.64 over three, 2.22 over four, five and six. One reading landing inside the range is weak evidence that the range is the range -- a spread can only widen or hold, so holding once is what *not* growing looks like and nothing more -- but it is the first observation pointing that way, and the lesson that two runs of a configuration say almost nothing about its spread is untouched.\n\n**The apparent drift is refuted.** The first four readings fell in the order they were run and the fifth landed between the second and the third, so the monotone ordering was noise, as four points could not distinguish. The data was already known not to be what moved: all five trainings read 1,909,193 training frames and 730,948 validation frames over 85 batches an epoch and 5,100 steps, to the digit.\n\n**What it does to the dropout campaign is to finish it.** 0.2's mean over six is 27.38% against 0.3's 27.27% over two and 0.2's range contains both other configurations entirely. The recipe trains 0.2 because it holds the best single reading, not because the curve has a top.\n\n**And it is the reading the accepted best-case anchor was dispatched against.** The anchor is 26.10% with an allowance of 2.95 over this spread of 2.22; 27.11% passes by 1.94. See the ledger's own comment for the decision and for the risk it takes."
+    "note": "**A training spread over seven runs of one configuration: 2.22 points, 447 word errors.** 26.10%, 27.07%, 27.74%, 28.32%, 27.11%, 27.91% and 27.08% of `conformer-large` at dropout 0.2, trained separately and decoded once each, on identical data -- 1,909,193 training frames and 5,100 steps in every one of them.\n\n**It held for the first time with the fifth reading**, having doubled twice while being measured: 0.97 over two runs, 1.64 over three, 2.22 over four, five, six and seven. One reading landing inside the range is weak evidence that the range is the range -- a spread can only widen or hold, so holding once is what *not* growing looks like and nothing more -- but it is the first observation pointing that way, and the lesson that two runs of a configuration say almost nothing about its spread is untouched.\n\n**The apparent drift is refuted.** The first four readings fell in the order they were run and the fifth landed between the second and the third, so the monotone ordering was noise, as four points could not distinguish. The data was already known not to be what moved: all five trainings read 1,909,193 training frames and 730,948 validation frames over 85 batches an epoch and 5,100 steps, to the digit.\n\n**What it does to the dropout campaign is to finish it.** 0.2's mean over seven is 27.33% against 0.3's 27.27% over two and 0.2's range contains both other configurations entirely. The recipe trains 0.2 because it holds the best single reading, not because the curve has a top.\n\n**And it is the reading the accepted best-case anchor was dispatched against.** The anchor is 26.10% with an allowance of 2.95 over this spread of 2.22; 27.11% passes by 1.94. See the ledger's own comment for the decision and for the risk it takes."
   },
   "features": {
     "measured_at": "fbank, 80 dimensions",
@@ -758,11 +795,16 @@
         "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/51843213187",
         "ours": 27.91,
         "kaldi": 30.7
+      },
+      {
+        "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/51872853587",
+        "ours": 27.08,
+        "kaldi": 30.5
       }
     ],
     "ours_points": 4.25,
-    "kaldi_points": 2.1,
-    "note": "**What this block claimed, and the retraction the fourth dropout-0.2 reading forced.** It recorded that our figure moves 4.25 points across the conformer readings while `decode-faster`'s moves **0.30**, and concluded that decoder's reading had stopped tracking ours. Run 51705394868 then read **32.7%** on that decoder against 30.7%, 30.7% and 31.1% for the other three runs of one configuration, taking its span to **2.10 points** -- so the flatness was an artefact of having few readings of configurations whose own training spread, now measured at 2.22 points, is larger than every gap between them.\n\n**Two spans over a mixed set were never the right instrument anyway**, and the confound is the one this file complains about elsewhere: three of the readings below are *unrescored* on our side and all of them are unrescored on Kaldi's, so the margin jumps from 0.55 points to 3.4 when rescoring becomes the default and the span measures that step rather than any property of a search.\n\n**What survives is the measurement in `unrescored`**, which holds the grammar still: on the same two checkpoints our search gains 1.40 points for the capacity where `decode-faster` gains 0.10 in the wrong direction. That is one checkpoint pair and it is like for like, which is worth more than eight readings that are not.\n\n**And the band this block licences is now a noise band rather than a divergence band.** `kaldi_points` bounds how far a superseded reading's Kaldi figure may beat the anchor's, and the justification is no longer 'that decoder cannot see the model improve' but the plainer 'its readings of one configuration span about as much as ours do'. The bound is still measured, still smaller than the training spread, and still the only thing admitting the three superseded readings at 30.6% against this anchor's 30.7%.\n\n**Which is why the two gates were extended rather than loosened, and the extensions stand.** A rescored reading may carry this figure given a note saying the two are not of the same thing -- recording a measurement is never the error, hiding it was, and that reasoning never depended on the flatness. Ours must still beat it on every reading, and the like-for-like deletion comparison is still asserted wherever our reading is unrescored.",
+    "kaldi_points": 2.2,
+    "note": "**What this block claimed, and the retraction the fourth dropout-0.2 reading forced.** It recorded that our figure moves 4.25 points across the conformer readings while `decode-faster`'s moves **0.30**, and concluded that decoder's reading had stopped tracking ours. Run 51705394868 then read **32.7%** on that decoder against 30.7%, 30.7% and 31.1% for the other three runs of one configuration, taking its span to **2.10 points** -- so the flatness was an artefact of having few readings of configurations whose own training spread, now measured at 2.22 points, is larger than every gap between them.\n\n**Two spans over a mixed set were never the right instrument anyway**, and the confound is the one this file complains about elsewhere: three of the readings below are *unrescored* on our side and all of them are unrescored on Kaldi's, so the margin jumps from 0.55 points to 3.4 when rescoring becomes the default and the span measures that step rather than any property of a search.\n\n**What survives is the measurement in `unrescored`**, which holds the grammar still: on the same two checkpoints our search gains 1.40 points for the capacity where `decode-faster` gains 0.10 in the wrong direction. That is one checkpoint pair and it is like for like, which is worth more than eight readings that are not.\n\n**It is 2.20 since the seventh reading**, whose 30.5% is that decoder's lowest in this ledger. The band has to stay under the 2.22-point training spread, so 0.02 points of room are left: the next reading below 30.5% or above 32.7% may fail that test, and the answer then is to reconsider the band rather than the test.\n\n**And the band this block licences is now a noise band rather than a divergence band.** `kaldi_points` bounds how far a superseded reading's Kaldi figure may beat the anchor's, and the justification is no longer 'that decoder cannot see the model improve' but the plainer 'its readings of one configuration span about as much as ours do'. The bound is still measured, still smaller than the training spread, and still the only thing admitting the three superseded readings at 30.6% against this anchor's 30.7%.\n\n**Which is why the two gates were extended rather than loosened, and the extensions stand.** A rescored reading may carry this figure given a note saying the two are not of the same thing -- recording a measurement is never the error, hiding it was, and that reasoning never depended on the flatness. Ours must still beat it on every reading, and the like-for-like deletion comparison is still asserted wherever our reading is unrescored.",
     "unrescored": {
       "note": "**The one like-for-like measurement, and the only thing here that still shows `decode-faster` failing to track us.** Both columns are unrescored readings of the same two checkpoints, so the grammar is held still and the comparison is of the searches: ours sees **1.40 points** of the capacity step where that decoder sees **0.10 in the wrong direction**. The spans either side of this block are not a substitute for it -- see the note above.",
       "runs": [
