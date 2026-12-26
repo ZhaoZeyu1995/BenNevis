@@ -2207,12 +2207,11 @@ and the same decode read the best one and the two means:
 
 **The training spread does not apply to this gap**, which is why one
 training can show it: all three rows are one training, so the 2.22 points
-between trainings is held still. Resampling the 26 chapters puts the gain
+between trainings is held still. Resampling the 26 readers puts the gain
 of the ten-epoch mean at 1.42 to 2.75 points, and 22 of them improve. The
 ten-epoch mean was named the main result before any of it was decoded.
-What one training cannot show is that the *next* one gains as much.
-**25.12% is the best single-model figure on record**, from a training
-whose best epoch was the second worst of six.
+What one training cannot show is that the *next* one gains as much, and
+the next one gained half: see the seventh training below.
 **`decode-faster` gains 1.2 points as well**, so it is the model rather
 than our search. The model is the same size and costs the same to decode.
 **This does not contradict the averaged posteriors above.** Epochs of one
@@ -2221,7 +2220,7 @@ posteriors nor their weights can be averaged.
 **`--average 10` does it in the recipe, and it is off.** Stage 5 then keeps
 ten epochs and writes `avg10.pt`, and stage 6 predicts with it. The ledger
 anchors on the best epoch, so the default changes together with the
-anchor, once a second training has been measured. Runs 51843213187,
+anchor. Runs 51843213187,
 51857016386 and 51850214040, in the table's order.
 
 **The best epoch is an ordinary sixth reading: the spread holds at 2.22
@@ -2233,8 +2232,48 @@ ten-epoch mean in its place to **23.22%**; both are means over 60 sampled
 orders. Voting over transcripts at the 0.5 weight instead, which run 5
 lacks, five systems give 23.06% and 22.83%.
 
-**Speed perturbation is not an established gain, and the figures first
-written here said it was.** They were 0.67 points over the better
+**Averaging repeats on a seventh training at half the size, and speed
+perturbation pays once the weights are averaged.** Two trainings of each
+kind, `conformer-large` at dropout 0.2, best epoch against the mean of the
+ten best:
+
+| training | best epoch | mean of 10 | gain | 95% interval | mean of 10, 0.5 weight |
+| --- | --- | --- | --- | --- | --- |
+| run 6 | 27.91% | 25.83% | 2.09 | 1.44 to 2.74 | 25.12% |
+| run 7 | 27.08% | 26.08% | 1.00 | 0.59 to 1.38 | 25.41% |
+| perturbed, run 1 | 30.31% | **24.39%** | 5.91 | 4.96 to 7.03 | **23.84%** |
+| perturbed, run 2 | 28.61% | 25.29% | 3.32 | 2.68 to 4.06 | 24.87% |
+
+The intervals resample the 26 readers of `dev_clean_2`. They cover the
+choice of test speakers and not the choice of training.
+**So averaging is worth 1 to 2 points on the recipe's own training**, 1.54
+pooled over the two, and every one of the four gains is clear of zero.
+**With averaging, perturbation is 1.11 points better on the means**, 24.84%
+against 25.95%, and both perturbed averages beat both unperturbed ones. That
+is two trainings a side: the averages of the two perturbed runs differ by
+0.90 points themselves, and two against two separate this cleanly by chance
+one time in six. Over readers the interval is 0.22 to 1.85.
+**Without averaging it is 1.96 points worse**, 29.46% against 27.50%, which
+is why it was given up on. Judging it by its best epoch was the mistake: a
+perturbed run's epochs are individually worse and average to something
+better, so **compare augmentations on averaged weights**.
+**The cost is 1.5 times the updates**, 30 epochs of three-fold data against
+60 of one-fold.
+**24.39% is the best single-model WER on record under the recipe's own
+decoding, and 23.84% with the neural model at 0.5.** Neither is in the
+ledger, which anchors on the best epoch of an unperturbed training.
+`--average` and `--speed_perturb` are both still off by default; turning
+either on means re-anchoring first. Decodes, best epoch then mean:
+51872853587 and 51877786557 for run 7, 51862390384 and 51867224472 for the
+first perturbed run, 51884503461 and 51889925742 for the second.
+**Run 7's best epoch is an ordinary seventh reading.** The spread holds at
+2.22 points and the mean of the seven is 27.33%. Its `decode-faster` figure,
+30.5%, is that decoder's lowest on a best epoch, which takes `kaldi_tracking.kaldi_points`
+to **2.20** -- 0.02 under the spread it is required to stay below.
+
+**Speed perturbation is not an established gain on best epochs, and the
+figures first written here said it was.** The entry above has what changes
+once weights are averaged. They were 0.67 points over the better
 unperturbed run and 1.12 over the mean; the arithmetic is **0.22 and
 0.67**, the two having been swapped and one inflated. 0.22 is well
 inside the 1.26-point spread and 0.67 is still inside it, so the honest
