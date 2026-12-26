@@ -2268,8 +2268,9 @@ either on means re-anchoring first. Decodes, best epoch then mean:
 first perturbed run, 51884503461 and 51889925742 for the second.
 **Run 7's best epoch is an ordinary seventh reading.** The spread holds at
 2.22 points and the mean of the seven is 27.33%. Its `decode-faster` figure,
-30.5%, is that decoder's lowest on a best epoch, which takes `kaldi_tracking.kaldi_points`
-to **2.20** -- 0.02 under the spread it is required to stay below.
+30.5%, is that decoder's lowest on a best epoch, which takes
+`kaldi_tracking.kaldi_points` to **2.20** -- 0.02 under the spread it is
+required to stay below.
 
 **Speed perturbation is not an established gain on best epochs, and the
 figures first written here said it was.** The entry above has what changes
