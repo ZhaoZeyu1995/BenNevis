@@ -1,0 +1,21 @@
+# wav2vec 2.0 base, pretrained on the audio of LibriSpeech's training sets,
+# 960 hours. Those hold none of `dev_clean_2`, but they are 190 times this
+# recipe's own five hours, so its WER is not comparable with the others here
+# and does not belong in the ledger.
+#
+# Use it with `--model wav2vec2-base --hydra_opts opts=wav2vec2`.
+module: BenNevis.models.wav2vec2
+name: Wav2Vec2Model
+kwargs:
+  from_pretrained: WAV2VEC2_BASE
+  wav2vec2_odim: 768
+  finetune_last_n_layers: 12
+  odim: null  # determined by lang at training stage
+  # Masks on the encoder's input. A frame is 20ms, so this hides 15 spans of
+  # up to 0.4s: about a quarter of a 12-second utterance. Not tuned.
+  mask:
+    num_freq_masks: 2
+    freq_mask_width: 64
+    num_time_masks: 15
+    time_mask_width: 20
+    max_time_mask_ratio: 0.2
