@@ -2294,8 +2294,8 @@ Decodes, best epoch then mean: 52060093130 and 52064515197 for run 8,
 52070581881 and 52075931772 for run 9, 52050361051 and 52054704722 for the
 third perturbed run, 52081277153 and 52087696235 for the fourth.
 
-**Averaged models voting on each word score 21.81%, and it stops improving
-at seven.** Each figure is a mean over orders, up to 60 of them, because
+**Averaged models voting on each word score 21.81% with seven voters, and
+three more take it only to 21.55%.** Each figure is a mean over orders, up to 60 of them, because
 the order the systems are aligned in moves a vote:
 
 | voters | `tglarge` | range | 0.5 weight |
@@ -2307,6 +2307,10 @@ the order the systems are aligned in moves a vote:
 | **six, three of each** | **22.17%** | 21.99 to 22.39 | **21.68%** |
 | seven, with perturbed run 4 | **21.81%** | 21.65 to 21.97 | **21.40%** |
 | eight, with run 9 | 21.83% | 21.60 to 22.03 | 21.35% |
+| nine, with perturbed run 5 | 21.61% | 21.50 to 21.74 | 21.19% |
+| **ten, with perturbed run 6** | **21.55%** | 21.42 to 21.72 | **21.10%** |
+| five perturbed | 22.13% | 22.01 to 22.26 | 21.71% |
+| six perturbed | 22.02% | 21.91 to 22.14 | 21.61% |
 
 **The six-model vote was named the main figure before any of it was
 scored**; the larger ones were planned as additions to it. It is 2.22
@@ -2315,6 +2319,10 @@ systems' 23.22%.
 **Mixing the two kinds helps more than adding one more of a kind**: six
 systems beat four perturbed ones by 0.48 although three of the six are the
 weaker kind.
+**This entry first said the vote stops improving at seven, and that was one
+flat step read as a limit.** The ninth voter was worth about 0.2 points and
+the tenth 0.06, which is inside the range the order alone moves a vote. So
+another training of the same kind is no longer worth its decode.
 None of this is a ledger entry, which gates what one `./run.sh` produces.
 
 **So the recipe perturbs and averages by default now, and the ledger
@@ -2343,6 +2351,31 @@ the file it is given, so it passes `--average 0`. The `decode` job also
 passes `--speed_perturb false`: it trains nothing, and the feature gate
 compares every data set with Kaldi's extractor, which cannot read
 `utt2speed`.
+
+**Two trainings from the recipe's own defaults land inside the range of the
+four it was tuned on.** Runs 5 and 6 of the perturbed configuration took
+every setting from `run.sh`:
+
+| training | best epoch | mean of 10 | gain | 95% interval | mean of 10, 0.5 weight | `decode-faster`, mean of 10 |
+| --- | --- | --- | --- | --- | --- | --- |
+| perturbed, run 5 | 27.30% | 24.44% | 2.86 | 2.41 to 3.35 | 23.87% | 27.8% |
+| perturbed, run 6 | 30.42% | 24.73% | 5.69 | 4.72 to 6.68 | 24.28% | 28.3% |
+| mean over all six | 28.98% | **24.76%** | 4.22 | 3.67 to 4.79 | **24.27%** | 28.2% |
+
+**The anchor stays at 24.39% and the spread at 0.90 points**, now over six
+readings, so `max_wer` stays at 27.34 as well. The mean moved from 24.84% to
+24.76%.
+**Averaging also steadies the result.** The best epochs of these six
+trainings span 3.12 points and their averages 0.90, and the training with
+the worst best epoch has an ordinary average. So a single epoch says little
+about the model this recipe predicts with.
+The oracle of the 20-best is 20.41% for run 5 and 20.98% for run 6, still
+above the 18.10% of Kaldi's `tri3b`, so no re-ranking of these lists reaches
+it. A vote is not bound by one list and does not reach it either.
+Decodes, best epoch then mean: 52135692553 and 52127982239 for run 5,
+52148777004 and 52141531530 for run 6. The best-epoch decode of run 6
+reports `failure` because 30.42% is over the gate, which is set for the
+average.
 
 **Speed perturbation is not an established gain on best epochs, and the
 figures first written here said it was.** The entry above has what changes

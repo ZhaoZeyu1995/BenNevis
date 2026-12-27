@@ -54,7 +54,7 @@ Everything from the topologies onward is BenNevis's, exactly as in
 
 `conformer-large` at dropout 0.2, 30 epochs of three-fold speed-perturbed
 data, predicting with the mean of the weights of its ten best epochs. That
-scores **24.39%** at best and 24.84% on average over four trainings, with
+scores **24.39%** at best and 24.76% on average over six trainings, with
 the recipe's own `tglarge` rescoring. One training takes about an hour on
 two Kaggle T4s.
 
@@ -133,7 +133,7 @@ model to suit a budget that no longer trains the model at all.
 
 ## The WER ledger
 
-`tests/golden/wer/mini_librispeech.json` anchors on the best of the four
+`tests/golden/wer/mini_librispeech.json` anchors on the best of the six
 averaged trainings, decoded in CI from its published checkpoint:
 
 | | WER | sub | del | ins |
@@ -141,7 +141,7 @@ averaged trainings, decoded in CI from its published checkpoint:
 | BenNevis's search, rescored | **24.39%** | 3,759 | 756 | 397 |
 | Kaldi `decode-faster`, which cannot rescore | 27.6% | 19.6% | 6.2% | 1.8% |
 
-`max_wer` is 27.34 and the four trainings span 0.90 points. Only `ctc` is
+`max_wer` is 27.34 and the six trainings span 0.90 points. Only `ctc` is
 recorded, so a topology absent from the ledger is unmeasured rather than
 passing.
 
