@@ -481,3 +481,67 @@ class TestItRefusesWhatItCannotBuild:
     def test_an_even_conv_kernel_through_the_model(self):
         with pytest.raises(ValueError):
             model(conv_kernel=16)
+
+
+class TestIntermediatePredictions:
+    """`inter_layers` and `self_condition`, which are off by default."""
+
+    @staticmethod
+    def batch():
+        torch.manual_seed(0)
+        return torch.randn(2, 40, 8), torch.tensor([40, 30])
+
+    def test_off_by_default_and_adds_no_parameters(self):
+        net = model().train()
+        assert len(net(*self.batch())) == 2
+        assert not any(name.startswith("condition") for name in net.state_dict())
+
+    def test_training_returns_one_normalised_prediction_a_layer(self):
+        net = model(n_layer=4, inter_layers=[1, 3]).train()
+        x, xlens, inter = net(*self.batch())
+        assert len(inter) == 2
+        for each in inter:
+            assert each.shape == x.shape
+            total = each.exp().sum(-1)
+            assert torch.allclose(total, torch.ones_like(total))
+
+    @pytest.mark.parametrize("self_condition", [False, True])
+    def test_evaluation_returns_the_final_prediction_alone(self, self_condition):
+        net = model(n_layer=4, inter_layers=[2], self_condition=self_condition)
+        assert len(net.eval()(*self.batch())) == 2
+
+    def test_without_conditioning_the_output_is_the_plain_encoders(self):
+        plain = model(n_layer=4).eval()
+        inter = model(n_layer=4, inter_layers=[2]).eval()
+        inter.load_state_dict(plain.state_dict())
+        with torch.no_grad():
+            assert torch.equal(plain(*self.batch())[0], inter(*self.batch())[0])
+
+    def test_the_condition_is_applied_in_evaluation_too(self):
+        # A model trained with the feedback must also predict with it.
+        net = model(n_layer=4, inter_layers=[2], self_condition=True).eval()
+        with torch.no_grad():
+            before = net(*self.batch())[0]
+            net.condition.weight.mul_(5.0)
+            assert not torch.allclose(before, net(*self.batch())[0])
+
+    def test_it_is_applied_after_the_layer_named(self):
+        net = model(n_layer=4, inter_layers=[3]).train()
+        for module in net.modules():
+            if isinstance(module, nn.Dropout):
+                module.p = 0.0
+        for block in net.blocks:
+            block.attn.dropout = 0.0
+        seen = []
+        net.blocks[2].register_forward_hook(lambda m, i, o: seen.append(o))
+        inter = net(*self.batch())[2]
+        assert torch.equal(inter[0], net.olayer(seen[0]).log_softmax(-1))
+
+    @pytest.mark.parametrize("layers", [[0], [4], [2, 9]])
+    def test_a_layer_that_is_not_intermediate_is_refused(self, layers):
+        with pytest.raises(ValueError, match="inter_layers"):
+            model(n_layer=4, inter_layers=layers)
+
+    def test_conditioning_on_nothing_is_refused(self):
+        with pytest.raises(ValueError, match="self_condition"):
+            model(self_condition=True)

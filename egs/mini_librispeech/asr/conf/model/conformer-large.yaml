@@ -131,3 +131,7 @@ kwargs:
   dropout: 0.2
   attention_dropout: 0.2
   ffn_expansion: 4
+  # Blocks to add an intermediate CTC loss after, such as [3, 6], and
+  # whether to feed each prediction back in. See `trainer.inter_weight`.
+  inter_layers: []
+  self_condition: false
