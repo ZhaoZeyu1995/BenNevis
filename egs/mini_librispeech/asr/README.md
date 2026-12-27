@@ -64,6 +64,12 @@ weights and hurts a best epoch. The previous recipe is
 Re-running stage 5 over an earlier training is refused, because its epochs
 would be averaged in.
 
+`--model wav2vec2-base --hydra_opts "opts=wav2vec2 trainer.max_epochs=30"`
+fine-tunes a pretrained wav2vec 2.0 instead and scores **5.17%** over one
+training. It was pretrained on 960 hours of LibriSpeech audio, so it is not
+comparable with the figures here and is not in the ledger. That training
+validated on five held-out training readers rather than on `dev_clean_2`.
+
 The two sections below are the record of tuning the first model, `rnnp`.
 
 ## How `rnnp` was tuned
