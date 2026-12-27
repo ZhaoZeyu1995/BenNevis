@@ -801,6 +801,32 @@ def lm_training_command() -> List[str]:
     ]
 
 
+def predicted_checkpoint() -> str:
+    """
+    The checkpoint the recipe's own stage 6 predicts with.
+
+    `avg<N>.pt` where the recipe averages N epochs and `best.pt` where it
+    does not. `--average N` in `RECIPE_OPTS` wins, and otherwise it is the
+    recipe's default, read from the clone for the reason `recipe_lm` is.
+
+    Returns
+    -------
+    str
+        A file name in the training's `checkpoints` directory.
+    """
+    options = list(RECIPE_OPTS)
+    if "--average" in options:
+        count = options[options.index("--average") + 1]
+    else:
+        path = os.path.join(CHECKOUT, RECIPE, "run.sh")
+        with open(path, "r", encoding="utf-8") as handle:
+            found = re.search(r"^average=(\d+)$", handle.read(), re.M)
+        if not found:
+            raise SystemExit(f"{path} declares no average=")
+        count = found.group(1)
+    return "best.pt" if count == "0" else f"avg{count}.pt"
+
+
 def predict_command(world: int) -> List[str]:
     """
     How stage 6 is invoked, as an argument list.
@@ -825,7 +851,7 @@ def predict_command(world: int) -> List[str]:
         str(world),
         f"data/{RECOG_SET}",
         f"data/lang_{TOPOS}",
-        f"exp/{MODEL}-{TOPOS}/checkpoints/best.pt",
+        f"exp/{MODEL}-{TOPOS}/checkpoints/{predicted_checkpoint()}",
         f"exp/{MODEL}-{TOPOS}/pred_{RECOG_SET}",
     ]
 

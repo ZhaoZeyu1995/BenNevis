@@ -60,4 +60,5 @@ fi
 # `kaldi_decode`, so with the lane off it asks for no compiled FSTs at
 # all and the proof covers the preparation too.
 cd "/workspace/${recipe}"
-./run.sh --kaldi_decode false --skip_stages 5 "$@"
+# Nothing trains here, so the perturbed copy would be made for nobody.
+./run.sh --kaldi_decode false --speed_perturb false --skip_stages 5 "$@"

@@ -109,6 +109,10 @@
 # noise. SpecAugment's widths are still untouched and are still the next
 # thing. Every reading is in the WER ledger and in CLAUDE.md.
 #
+# **Every figure above is a best epoch without speed perturbation.** The
+# recipe perturbs and averages ten epochs since 27 December, and scores
+# 24.39% to 25.29% over four trainings.
+#
 # The two dropouts move together, as they did in the measurement: nothing
 # has measured them apart, so splitting them here would be a setting with
 # no reading behind it.

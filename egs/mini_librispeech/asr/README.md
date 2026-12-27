@@ -50,7 +50,23 @@ difference nobody asked for to a reference corpus.
 Everything from the topologies onward is BenNevis's, exactly as in
 `egs/yesno/asr`.
 
-## The recipe is tuned; the model is not
+## What it trains now
+
+`conformer-large` at dropout 0.2, 30 epochs of three-fold speed-perturbed
+data, predicting with the mean of the weights of its ten best epochs. That
+scores **24.39%** at best and 24.84% on average over four trainings, with
+the recipe's own `tglarge` rescoring. One training takes about an hour on
+two Kaggle T4s.
+
+`--speed_perturb` and `--average` go together: perturbation helps averaged
+weights and hurts a best epoch. The previous recipe is
+`--speed_perturb false --average 0 --hydra_opts trainer.max_epochs=60`.
+Re-running stage 5 over an earlier training is refused, because its epochs
+would be averaged in.
+
+The two sections below are the record of tuning the first model, `rnnp`.
+
+## How `rnnp` was tuned
 
 `conf/model/rnnp.yaml` is still 3 × 320 where the librispeech recipe
 uses 3 × 1024, and **widening it is the obvious untried lever** -- more
@@ -117,37 +133,17 @@ model to suit a budget that no longer trains the model at all.
 
 ## The WER ledger
 
-`tests/golden/wer/mini_librispeech.json` is anchored to run
-47186493386, a decode-only CI run of
-`models/mini-librispeech-ctc-tuned-ep47`:
+`tests/golden/wer/mini_librispeech.json` anchors on the best of the four
+averaged trainings, decoded in CI from its published checkpoint:
 
 | | WER | sub | del | ins |
 | --- | --- | --- | --- | --- |
-| BenNevis's search | **35.22%** | 4,502 | 2,335 | 255 |
-| Kaldi `decode-faster` | 37.9% | 22.2% | 14.5% | 1.2% |
+| BenNevis's search, rescored | **24.39%** | 3,759 | 756 | 397 |
+| Kaldi `decode-faster`, which cannot rescore | 27.6% | 19.6% | 6.2% | 1.8% |
 
-Both read the same checkpoint, so that is a comparison of searches and
-not of models: ours is **2.68 points better** and the difference is
-again mostly **deletions**, 11.6% against 14.5%. That is the seventh
-checkpoint on which the Python search wins by deleting less.
-
-Three things to know before judging a change against it.
-
-**`max_wer` is 38.2**, the anchor plus the three points
-`tests/recipes/test_ledger.py` caps any gate at. It was 48.6 against a
-46.56% anchor, and leaving it there would have been a 13-point allowance
--- the opposite failure from widening a gate to admit a run, and just as
-empty.
-
-**`spread` is 0.0 over one reading, and says so** rather than implying
-stability. A second decode-only run of the same checkpoint would make it
-mean something; the two decodes beside the anchor in that run were
-acoustic-scale variants of the same posteriors, which measure a
-weighting rather than run-to-run variation.
-
-**Only `ctc` is recorded.** The other seven topologies have never been
-trained on this corpus, so a topology absent from the ledger is
-unmeasured rather than passing.
+`max_wer` is 27.34 and the four trainings span 0.90 points. Only `ctc` is
+recorded, so a topology absent from the ledger is unmeasured rather than
+passing.
 
 ## The acoustic scale was a symptom, not a knob
 

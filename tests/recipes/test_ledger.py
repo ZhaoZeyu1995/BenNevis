@@ -78,37 +78,6 @@ def superseded_tolerance(ledger):
     return float((ledger.get("spread") or {}).get("points", 0.0))
 
 
-def kaldi_band(ledger):
-    """
-    How far `decode-faster`'s readings of one model generation spread.
-
-    **The bound on the Kaldi half of the superseded check, and it exists
-    because that decoder's reading has stopped tracking ours.** Where our
-    own figure moves with the model, `decode-faster`'s is nearly flat --
-    measured, 4.25 points against 0.30 over the conformer generations --
-    so a superseded reading can be *better* than the anchor's on that
-    decoder while being points worse on ours, which is not a defect and
-    was forbidden.
-
-    Nought where no `kaldi_tracking` block is recorded, for the reason
-    `superseded_tolerance` returns nought without a spread: without a
-    measured band there is no principled bound, so the rule stays what it
-    was.
-
-    Arguments
-    ---------
-    ledger: dict
-        The parsed ledger.
-
-    Returns
-    -------
-    float
-        The points by which a superseded Kaldi reading may beat the
-        anchor's.
-    """
-    return float((ledger.get("kaldi_tracking") or {}).get("kaldi_points", 0.0))
-
-
 def load(name):
     with open(LEDGER_DIR / f"{name}.json", "r", encoding="utf-8") as handle:
         return json.load(handle)
@@ -609,7 +578,7 @@ class TestMiniLibrispeech:
         rescored reading that could not beat an unrescored one would mean
         something is wrong -- and not the deletion comparison, which is
         the half that was reading a property of the model as a property
-        of the search. See `kaldi_tracking` and the test below it.
+        of the search.
         """
         compared = 0
         for run in ledger["other_runs"]:
@@ -647,120 +616,6 @@ class TestMiniLibrispeech:
                 "the ledger does not say why, so a reader cannot tell a "
                 "considered asymmetry from a lost measurement"
             )
-
-    def test_the_band_the_kaldi_gates_rest_on_is_measured(self, ledger):
-        """
-        **The band two gates in this file are bounded by, checked against
-        the readings it is derived from -- and the assertion it used to
-        make has been retracted by a measurement.**
-
-        This test asserted that our figure had moved across the conformer
-        readings by more than `decode-faster`'s **by more than the
-        training spread**, which was true when it was written: 4.25
-        points against 0.30. Run 51705394868 then read 32.7% on that
-        decoder against 30.7%, 30.7% and 31.1% for the other three runs
-        of one configuration, taking its span to 2.10 -- and the spread
-        those readings sit in to 2.22. So the flatness was an artefact of
-        comparing configurations that differ by less than their own
-        noise, and two spans over a set that mixes rescored and
-        unrescored readings of ours was the wrong instrument for the
-        claim anyway.
-
-        **What replaces it is the like-for-like pair**, which holds the
-        grammar still: `unrescored` names two readings where *both*
-        columns are unrescored, and there our search gains 1.40 points
-        for the capacity step where `decode-faster` gains 0.10 in the
-        wrong direction. One checkpoint pair, measured properly, against
-        eight readings measured across a confound.
-
-        So what is asserted here is: the block exists and says why, each
-        reading it names is a reading this file records with those two
-        figures, the spans are the arithmetic of them, the like-for-like
-        pair shows our search moving further than Kaldi's, and the band
-        is **smaller than the training spread** -- which is what stops
-        `kaldi_band` becoming a hole, since a bound wider than the noise
-        would admit a real regression in the one figure that cannot be
-        ours.
-        """
-        tracking = ledger.get("kaldi_tracking")
-        assert tracking, (
-            "mini-librispeech records no kaldi_tracking block, so nothing "
-            "says whether decode-faster's reading still moves with ours -- "
-            "and two gates in this file are bounded by that band"
-        )
-        assert tracking.get("note"), (
-            "a recorded band with no reason is indistinguishable from a "
-            "tolerance widened to make something pass"
-        )
-        readings = tracking["readings"]
-        assert len(readings) >= 3, "a band over two readings is not a band"
-
-        # Every reading must be one this file records, with these two
-        # figures. Without this the block is a pair of numbers typed into
-        # a gate -- the shape `spread` is checked against its own runs to
-        # avoid.
-        recorded = {}
-        measured = ledger["measured"]
-        anchor = ledger["topologies"][
-            measured.get("topology", next(iter(ledger["topologies"])))
-        ]
-        recorded[measured["run"]] = (anchor["measured_wer"], anchor.get("kaldi_wer"))
-        for run in ledger["other_runs"] + ledger["superseded_runs"]["runs"]:
-            recorded[run["run"]] = (run["wer"], run.get("kaldi_wer"))
-        for reading in readings:
-            assert reading["run"] in recorded, (
-                f"{reading['run']} is named in kaldi_tracking and is not a "
-                f"reading this ledger records"
-            )
-            ours, kaldi = recorded[reading["run"]]
-            assert abs(reading["ours"] - ours) < 0.01, reading["run"]
-            assert kaldi is not None and abs(reading["kaldi"] - kaldi) < 0.01, (
-                f"{reading['run']} is named in kaldi_tracking with "
-                f"decode-faster at {reading['kaldi']}% and the reading "
-                f"itself records {kaldi}"
-            )
-
-        ours = [reading["ours"] for reading in readings]
-        kaldi = [reading["kaldi"] for reading in readings]
-        assert abs(tracking["ours_points"] - (max(ours) - min(ours))) < 0.01
-        assert abs(tracking["kaldi_points"] - (max(kaldi) - min(kaldi))) < 0.01
-
-        # **The like-for-like pair, which is what licences the band now
-        # that the two spans above do not.** Both columns unrescored on
-        # the same checkpoints, so the grammar is held still and what is
-        # left is the searches.
-        pair = tracking.get("unrescored")
-        assert pair and pair.get("note"), (
-            "kaldi_tracking records no unrescored pair, so the only "
-            "like-for-like comparison of the two decoders is not in this "
-            "file and the band rests on two spans over a mixed set"
-        )
-        assert len(pair["runs"]) >= 2, "a comparison needs two readings"
-        for reading in pair["runs"]:
-            assert reading["run"] in recorded, (
-                f"{reading['run']} is named in kaldi_tracking.unrescored "
-                f"and is not a reading this ledger records"
-            )
-            ours_here, kaldi_here = recorded[reading["run"]]
-            assert abs(reading["ours"] - ours_here) < 0.01, reading["run"]
-            assert kaldi_here is not None, reading["run"]
-            assert abs(reading["kaldi"] - kaldi_here) < 0.01, reading["run"]
-        mine = [reading["ours"] for reading in pair["runs"]]
-        theirs = [reading["kaldi"] for reading in pair["runs"]]
-        assert (max(mine) - min(mine)) > (max(theirs) - min(theirs)), (
-            f"our unrescored search moves {max(mine) - min(mine):.2f} "
-            f"points across these checkpoints and decode-faster's moves "
-            f"{max(theirs) - min(theirs):.2f} -- with the grammar held "
-            f"still the two track, so nothing here licences a band"
-        )
-
-        spread = float(ledger["spread"]["points"])
-        assert tracking["kaldi_points"] < spread, (
-            f"the band this block licences, {tracking['kaldi_points']} "
-            f"points, is not smaller than the {spread}-point training "
-            f"spread; a bound wider than the noise would admit a real "
-            f"regression in the one figure that cannot be our search"
-        )
 
     def test_the_anchor_was_measured_at_the_recipes_own_grammar(self, ledger):
         """
@@ -820,6 +675,10 @@ class TestMiniLibrispeech:
         measurement was of 0.2. The ledger records it and this reads it
         out of the model's own config, which is the only file that
         decides what `./run.sh` trains.
+
+        `speed_perturb`, `average` and `max_epochs` are the last three.
+        Perturbation helps averaged weights and hurts a best epoch, so
+        changing any one of them alone produces another model.
         """
         import yaml as yaml_module
 
@@ -836,7 +695,17 @@ class TestMiniLibrispeech:
             )
         )
         measured = ledger["measured"]
+        text = (recipe / "run.sh").read_text(encoding="utf-8")
+
+        def option(name):
+            found = re.search(rf"^{name}=(\S+)$", text, re.M)
+            assert found, f"run.sh declares no {name}="
+            return found.group(1)
+
         for key, declared in (
+            ("speed_perturb", option("speed_perturb") == "true"),
+            ("average", int(option("average"))),
+            ("max_epochs", trainer["max_epochs"]),
             ("max_sum_dur", data["max_sum_dur"]),
             ("accum_grad_steps", trainer["accum_grad_steps"]),
             ("amp", trainer["amp"]),
@@ -938,30 +807,13 @@ class TestMiniLibrispeech:
             # figure -- `decode-faster` keeps no lattice. What is
             # required instead is that the entry says which it was, so
             # an absent figure cannot be mistaken for a lost one.
-            #
-            # **And that half is bounded rather than absolute now,
-            # because Kaldi's reading has stopped tracking ours.** It was
-            # unconditional, and it was sound while the two moved
-            # together -- through the `rnnp` era every step moved both.
-            # It stopped at the conformer: `decode-faster` reads the
-            # 6.74M checkpoints at 30.6% and the 29.4M dropout-0.2 ones
-            # at 30.7%, so three superseded readings are *better* than
-            # the anchor's on that decoder while being 2.67 points worse
-            # on ours. An unchanged reading of an improved model is
-            # exactly what `kaldi_tracking` measures, so the bound is
-            # that recorded band and nothing looser -- the same
-            # distinction `superseded_tolerance` rests on, and a reading
-            # genuinely better by points still fails.
             if "kaldi_wer" in run:
-                band = kaldi_band(ledger)
-                assert run["kaldi_wer"] >= entry["kaldi_wer"] - band, (
+                assert run["kaldi_wer"] >= entry["kaldi_wer"], (
                     f"{run['run']}'s decode-faster reading "
                     f"{run['kaldi_wer']}% beats the anchor's "
-                    f"{entry['kaldi_wer']}% by more than the "
-                    f"{band:.2f}-point band that decoder's readings span "
-                    f"over this model; it reads the posteriors and never "
-                    f"sees our graph, so this is the half of the claim "
-                    f"that cannot be our search"
+                    f"{entry['kaldi_wer']}%; it reads the posteriors and "
+                    f"never sees our graph, so this is the half of the "
+                    f"claim that cannot be our search"
                 )
             else:
                 assert "rescore_lm" in run, (
