@@ -90,3 +90,22 @@ def test_the_timeout_fits_inside_the_runner_ceiling():
 def test_the_timeout_allows_a_measured_run_to_finish():
     """A ceiling under the real run time turns a slow day into a failure."""
     assert training_job()["timeout-minutes"] >= MEASURED_RUN_MINUTES
+
+
+def test_a_recipe_container_has_room_for_audio_batches():
+    """
+    DataLoader workers pass batches through shared memory, of which Docker
+    allows 64MB. Eight prefetched batches of four 32-second waveforms are 62MB,
+    and running out is a bus error that names nothing.
+    """
+    workflow = yaml.safe_load(WORKFLOW.read_text())
+    commands = [
+        command
+        for job in workflow["jobs"].values()
+        for step in job["steps"]
+        for command in step.get("run", "").replace("\\\n", " ").splitlines()
+        if "docker run" in command and "./run.sh" in command
+    ]
+    assert len(commands) == 2
+    for command in commands:
+        assert "--shm-size=1g" in command
