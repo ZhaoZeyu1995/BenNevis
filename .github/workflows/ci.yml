@@ -46,6 +46,7 @@ jobs:
           black --check --diff --line-length=88 BenNevis/ tests/ docker/
           egs/mini_librispeech/asr/local/data_prep.py
           egs/mini_librispeech/asr/local/download.py
+          egs/mini_librispeech/asr/local/hold_out.py
           egs/mini_librispeech/asr/local/prepare_dict.py
           egs/yesno/asr/local/prepare_data.py
       # Scoped to tests/ and docker/ for now: BenNevis/ has never been
@@ -56,6 +57,7 @@ jobs:
           isort --check --diff --profile=black --line-length=88 tests/ docker/
           egs/mini_librispeech/asr/local/data_prep.py
           egs/mini_librispeech/asr/local/download.py
+          egs/mini_librispeech/asr/local/hold_out.py
           egs/mini_librispeech/asr/local/prepare_dict.py
           egs/yesno/asr/local/prepare_data.py
       - name: flake8
@@ -63,6 +65,7 @@ jobs:
           flake8 BenNevis/ tests/ docker/
           egs/mini_librispeech/asr/local/data_prep.py
           egs/mini_librispeech/asr/local/download.py
+          egs/mini_librispeech/asr/local/hold_out.py
           egs/mini_librispeech/asr/local/prepare_dict.py
           egs/yesno/asr/local/prepare_data.py
 

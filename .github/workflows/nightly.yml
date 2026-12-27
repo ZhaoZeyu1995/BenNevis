@@ -371,7 +371,7 @@ jobs:
             egs/yesno/asr)
               args="--corpus yesno --model ${MODEL:-rnnp} --test-set test_yesno --datasets train_yesno test_yesno" ;;
             egs/mini_librispeech/asr)
-              args="--corpus mini_librispeech --model ${MODEL:-conformer-large} --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp" ;;
+              args="--corpus mini_librispeech --model ${MODEL:-conformer-large} --test-set dev_clean_2 --datasets train_clean_5_tr dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp" ;;
             *)
               echo "no capture arguments for ${RECIPE}" >&2; exit 1 ;;
           esac
@@ -725,7 +725,7 @@ jobs:
             egs/yesno/asr)
               args="--corpus yesno --model ${MODEL:-rnnp} --test-set test_yesno --datasets train_yesno test_yesno" ;;
             egs/mini_librispeech/asr)
-              args="--corpus mini_librispeech --model ${MODEL:-conformer-large} --test-set dev_clean_2 --datasets train_clean_5 dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp" ;;
+              args="--corpus mini_librispeech --model ${MODEL:-conformer-large} --test-set dev_clean_2 --datasets train_clean_5_tr dev_clean_2 --lang-dir data/lang_nosp --graph-prefix data/lang_test_${LM:-tgmed}_ --dict-dir data/local/dict_nosp --tmp-dir data/local/lang_tmp_nosp" ;;
             *)
               echo "no capture arguments for ${RECIPE}" >&2; exit 1 ;;
           esac

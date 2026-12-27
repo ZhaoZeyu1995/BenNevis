@@ -1,5 +1,5 @@
-train_ds: data/train_clean_5
-valid_ds: data/dev_clean_2
+train_ds: data/train_clean_5_tr
+valid_ds: data/train_clean_5_cv
 lang: ???
 ratio_th: 4
 load_wav: null # decided by the model

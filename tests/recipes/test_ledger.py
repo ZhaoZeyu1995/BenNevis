@@ -678,7 +678,9 @@ class TestMiniLibrispeech:
 
         `speed_perturb`, `average` and `max_epochs` are the last three.
         Perturbation helps averaged weights and hurts a best epoch, so
-        changing any one of them alone produces another model.
+        changing any one of them alone produces another model. And
+        `valid_ds` picks the epochs, so an anchor validated on the test set
+        cannot stand for a recipe that holds readers out.
         """
         import yaml as yaml_module
 
@@ -706,6 +708,7 @@ class TestMiniLibrispeech:
             ("speed_perturb", option("speed_perturb") == "true"),
             ("average", int(option("average"))),
             ("max_epochs", trainer["max_epochs"]),
+            ("valid_ds", data["valid_ds"]),
             ("max_sum_dur", data["max_sum_dur"]),
             ("accum_grad_steps", trainer["accum_grad_steps"]),
             ("amp", trainer["amp"]),
