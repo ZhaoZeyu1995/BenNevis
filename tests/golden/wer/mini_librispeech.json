@@ -9,23 +9,24 @@
     "four trainings of each kind, perturbation is 1.37 points better on",
     "averaged weights and 1.68 points worse on best epochs. See CLAUDE.md.",
     "",
-    "**The anchor is the best of four readings, deliberately.** A mean is a",
+    "**The anchor is the best of six readings, deliberately.** A mean is a",
     "figure no run produces, so the errors, the breakdown and the checkpoint",
     "would describe a run that is not the anchor. What makes a best case safe",
     "is that the allowance covers the whole recorded spread and every recorded",
     "reading passes, and both are asserted, as is that it is the best.",
     "",
     "**`max_wer` is 27.34: the same 2.95 points over a better anchor.** The",
-    "spread is 0.90 over four readings, so there is room to tighten. It is not",
-    "taken because the previous configuration's spread more than doubled",
-    "between its second reading and its fourth. A reading above the gate is",
+    "spread is 0.90 over six readings, the last two of them inside the range",
+    "of the first four, so there is room to tighten. It is not taken because",
+    "the previous configuration's spread more than doubled between its second",
+    "reading and its fourth. A reading above the gate is",
     "answered by finding out why and never by raising it: **raising `max_wer`",
     "to make a run pass is how a ledger stops meaning anything.** Judge a",
     "change against `measured_wer`.",
     "",
     "**The anchor is a decode, not a train-and-decode.** It was dispatched",
     "with `checkpoint_url`, so it gates the decode against known weights and",
-    "says nothing about training. The four readings are four trainings, which",
+    "says nothing about training. The six readings are six trainings, which",
     "is what `spread` measures.",
     "",
     "**The Kaldi tolerance is gone.** `kaldi_tracking` let a superseded",
@@ -240,18 +241,96 @@
       },
       "kaldi_note": "`decode-faster`'s unrescored reading of the same posteriors. It keeps no lattice and cannot rescore, so the two are not of the same thing.",
       "note": "The fourth perturbed training, averaged. Its best epoch, 23, scored 28.75% on its own; see CLAUDE.md."
+    },
+    {
+      "topology": "ctc",
+      "wer": 24.44,
+      "errors": 4921,
+      "breakdown": {
+        "substitutions": 3737,
+        "deletions": 790,
+        "insertions": 394
+      },
+      "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/52127982239",
+      "date": "2026-12-27",
+      "image": "ghcr.io/zhaozeyu1995/bennevis-kaldi@sha256:2966c80fb4122ebf5f43b6d2bccbf0586a7af3dcedd2124520b48a0ec8382c1a",
+      "runner": "AMD EPYC 9V74, 4 cores, 16GiB",
+      "decode_only": true,
+      "checkpoint": "https://github.com/ZhaoZeyu1995/BenNevis/releases/download/models/mini-librispeech-large-conformer-dropout02-sp-run5-ep21/avg10.pt",
+      "lm": "tgmed",
+      "rescore_lm": "tglarge",
+      "lm_scale": 1,
+      "speed_perturb": true,
+      "max_epochs": 30,
+      "average": 10,
+      "max_sum_dur": 120.0,
+      "accum_grad_steps": 1,
+      "amp": true,
+      "warmup_steps": 500,
+      "dropout": 0.2,
+      "attention_dropout": 0.2,
+      "kaldi_wer": 27.8,
+      "kaldi_breakdown": {
+        "correct": 73.9,
+        "substitutions": 19.6,
+        "deletions": 6.4,
+        "insertions": 1.8,
+        "sentence_error": 92.7
+      },
+      "kaldi_note": "`decode-faster`'s unrescored reading of the same posteriors. It keeps no lattice and cannot rescore, so the two are not of the same thing.",
+      "note": "The fifth perturbed training, averaged, and the first from the recipe's own defaults. Its best epoch, 21, scored 27.30% on its own; see CLAUDE.md."
+    },
+    {
+      "topology": "ctc",
+      "wer": 24.73,
+      "errors": 4980,
+      "breakdown": {
+        "substitutions": 3708,
+        "deletions": 886,
+        "insertions": 386
+      },
+      "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/52141531530",
+      "date": "2026-12-27",
+      "image": "ghcr.io/zhaozeyu1995/bennevis-kaldi@sha256:2966c80fb4122ebf5f43b6d2bccbf0586a7af3dcedd2124520b48a0ec8382c1a",
+      "runner": "AMD EPYC 7763, 4 cores, 16GiB",
+      "decode_only": true,
+      "checkpoint": "https://github.com/ZhaoZeyu1995/BenNevis/releases/download/models/mini-librispeech-large-conformer-dropout02-sp-run6-ep15/avg10.pt",
+      "lm": "tgmed",
+      "rescore_lm": "tglarge",
+      "lm_scale": 1,
+      "speed_perturb": true,
+      "max_epochs": 30,
+      "average": 10,
+      "max_sum_dur": 120.0,
+      "accum_grad_steps": 1,
+      "amp": true,
+      "warmup_steps": 500,
+      "dropout": 0.2,
+      "attention_dropout": 0.2,
+      "kaldi_wer": 28.3,
+      "kaldi_breakdown": {
+        "correct": 73.2,
+        "substitutions": 19.4,
+        "deletions": 7.3,
+        "insertions": 1.6,
+        "sentence_error": 92.0
+      },
+      "kaldi_note": "`decode-faster`'s unrescored reading of the same posteriors. It keeps no lattice and cannot rescore, so the two are not of the same thing.",
+      "note": "The sixth perturbed training, averaged, from the recipe's own defaults. Its best epoch, 15, scored 30.42% on its own; see CLAUDE.md."
     }
   ],
   "spread": {
-    "runs": 4,
+    "runs": 6,
     "wer": [
       24.39,
+      24.44,
       24.7,
+      24.73,
       24.98,
       25.29
     ],
     "points": 0.9,
-    "note": "**Over four trainings of the configuration the recipe now trains.** The previous one spanned 2.22 points over nine, having read 0.97 over two and 1.64 over three, so treat 0.90 over four as a floor rather than a band."
+    "note": "**Over six trainings of the configuration the recipe now trains.** The previous one spanned 2.22 points over nine, having read 0.97 over two and 1.64 over three, so treat 0.90 as a floor rather than a band. It was 0.90 over four, and the fifth and sixth readings landed inside it."
   },
   "features": {
     "measured_at": "fbank, 80 dimensions",
@@ -259,7 +338,7 @@
     "note": "The first ledger entry in this project measured on the features the recipe actually has. yesno's predates dropping pitch and says so; this one does not need the caveat."
   },
   "superseded_runs": {
-    "reason": "**Superseded by averaged weights and speed perturbation.** The first nine readings are best epochs of `conformer-large` at dropout 0.2, trained without perturbation, which the recipe produced until 27 December: 26.10% to 28.32%, mean 27.31%. The recipe predicts with the mean of ten epochs of a perturbed training now, and the worst of those four readings beats the best of these nine by 0.81 points.\n\n**Superseded by a model.** The next ones are the 6.74M conformer at dropout 0.1, which the recipe trained until 24 December.\n\n**Superseded by a change of training configuration taken at WER parity**, which is the reason `superseded_tolerance` exists. 28.56% and 28.57% are better than the fast configuration that replaced them by 0.21 points, a fifth of that model's 1.26-point training spread, so the block admits a superseded reading better than the anchor by less than the spread and nothing beyond it. Against the current anchor they are 4.17 points worse and the question does not arise.\n\n**The unrescored readings are superseded by a default rather than by a defect.** 30.05% and 30.06% were the anchor and its two repeats until 13 December, when `rescore_lm` became `tglarge`. They are kept because they are the evidence for that change: same checkpoint, same acoustics, same decoder, 1.50 points from the grammar alone.\n\nThey are **not** in `other_runs`, deliberately. `spread` is derived from that list, and a spread computed over a rescored and an unrescored reading would be a measurement of rescoring rather than of run-to-run variation -- the same reason the dropout re-anchoring refused to mix its two generations.\n\nFour generations of reading now, each superseded for a different reason, kept because each is the evidence for a decision.\n\n**The oldest three were measured before #161**, so with dropout active at prediction time: `F.dropout`'s `training` argument defaults to True and the functional form never consults the module's mode, so every prediction ran with 10% of the encoder's inter-layer activations zeroed and redrawn each run. Those readings are of a quantity that no longer exists.\n\n**The next two were measured on the untuned recipe** -- lr 1e-4, no gradient clipping, no SpecAugment, 8 epochs of `rnnp`. They are superseded by a deliberate change rather than by a defect, and the arithmetic of that change is in `egs/mini_librispeech/asr/conf/`: 46.56% to 35.22%, with the negative results beside the values they rule out.\n\n**And two are the 100-epoch conformer**, superseded by a shorter schedule that scored better: 30.35% against 30.05% on the same configuration, the same grammar and the same decoder. Nothing is wrong with them -- they are two decodes of one checkpoint agreeing to the word, and they are what established that the decode repeats.",
+    "reason": "**Superseded by averaged weights and speed perturbation.** The first nine readings are best epochs of `conformer-large` at dropout 0.2, trained without perturbation, which the recipe produced until 27 December: 26.10% to 28.32%, mean 27.31%. The recipe predicts with the mean of ten epochs of a perturbed training now, and the worst of its six readings beats the best of these nine by 0.81 points.\n\n**Superseded by a model.** The next ones are the 6.74M conformer at dropout 0.1, which the recipe trained until 24 December.\n\n**Superseded by a change of training configuration taken at WER parity**, which is the reason `superseded_tolerance` exists. 28.56% and 28.57% are better than the fast configuration that replaced them by 0.21 points, a fifth of that model's 1.26-point training spread, so the block admits a superseded reading better than the anchor by less than the spread and nothing beyond it. Against the current anchor they are 4.17 points worse and the question does not arise.\n\n**The unrescored readings are superseded by a default rather than by a defect.** 30.05% and 30.06% were the anchor and its two repeats until 13 December, when `rescore_lm` became `tglarge`. They are kept because they are the evidence for that change: same checkpoint, same acoustics, same decoder, 1.50 points from the grammar alone.\n\nThey are **not** in `other_runs`, deliberately. `spread` is derived from that list, and a spread computed over a rescored and an unrescored reading would be a measurement of rescoring rather than of run-to-run variation -- the same reason the dropout re-anchoring refused to mix its two generations.\n\nFour generations of reading now, each superseded for a different reason, kept because each is the evidence for a decision.\n\n**The oldest three were measured before #161**, so with dropout active at prediction time: `F.dropout`'s `training` argument defaults to True and the functional form never consults the module's mode, so every prediction ran with 10% of the encoder's inter-layer activations zeroed and redrawn each run. Those readings are of a quantity that no longer exists.\n\n**The next two were measured on the untuned recipe** -- lr 1e-4, no gradient clipping, no SpecAugment, 8 epochs of `rnnp`. They are superseded by a deliberate change rather than by a defect, and the arithmetic of that change is in `egs/mini_librispeech/asr/conf/`: 46.56% to 35.22%, with the negative results beside the values they rule out.\n\n**And two are the 100-epoch conformer**, superseded by a shorter schedule that scored better: 30.35% against 30.05% on the same configuration, the same grammar and the same decoder. Nothing is wrong with them -- they are two decodes of one checkpoint agreeing to the word, and they are what established that the decode repeats.",
     "runs": [
       {
         "topology": "ctc",
