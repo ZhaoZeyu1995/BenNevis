@@ -240,7 +240,7 @@ kaldi_graph=false
 # **Three-fold speed perturbation of the training set, on since 27
 # December.** Ko et al. (2015): each utterance at 0.9, 1.0 and 1.1, which
 # trebles five hours into fifteen. **It pays only with `average` below**:
-# over four trainings of each kind it is 1.38 points better on averaged
+# over four trainings of each kind it is 1.37 points better on averaged
 # weights and 1.68 worse on best epochs, so do not turn one off alone.
 #
 # Stage 2 writes `data/${train_set}_sp` and stage 5 trains on that;

@@ -6,7 +6,7 @@
     "mean of the weights of its ten best epochs.",
     "",
     "**26.10% becomes 24.39%, and the two settings came as a pair.** Over",
-    "four trainings of each kind, perturbation is 1.38 points better on",
+    "four trainings of each kind, perturbation is 1.37 points better on",
     "averaged weights and 1.68 points worse on best epochs. See CLAUDE.md.",
     "",
     "**The anchor is the best of four readings, deliberately.** A mean is a",
