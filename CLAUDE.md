@@ -2398,8 +2398,9 @@ scratch the figure to compare is still 24.39%.
 from scratch.
 **Averaging is worth 0.87 points**, 0.67 to 1.08 over the 26 readers, with
 25 improving, and it is all deletions.
-**Rescoring buys nothing here**: `decode-faster` with `tgmed` alone reads
-slightly lower than our rescored search on both checkpoints. `lm_scale` has
+**Rescoring may buy nothing here**: `decode-faster` with `tgmed` alone reads
+slightly lower than our rescored search on both checkpoints. Our own
+unrescored reading, which would settle it, has not been taken. `lm_scale` has
 never been tuned, and 1 may be too much for a model this accurate.
 The training validated on five held-out readers of `train_clean_5`, so it
 learnt from 1,382 utterances rather than 1,519 and no epoch was chosen on
