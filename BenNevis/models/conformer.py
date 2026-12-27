@@ -73,7 +73,7 @@ Authors:
 """
 
 import math
-from typing import Optional, Tuple
+from typing import List, Optional, Sequence, Tuple, Union
 
 import torch
 import torch.nn.functional as F
@@ -608,6 +608,13 @@ class ConformerModel(nn.Module):
         The rate for the attention weights.
     ffn_expansion: int
         The feed-forward hidden width as a multiple of `n_state`.
+    inter_layers: Sequence[int]
+        The blocks, counted from 1, after which the output layer is also
+        applied, for an intermediate loss (Lee and Watanabe, 2021). Empty
+        by default, which is the plain encoder.
+    self_condition: bool
+        Whether each intermediate prediction is projected and added to the
+        next block's input (Nozaki and Komatsu, 2021). Needs `inter_layers`.
     """
 
     def __init__(
@@ -624,13 +631,23 @@ class ConformerModel(nn.Module):
         dropout: float = 0.1,
         attention_dropout: float = 0.1,
         ffn_expansion: int = 4,
+        inter_layers: Sequence[int] = (),
+        self_condition: bool = False,
     ):
         super().__init__()
+        self.inter_layers = frozenset(inter_layers)
+        # The last block is excluded: its prediction is the output itself.
+        if not self.inter_layers <= set(range(1, n_layer)):
+            raise ValueError(
+                f"inter_layers must lie in 1..{n_layer - 1}, got {list(inter_layers)}"
+            )
+        if self_condition and not self.inter_layers:
+            raise ValueError("self_condition needs inter_layers")
         # The attribute names are an optimiser group's surface: `get_opt`
         # resolves a configured group with `getattr(model, name)`, so a
         # parameter outside the named attributes is never optimised and
         # nothing says so. Everything with a parameter lives under `conv`,
-        # `blocks` or `olayer`; `pos` holds a buffer and no parameter.
+        # `blocks`, `olayer` or `condition`; `pos` holds a buffer and no parameter.
         self.conv = build_subsampling(input_layer, n_mels, n_state)
         self.pos = RelativePositionalEncoding(n_state, n_ctx, dropout)
         self.blocks = nn.ModuleList(
@@ -654,8 +671,11 @@ class ConformerModel(nn.Module):
             nn.LeakyReLU(),
             nn.Linear(n_state, odim),
         )
+        self.condition = nn.Linear(odim, n_state) if self_condition else None
 
-    def forward(self, x: Tensor, xlens: Tensor) -> Tuple[Tensor, Tensor]:
+    def forward(
+        self, x: Tensor, xlens: Tensor
+    ) -> Union[Tuple[Tensor, Tensor], Tuple[Tensor, Tensor, List[Tensor]]]:
         """
         Arguments
         ---------
@@ -671,6 +691,10 @@ class ConformerModel(nn.Module):
             subsampled length.
         xlens: torch.Tensor
             The output lengths, of shape `(B,)`.
+        inter: List[torch.Tensor]
+            The intermediate log probabilities, each shaped like `x`. Only in
+            training and only with `inter_layers`, so the validation loss and
+            the predictions are the final layer's alone.
         """
         x, xlens = self.conv(x, xlens)
         x, positions = self.pos(x)
@@ -685,8 +709,20 @@ class ConformerModel(nn.Module):
         # loss and the decoder both read `xlens`.
         keep = ~make_pad_mask(xlens, x.size(1))
         mask = keep.unsqueeze(1).unsqueeze(1)
-        for block in self.blocks:
+        inter = []
+        for number, block in enumerate(self.blocks, 1):
             x = block(x, positions, mask=mask, keep=keep)
+            # Without conditioning an intermediate prediction reaches nothing
+            # but its own loss, so evaluation skips it.
+            if number in self.inter_layers and (
+                self.training or self.condition is not None
+            ):
+                log_probs = F.log_softmax(self.olayer(x), dim=-1)
+                inter.append(log_probs)
+                if self.condition is not None:
+                    x = x + self.condition(log_probs.exp())
 
-        x = self.olayer(x)
-        return F.log_softmax(x, dim=-1), xlens
+        x = F.log_softmax(self.olayer(x), dim=-1)
+        if self.training and inter:
+            return x, xlens, inter
+        return x, xlens

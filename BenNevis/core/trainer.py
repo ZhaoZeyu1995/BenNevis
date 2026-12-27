@@ -79,6 +79,10 @@ class Trainer:
         Whether to run the **encoder's forward pass** in mixed
         precision, with the graph loss still computed in fp32. Off by
         default; see `_autocast` for what it does and does not cover.
+    inter_weight: float
+        The share of the training loss given to the mean of a model's
+        intermediate losses. Used only by a model that returns intermediate
+        predictions, which `ConformerModel` does with `inter_layers`.
     warmup_steps: Optional[int]
         Raise the learning rate linearly from zero to the configured one
         over this many **optimiser updates**, default None for no
@@ -99,6 +103,7 @@ class Trainer:
         schedulers: Optional[List[torch.optim.lr_scheduler._LRScheduler]] = None,
         warmup_steps: Optional[int] = None,
         amp: bool = False,
+        inter_weight: float = 0.5,
         loss_func: Optional["GraphLoss"] = None,
         spec_augment: Optional[Dict[str, Any]] = None,
         exp_dir: Optional[str] = None,
@@ -162,6 +167,9 @@ class Trainer:
             for opt in (optimizers or [])
         }
         self.loss_func = loss_func
+        if not 0.0 <= inter_weight < 1.0:
+            raise ValueError(f"inter_weight must be in [0, 1), got {inter_weight}")
+        self.inter_weight = inter_weight
         # SpecAugment, built from the configuration rather than passed in
         # already constructed, so that `conf/trainer/*.yaml` is the only
         # place it is described. None means off, which is what every
@@ -595,6 +603,17 @@ class Trainer:
             batch["word_ids"],
             target_lengths,
         )
+        # A model with intermediate predictions returns them third, and only
+        # in training, so a validation loss is the final layer's alone.
+        if len(outputs) > 2:
+            inter = [
+                self.loss_func(
+                    each.float(), log_prob_lens, batch["word_ids"], target_lengths
+                )
+                for each in outputs[2]
+            ]
+            weight = self.inter_weight
+            loss = (1.0 - weight) * loss + weight * sum(inter) / len(inter)
         return loss
 
     def _autocast(self):

@@ -154,3 +154,7 @@ spec_augment:
 # and were taken together; neither is worth much alone. The other
 # recipes keep `false`, their batches being unmeasured.
 amp: true
+
+# The intermediate losses' share of the training loss. Does nothing while
+# the model's `inter_layers` is empty, as it is by default.
+inter_weight: 0.5
