@@ -1,0 +1,22 @@
+# Fine-tuning: a small rate for the pretrained encoder and a larger one for
+# the output layers, which start from nothing. Not tuned.
+- module: torch.optim
+  name: AdamW
+  nickname: wav2vec2.AdamW
+  param: wav2vec2
+  kwargs:
+    lr: 5e-5
+  lr_schedulers: &plateau
+    - module: torch.optim.lr_scheduler
+      name: ReduceLROnPlateau
+      kwargs:
+        mode: min
+        factor: 0.5
+        patience: 4
+- module: torch.optim
+  name: AdamW
+  nickname: olayer.AdamW
+  param: olayer
+  kwargs:
+    lr: 1e-3
+  lr_schedulers: *plateau

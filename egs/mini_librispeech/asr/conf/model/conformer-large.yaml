@@ -111,7 +111,7 @@
 #
 # **Every figure above is a best epoch without speed perturbation.** The
 # recipe perturbs and averages ten epochs since 27 December, and scores
-# 24.39% to 25.29% over four trainings.
+# 24.39% to 25.29% over six trainings.
 #
 # The two dropouts move together, as they did in the measurement: nothing
 # has measured them apart, so splitting them here would be a setting with
@@ -131,3 +131,7 @@ kwargs:
   dropout: 0.2
   attention_dropout: 0.2
   ffn_expansion: 4
+  # Blocks to add an intermediate CTC loss after, such as [3, 6], and
+  # whether to feed each prediction back in. See `trainer.inter_weight`.
+  inter_layers: []
+  self_condition: false

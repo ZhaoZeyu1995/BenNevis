@@ -17,12 +17,50 @@ Authors:
 
 import logging
 import os
+from typing import Any, Dict, Optional, Tuple
 
 import torch
 import torch.distributed as dist
 import torch.nn as nn
 import torch.nn.functional as F
 import torchaudio
+
+from BenNevis.core.augment import SpecAugment
+
+
+def masked_group_norm(
+    x: torch.Tensor, xlens: torch.Tensor, norm: nn.GroupNorm
+) -> torch.Tensor:
+    """
+    A one-channel-a-group `GroupNorm` over the valid frames alone.
+
+    The base models normalise their first layer over time, and torchaudio
+    counts the padding, so an utterance's features depended on how long its
+    batch was.
+
+    Arguments
+    ---------
+    x: torch.Tensor
+        The input of shape `(B, C, T)`.
+    xlens: torch.Tensor
+        The valid frames of each utterance, of shape `(B,)`.
+    norm: nn.GroupNorm
+        The pretrained layer, for its weight, bias and epsilon.
+
+    Returns
+    -------
+    x: torch.Tensor
+        The normalised input, same shape.
+    """
+    assert norm.num_groups == norm.num_channels == x.size(1)
+    x = x.float()
+    keep = torch.arange(x.size(2), device=x.device) < xlens.to(x.device)[:, None]
+    keep = keep[:, None].to(x.dtype)
+    count = keep.sum(-1, keepdim=True).clamp(min=1)
+    mean = (x * keep).sum(-1, keepdim=True) / count
+    var = ((x - mean).square() * keep).sum(-1, keepdim=True) / count
+    x = (x - mean) / torch.sqrt(var + norm.eps)
+    return x * norm.weight[:, None] + norm.bias[:, None]
 
 
 class Wav2Vec2Model(torch.nn.Module):
@@ -32,6 +70,7 @@ class Wav2Vec2Model(torch.nn.Module):
         wav2vec2_odim: int,
         finetune_last_n_layers: int,
         odim: int,
+        mask: Optional[Dict[str, Any]] = None,
     ):
         """
         Wav2Vec2Model constructor.
@@ -47,6 +86,10 @@ class Wav2Vec2Model(torch.nn.Module):
             The number of transformer layers to fine-tune at the end of the wav2vec2 encoder.
         odim : int
             The output dimension of the model.
+        mask : Optional[Dict[str, Any]]
+            `SpecAugment` arguments for masking the encoder's input in
+            training, where a frame is 20ms and a channel is one of its
+            dimensions. None, the default, masks nothing.
         """
 
         super(Wav2Vec2Model, self).__init__()
@@ -65,7 +108,8 @@ class Wav2Vec2Model(torch.nn.Module):
             bundle = getattr(torchaudio.pipelines, from_pretrained)
             os.makedirs("exp/downloads", exist_ok=True)
             wav2vec2 = bundle.get_model(dl_kwargs={"model_dir": "exp/downloads"})
-        dist.barrier()
+        if dist.is_available() and dist.is_initialized():
+            dist.barrier()
         logging.info(
             f"RANK {self.rank}: Loading the pre-trained model {from_pretrained}"
         )
@@ -77,19 +121,27 @@ class Wav2Vec2Model(torch.nn.Module):
         if isinstance(wav2vec2, torchaudio.models.wav2vec2.Wav2Vec2Model):
             wav2vec2 = torchaudio.pipelines._wav2vec2.utils._Wav2Vec2Model(
                 wav2vec2,
-                normalize_waveform=True,
+                normalize_waveform=False,
                 apply_log_softmax=False,
                 append_star=False,
             )
         elif isinstance(wav2vec2, torchaudio.pipelines._wav2vec2.utils._Wav2Vec2Model):
-            wav2vec2.normalize_waveform = True
+            wav2vec2.normalize_waveform = False
             wav2vec2.apply_log_softmax = False
             wav2vec2.append_star = False
 
+        # `normalize_waveform` is off because torchaudio normalises the padded
+        # batch as one, which ties an utterance to its neighbours. `Dataset`
+        # normalises each utterance, as the large models were pretrained. The
+        # base models were not, and their first layer removes scale and offset.
         self.wav2vec2 = wav2vec2
         self.wav2vec2.model.aux = (
             None  # get rid of the output linear layer in wav2vec2 model
         )
+        # LayerDrop leaves a skipped layer without a gradient, which DDP
+        # refuses, and each rank would skip a different one.
+        self.wav2vec2.model.encoder.transformer.layer_drop = 0.0
+        self.mask = SpecAugment(**mask) if mask else None
 
         self.olayer = nn.Sequential(
             nn.Linear(self.wav2vec2_odim, self.wav2vec2_odim),
@@ -121,6 +173,60 @@ class Wav2Vec2Model(torch.nn.Module):
                 -self.finetune_last_n_layers :
             ].requires_grad_(True)
 
+    def extract(
+        self, x: torch.Tensor, xlens: torch.Tensor
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
+        """
+        torchaudio's `FeatureExtractor.forward`, normalising valid frames only.
+
+        Arguments
+        ---------
+        x : torch.Tensor
+            The waveforms, of shape (B, T).
+        xlens : torch.Tensor
+            Their lengths in samples.
+
+        Returns
+        -------
+        x : torch.Tensor
+            The features, of shape (B, T*, C).
+        xlens : torch.Tensor
+            Their lengths in frames.
+        """
+        x = x.unsqueeze(1)
+        for layer in self.wav2vec2.model.feature_extractor.conv_layers:
+            x = layer.conv(x)
+            xlens = xlens - layer.kernel_size
+            xlens = torch.div(xlens, layer.stride, rounding_mode="floor") + 1
+            xlens = xlens.clamp(min=0)
+            if isinstance(layer.layer_norm, nn.GroupNorm):
+                x = masked_group_norm(x, xlens, layer.layer_norm)
+            elif layer.layer_norm is not None:
+                x = layer.layer_norm(x)
+            x = F.gelu(x)
+        return x.transpose(1, 2), xlens
+
+    def encode(self, x: torch.Tensor, xlens: torch.Tensor) -> torch.Tensor:
+        """
+        The Transformer encoder, with `mask` applied to its input in training.
+
+        Arguments
+        ---------
+        x : torch.Tensor
+            The features, of shape (B, T, C).
+        xlens : torch.Tensor
+            Their lengths in frames.
+
+        Returns
+        -------
+        x : torch.Tensor
+            The encodings, of shape (B, T, wav2vec2_odim).
+        """
+        x, attention_mask = self.wav2vec2.model.encoder._preprocess(x, xlens)
+        if self.mask is not None:
+            x = self.mask(x, xlens)
+        return self.wav2vec2.model.encoder.transformer(x, attention_mask=attention_mask)
+
     def forward(self, x, xlens):
         """
         Forward pass of the Wav2Vec2Model.
@@ -139,7 +245,8 @@ class Wav2Vec2Model(torch.nn.Module):
         xlens : torch.Tensor
             The length of each output sequence in the batch.
         """
-        x, xlens = self.wav2vec2(x, xlens)
+        x, xlens = self.extract(x, xlens)
+        x = self.encode(x, xlens)
         x = self.olayer(x)
         x = F.log_softmax(x, dim=-1)
         return x, xlens

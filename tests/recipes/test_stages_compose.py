@@ -474,3 +474,27 @@ class TestTheTrainerCanReadThePerturbedDirectory:
     def test_every_sample_loads(self, dataset):
         for index in range(len(dataset)):
             assert dataset[index] is not None
+
+    def test_a_waveform_model_hears_the_perturbed_audio(self, perturbed, monkeypatch):
+        """
+        `wav.scp` in a perturbed directory names the original audio, so a
+        reader that ignored `utt2speed` would train on it three times over.
+        """
+        # Its paths are relative to the recipe, which every stage runs from.
+        monkeypatch.chdir(perturbed)
+        from BenNevis.core.dataset import Dataset
+
+        dataset = Dataset(
+            str(perturbed / "data" / "train_sp"),
+            str(perturbed / "data" / "lang_ctc"),
+            load_wav=True,
+            resample_rate=None,
+        )
+        assert set(dataset.utt2speed.values()) == {0.9, 1.0, 1.1}
+        for index, uttid in enumerate(dataset.uttids):
+            rate, original = dataset.utt2wav[uttid]
+            dataset.resample_rate = rate
+            sample = dataset[index]
+            assert sample["wav_len"] / rate == pytest.approx(sample["dur"], abs=1e-3)
+            expected = len(original) / dataset.utt2speed[uttid]
+            assert sample["wav_len"] == pytest.approx(expected, abs=2)
