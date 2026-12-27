@@ -18,6 +18,7 @@ from torch.nn.utils.rnn import pad_sequence
 
 from BenNevis.core.lang import Lang
 from BenNevis.utils.data import read_dict, read_keys
+from BenNevis.utils.perturb import read_speeds, speed_perturb
 
 
 class Dataset(torch.utils.data.Dataset):
@@ -113,6 +114,15 @@ class Dataset(torch.utils.data.Dataset):
                 self.utt2wav = kaldiio.load_scp(self.wav_scp, segments=self.segments)
             else:
                 self.utt2wav = kaldiio.load_scp(self.wav_scp)
+            # A perturbed directory's `wav.scp` holds the original audio and
+            # `utt2speed` its factors. `make_fbank.py` applies them for a
+            # model that reads features; here it is done as the audio is read.
+            self.utt2speed = read_speeds(self.data_dir)
+            missing = set(self.uttids) - set(self.utt2speed)
+            if self.utt2speed and missing:
+                raise ValueError(
+                    f"{self.data_dir}/utt2speed lacks {len(missing)} utterances"
+                )
 
         self.utt2spk = read_dict(os.path.join(self.data_dir, "utt2spk"))
         self.utt2text = read_dict(os.path.join(self.data_dir, "text"))
@@ -300,6 +310,8 @@ class Dataset(torch.utils.data.Dataset):
         if self.load_wav:
             rate, wav = self.utt2wav[uttid]
             wav = torch.tensor(wav, dtype=torch.float32)
+            if self.utt2speed:
+                wav = speed_perturb(wav, rate, self.utt2speed[uttid])
             if rate != self.resample_rate:
                 wav = torchaudio.functional.resample(wav, rate, self.resample_rate)
 
