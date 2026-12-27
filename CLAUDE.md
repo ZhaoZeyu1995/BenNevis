@@ -2272,6 +2272,56 @@ first perturbed run, 51884503461 and 51889925742 for the second.
 `kaldi_tracking.kaldi_points` to **2.20** -- 0.02 under the spread it is
 required to stay below.
 
+**Four trainings of each kind confirm both: averaging always helps, and
+perturbation is worth 1.37 points once the weights are averaged.** Four
+more trainings joined the four above:
+
+| training | best epoch | mean of 10 | gain | 95% interval | mean of 10, 0.5 weight |
+| --- | --- | --- | --- | --- | --- |
+| run 8 | 27.58% | 26.96% | 0.63 | 0.11 to 1.36 | 26.09% |
+| run 9 | 26.87% | 25.99% | 0.88 | 0.37 to 1.48 | 25.44% |
+| perturbed, run 3 | 28.49% | 24.98% | 3.51 | 2.63 to 4.38 | 24.60% |
+| perturbed, run 4 | 28.75% | 24.70% | 4.05 | 3.45 to 4.65 | 24.14% |
+
+| means over four | best epoch | mean of 10 | mean of 10, 0.5 weight | `decode-faster`, mean of 10 |
+| --- | --- | --- | --- | --- |
+| unperturbed, runs 6 to 9 | 27.36% | 26.21% | 25.52% | 30.2% |
+| perturbed | 29.04% | **24.84%** | **24.36%** | **28.3%** |
+
+**Every perturbed average beats every unperturbed one**, which four against
+four does by chance one time in seventy. Over readers the gain is 0.67 to
+2.00 points, with 22 of 26 improving, and `decode-faster` sees it too.
+Averaging is worth 1.15 points unperturbed and 4.20 perturbed. On best
+epochs perturbation still loses, by 1.68.
+**Runs 8 and 9 are ordinary eighth and ninth readings of the best epoch.**
+The spread holds at 2.22 points and the mean of the nine is 27.31%.
+Decodes, best epoch then mean: 52060093130 and 52064515197 for run 8,
+52070581881 and 52075931772 for run 9, 52050361051 and 52054704722 for the
+third perturbed run, 52081277153 and 52087696235 for the fourth.
+
+**Averaged models voting on each word score 21.81%, and it stops improving
+at seven.** Each figure is a mean over orders, up to 60 of them, because
+the order the systems are aligned in moves a vote:
+
+| voters | `tglarge` | range | 0.5 weight |
+| --- | --- | --- | --- |
+| three perturbed | 23.10% | 22.95 to 23.19 | 22.70% |
+| four perturbed | 22.65% | 22.51 to 22.77 | 22.25% |
+| three unperturbed, runs 6 to 8 | 24.13% | 24.04 to 24.24 | 23.41% |
+| four unperturbed | 23.66% | 23.53 to 23.86 | 23.07% |
+| **six, three of each** | **22.17%** | 21.99 to 22.39 | **21.68%** |
+| seven, with perturbed run 4 | **21.81%** | 21.65 to 21.97 | **21.40%** |
+| eight, with run 9 | 21.83% | 21.60 to 22.03 | 21.35% |
+
+**The six-model vote was named the main figure before any of it was
+scored**; the larger ones were planned as additions to it. It is 2.22
+points better than the best single model and beats the six best-epoch
+systems' 23.22%.
+**Mixing the two kinds helps more than adding one more of a kind**: six
+systems beat four perturbed ones by 0.48 although three of the six are the
+weaker kind.
+None of this is a ledger entry, which gates what one `./run.sh` produces.
+
 **Speed perturbation is not an established gain on best epochs, and the
 figures first written here said it was.** The entry above has what changes
 once weights are averaged. They were 0.67 points over the better
