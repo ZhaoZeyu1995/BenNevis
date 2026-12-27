@@ -92,30 +92,19 @@ class TestTheOptionExists:
     def test_it_is_declared(self):
         assert line_of(r"^speed_perturb=") is not None
 
-    def test_it_defaults_to_off(self):
-        """
-        **Off, because the ledger anchors at 35.22% on the unperturbed
-        recipe.** A default that changes the model is a re-anchoring and
-        not a knob, which is the order `--lm` was taken in: measure,
-        re-anchor, then change the default.
-        """
-        match = re.search(r"^speed_perturb=(\S+)", script(), re.M)
-        assert match and match.group(1) == "false"
-
     @needs_shell
     def test_the_parser_will_accept_it(self):
         """
         `run/parse_options.sh` only sets a variable that already exists,
         and a `true`/`false` variable only to `true` or `false` -- so a
-        declared default of `false` is what makes `--speed_perturb true`
-        work at all.
+        declared `true` is what makes `--speed_perturb false` work at all.
         """
         done = subprocess.run(
             [
                 "bash",
                 "./run.sh",
                 "--speed_perturb",
-                "true",
+                "false",
                 "--stage",
                 "9",
                 "--stop_stage",
@@ -140,10 +129,9 @@ class TestTheDerivedDirectory:
         """
         The ordering, by line number. A shell assignment expands
         immediately, so `train_data` written above the parse would freeze
-        `${speed_perturb}` at `false` and `--speed_perturb true` would
-        perturb the data in stage 2 and train on the unperturbed
-        directory in stage 5 -- fifteen hours of features and five hours
-        of training, with nothing to read.
+        `${speed_perturb}` at its default and `--speed_perturb false` would
+        skip the perturbation in stage 2 and train on the directory it
+        writes in stage 5.
         """
         parse = line_of(r"\.\s+\./run/parse_options\.sh")
         derived = line_of(r"^train_data=")
@@ -156,9 +144,7 @@ class TestTheDerivedDirectory:
     def test_it_resolves_both_ways(self):
         """
         Run the recipe's own variable block rather than restate it, so
-        the test cannot drift from the script. Both values matter: the
-        `false` case must be byte-identical to what every recorded
-        figure was measured with.
+        the test cannot drift from the script.
         """
         block = re.search(
             r"^train_data=.*?^fi$",

@@ -42,6 +42,11 @@ acoustic_scales="default"
 # the search is measured with the graph held identical. Off by default: it
 # is a second full decode of the same posteriors, and it needs OpenFST.
 kaldi_graph=false
+# Predict with the mean of the weights of this many epochs instead of the
+# single best one. 0 is off, which is what the WER ledger was measured
+# with. mini-librispeech's recipe has it on; here it exists so that the
+# nightly can test averaging in minutes.
+average=0
 ngpu=1
 topos="ctc mmictc mmictc-1 2state 2state-1 3state-skip 3state-skip-1 3state-skip-2"
 
@@ -145,9 +150,25 @@ if want_stage 4; then
     done
 fi
 
+# Which checkpoint stage 6 predicts with, and what stage 5 must save for it.
+# Before ${hydra_opts} on the command line, so an explicit value there wins.
+checkpoint=best.pt
+save_opts=""
+if [ ${average} -gt 0 ]; then
+    checkpoint=avg${average}.pt
+    save_opts="trainer.save_top_k=${average}"
+fi
+
 if want_stage 5; then
     echo "$0: stage 5: train"
     for topo in ${topos}; do
+        # Epochs an earlier training left here would be averaged in.
+        if [ ${average} -gt 0 ] && \
+            ls exp/${model}-${topo}/checkpoints/epoch_*.pt >/dev/null 2>&1; then
+            echo "$0: exp/${model}-${topo}/checkpoints already holds epochs;"
+            echo "$0: move them away, or pass --average 0."
+            exit 1
+        fi
         if [ $topo == "ctc" ]; then
             torchrun --standalone --nproc_per_node=${ngpu} \
                 run/train.py \
@@ -158,7 +179,7 @@ if want_stage 5; then
                 loss.kwargs.use_den=false \
                 logger.name=${model}-${topo} \
                 hydra.run.dir=exp/${model}-${topo} \
-                ${hydra_opts} || exit 1;
+                ${save_opts} ${hydra_opts} || exit 1;
         else
             torchrun --standalone --nproc_per_node=${ngpu} \
                 run/train.py \
@@ -168,7 +189,11 @@ if want_stage 5; then
                 model=${model} \
                 logger.name=${model}-${topo} \
                 hydra.run.dir=exp/${model}-${topo} \
-                ${hydra_opts} || exit 1;
+                ${save_opts} ${hydra_opts} || exit 1;
+        fi
+        if [ ${average} -gt 0 ]; then
+            ./run/average_checkpoints.py --count ${average} \
+                exp/${model}-${topo}/checkpoints || exit 1;
         fi
     done
 fi
@@ -179,7 +204,7 @@ if want_stage 6; then
         for x in ${recog_sets}; do
             ./run/predict.sh --ngpu ${ngpu} \
                 data/${x} data/lang_test_tg_${topo} \
-                exp/${model}-${topo}/checkpoints/best.pt exp/${model}-${topo}/pred_${x} || exit 1;
+                exp/${model}-${topo}/checkpoints/${checkpoint} exp/${model}-${topo}/pred_${x} || exit 1;
         done
     done
 fi

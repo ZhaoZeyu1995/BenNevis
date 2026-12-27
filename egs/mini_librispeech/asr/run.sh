@@ -237,30 +237,26 @@ kaldi_decode=false
 # rather than left to fail inside `fstprint`.
 kaldi_graph=false
 
-# **Three-fold speed perturbation of the training set, and it is off by
-# default because it moves the WER.** Ko et al. (2015) resample each
-# utterance at 0.9, 1.0 and 1.1, which trebles five hours into fifteen;
-# it is the largest single thing Kaldi's own recipes on this corpus have
-# that this one does not, and they score 18.10% at `tri3b` and 10.7% at
-# the chain TDNN against our 35.22%.
+# **Three-fold speed perturbation of the training set, on since 27
+# December.** Ko et al. (2015): each utterance at 0.9, 1.0 and 1.1, which
+# trebles five hours into fifteen. **It pays only with `average` below**:
+# over four trainings of each kind it is 1.37 points better on averaged
+# weights and 1.68 worse on best epochs, so do not turn one off alone.
 #
-# Off by default for the same reason `--lm` defaults to tgsmall: the WER
-# ledger anchors at 35.22% on the unperturbed recipe, and a default that
-# changes the model is a re-anchoring rather than a knob. Turn it on,
-# measure, re-anchor, then change the default -- in that order.
-#
-# With it on, stage 2 writes `data/${train_set}_sp` and stage 5 trains on
-# that; `${train_set}` itself is left alone, so the two can be compared
-# without re-running the preparation. The dev set is **never** perturbed:
+# Stage 2 writes `data/${train_set}_sp` and stage 5 trains on that;
+# `${train_set}` itself is left alone. The dev set is **never** perturbed:
 # a WER on resampled audio is a WER on speech nobody is going to utter.
-speed_perturb=false
+#
+# `trainer.max_epochs` is 30 for the perturbed data. Unperturbed trainings
+# were measured at 60, so `--speed_perturb false` wants
+# `--hydra_opts trainer.max_epochs=60` beside it.
+speed_perturb=true
 
 # Predict with the mean of the weights of this many epochs, the ones with
-# the lowest validation loss, instead of the single best one. 0 is off.
-# Off because the WER ledger was measured without it: on one training 10
-# epochs scored 25.83% where its best epoch scored 27.91%, and it becomes
-# the default only with a new anchor. See CLAUDE.md.
-average=0
+# the lowest validation loss. 0 predicts with the single best one, which
+# is what a decode of a downloaded `best.pt` needs. The WER ledger's
+# anchor is measured at these two defaults. See CLAUDE.md.
+average=10
 ngpu=1
 topos="ctc"
 
@@ -272,9 +268,8 @@ train_set=train_clean_5
 dev_set=dev_clean_2
 recog_sets="dev_clean_2"
 # `conformer-large` at dropout 0.2, which is what the WER ledger anchors
-# on: 26.10% against `conformer.yaml`'s 28.77%, both rescored with
-# `tglarge`, and both dropout 0.2 runs beating both dropout 0.1 runs of the
-# same size. The order is the one CLAUDE.md prescribes -- measure,
+# on. Its best epoch reads 26.10% against `conformer.yaml`'s 28.77%, both
+# rescored with `tglarge`. The order is the one CLAUDE.md prescribes -- measure,
 # re-anchor, then change the default -- so this line moved after the
 # re-anchoring and not before it.
 model=conformer-large
@@ -493,7 +488,7 @@ if want_stage 5; then
         if [ ${average} -gt 0 ] && \
             ls exp/${model}-${topo}/checkpoints/epoch_*.pt >/dev/null 2>&1; then
             echo "$0: exp/${model}-${topo}/checkpoints already holds epochs;"
-            echo "$0: move them away before training with --average."
+            echo "$0: move them away, or pass --average 0."
             exit 1
         fi
         if [ ${topo} == "ctc" ]; then

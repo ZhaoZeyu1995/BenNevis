@@ -187,6 +187,8 @@ class TestTheOptionsAreExecutedRatherThanRead:
         assert run_options(RESCORE_LM="tglarge") == [
             "--rescore_lm",
             "tglarge",
+            "--speed_perturb",
+            "false",
             "--kaldi_decode",
             "true",
             "",

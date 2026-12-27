@@ -21,6 +21,15 @@ on:
         description: "Override trainer.max_epochs, e.g. 5 for a quick check."
         required: false
         default: ""
+      average:
+        description: >-
+          Predict with the mean of the weights of this many epochs, the
+          recipe's --average. Blank takes the recipe's own default: 10 for
+          mini-librispeech and 0, the best epoch, for yesno. It must not
+          exceed max_epochs. Ignored with checkpoint_url, whose file is
+          decoded as it is given.
+        required: false
+        default: ""
       model:
         description: >-
           Which encoder to train and decode, e.g. conformer. Blank takes
@@ -269,6 +278,12 @@ env:
   # Beside LM because the capture arguments interpolate both, and a
   # step-level copy would not be in scope where they are built.
   MODEL: ${{ github.event.inputs.model || '' }}
+  # Both jobs need it: `train` writes avg<N>.pt and `decode` reads it. A
+  # downloaded checkpoint is one file placed as best.pt, whatever its
+  # weights are, so there the recipe must not look for an average.
+  AVERAGE: >-
+    ${{ github.event.inputs.checkpoint_url != '' && '0'
+    || github.event.inputs.average }}
   # Here rather than per step, because four steps read it now: the two
   # recipe invocations, the training run, and the graph gate that reads
   # what they built. Three step-level copies is how the fourth site
@@ -503,6 +518,9 @@ jobs:
           if [ -n "${MODEL}" ]; then
             opts+=(--model "${MODEL}")
           fi
+          if [ -n "${AVERAGE}" ]; then
+            opts+=(--average "${AVERAGE}")
+          fi
           # Resuming only makes sense when the earlier stages' output is
           # still in the workspace, which on a fresh runner it is not --
           # so these are for a dispatch against a cached or restored tree,
@@ -620,6 +638,11 @@ jobs:
             name=$(basename "$(dirname "$(dirname "${best}")")")
             mkdir -p "artefacts/checkpoints/${name}"
             cp -L "${best}" "artefacts/checkpoints/${name}/best.pt"
+            # With `--average N` stage 6 reads avgN.pt and not best.pt.
+            for mean in "$(dirname "${best}")"/avg*.pt; do
+              [ -e "${mean}" ] || continue
+              cp "${mean}" "artefacts/checkpoints/${name}/"
+            done
             found=$((found + 1))
           done
           # Said out loud, because "training produced nothing" and "the
@@ -954,7 +977,7 @@ jobs:
             name=$(basename "$(dirname "${staged}")")
             target="${RECIPE}/exp/${name}/checkpoints"
             mkdir -p "${target}"
-            cp "${staged}" "${target}/best.pt"
+            cp "$(dirname "${staged}")"/*.pt "${target}/"
             found=$((found + 1))
           done
           echo "placed ${found} checkpoint(s)"
@@ -1009,6 +1032,9 @@ jobs:
           # must say so here or the load fails on the state dict.
           if [ -n "${MODEL}" ]; then
             opts+=(--model "${MODEL}")
+          fi
+          if [ -n "${AVERAGE}" ]; then
+            opts+=(--average "${AVERAGE}")
           fi
           if [ -n "${CLOSURE_BEAMS}" ]; then
             opts+=(--closure_beams "${CLOSURE_BEAMS}")
@@ -1100,6 +1126,10 @@ jobs:
               if [ "${ORACLE}" = "true" ]; then
                 opts+=(--oracle true)
               fi
+              # Nothing here trains, so the perturbed copy would be made
+              # for nobody. And the feature gate compares every data set
+              # with Kaldi's extractor, which cannot read `utt2speed`.
+              opts+=(--speed_perturb false)
               opts+=(--kaldi_decode true) ;;
           esac
           .github/sample-memory.sh > artefacts/memory.log 2>&1 &
@@ -1138,7 +1168,8 @@ jobs:
             -e WGETRC=/workspace/.github/wgetrc \
             "$IMAGE" \
             .github/no-openfst-run.sh \
-              "${RECIPE}" /workspace/artefacts/shadow.log 2>&1 \
+              "${RECIPE}" /workspace/artefacts/shadow.log \
+              ${AVERAGE:+--average "${AVERAGE}"} 2>&1 \
             | tee artefacts/recipe.log
 
       # `always()`, because the evidence is worth having whether the

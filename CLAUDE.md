@@ -2217,10 +2217,8 @@ than our search. The model is the same size and costs the same to decode.
 **This does not contradict the averaged posteriors above.** Epochs of one
 training share an alignment; separate trainings do not, and neither their
 posteriors nor their weights can be averaged.
-**`--average 10` does it in the recipe, and it is off.** Stage 5 then keeps
-ten epochs and writes `avg10.pt`, and stage 6 predicts with it. The ledger
-anchors on the best epoch, so the default changes together with the
-anchor. Runs 51843213187,
+**`--average 10` does it in the recipe, and it is the default.** Stage 5
+keeps ten epochs and writes `avg10.pt`, and stage 6 predicts with it. Runs 51843213187,
 51857016386 and 51850214040, in the table's order.
 
 **The best epoch is an ordinary sixth reading: the spread holds at 2.22
@@ -2260,10 +2258,7 @@ better, so **compare augmentations on averaged weights**.
 **The cost is 1.5 times the updates**, 30 epochs of three-fold data against
 60 of one-fold.
 **24.39% is the best single-model WER on record under the recipe's own
-decoding, and 23.84% with the neural model at 0.5.** Neither is in the
-ledger, which anchors on the best epoch of an unperturbed training.
-`--average` and `--speed_perturb` are both still off by default; turning
-either on means re-anchoring first. Decodes, best epoch then mean:
+decoding, and 23.84% with the neural model at 0.5.** Decodes, best epoch then mean:
 51872853587 and 51877786557 for run 7, 51862390384 and 51867224472 for the
 first perturbed run, 51884503461 and 51889925742 for the second.
 **Run 7's best epoch is an ordinary seventh reading.** The spread holds at
@@ -2321,6 +2316,33 @@ systems' 23.22%.
 systems beat four perturbed ones by 0.48 although three of the six are the
 weaker kind.
 None of this is a ledger entry, which gates what one `./run.sh` produces.
+
+**So the recipe perturbs and averages by default now, and the ledger
+anchors at 24.39%.** `run.sh` declares `speed_perturb=true` and
+`average=10`, and `max_epochs` is 30 rather than 60 because an epoch is
+three times as long. The anchor is the best of the four averaged perturbed
+readings, 1.71 points under the old 26.10%, and `max_wer` keeps its 2.95
+points of allowance at **27.34**.
+**The three settings change together or not at all.** Perturbation without
+averaging is worse than what it replaced, and unperturbed data wants 60
+epochs. `test_ledger.py` reads all three out of the recipe and compares
+them with the anchor's.
+**`spread` is 0.90 points over four readings.** The nine best-epoch
+readings are in `superseded_runs`, since a spread over both kinds would
+measure the change rather than the training. The old spread more than
+doubled between its second reading and its fourth, so the gate was not
+tightened.
+**`kaldi_tracking` and its band are gone, which makes a gate stricter.**
+They let a superseded reading beat the anchor's on `decode-faster`, because
+that decoder read the previous model no better than the ones before it. It
+reads this anchor at 27.6% against 30.5% or more for every superseded
+reading, so no tolerance is needed.
+**The nightly carries `avg<N>.pt` between its jobs as well as `best.pt`**,
+and its `average` input reaches both. A `checkpoint_url` dispatch decodes
+the file it is given, so it passes `--average 0`. The `decode` job also
+passes `--speed_perturb false`: it trains nothing, and the feature gate
+compares every data set with Kaldi's extractor, which cannot read
+`utt2speed`.
 
 **Speed perturbation is not an established gain on best epochs, and the
 figures first written here said it was.** The entry above has what changes
@@ -4093,8 +4115,8 @@ quote, exceeds a 16GiB runner for Kaldi's `fstdeterminizestar` and for
 our graph build alike. The second of those is a *deliberate* gap -- the
 GMM is what goal 2 exists to delete -- and the first is not.
 
-**So three-fold speed perturbation is implemented, and it is off by
-default.** Ko et al. (2015): resample each utterance at 0.9, 1.0 and
+**So three-fold speed perturbation is implemented, and it was off by
+default until 27 December.** Ko et al. (2015): resample each utterance at 0.9, 1.0 and
 1.1, which trebles five hours into fifteen and is the standard first
 move on a corpus this small. Off by default for the reason `--lm` is:
 the ledger anchors at 35.22% on the unperturbed recipe, so a default

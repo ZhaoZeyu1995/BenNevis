@@ -26,7 +26,14 @@ save_top_k: 2
 # published checkpoint, which is what `checkpoint_url` exists for.
 # Lowering this to fit CI would be choosing a worse model to suit a
 # budget that no longer trains the model at all.
-max_epochs: 60
+#
+# **30, because the training set is perturbed three-fold now**, so an
+# epoch is three times as long: 7,710 updates against the 5,100 of sixty
+# unperturbed epochs. Everything above was measured on unperturbed data,
+# which still wants 60. The ledger's four trainings were all at 30, with
+# their best epochs at 14, 21, 20 and 23. `run.sh` averages ten epochs, so
+# a value under 10 also needs `--average` lowered or 0.
+max_epochs: 30
 log_every_n_steps: 100
 
 # **The two settings that make `opts/default.yaml`'s 3e-4 usable, and

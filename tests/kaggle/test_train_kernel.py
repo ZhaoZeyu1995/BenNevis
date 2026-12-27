@@ -471,10 +471,19 @@ class TestTheModelNameReachesBothTheRecipeAndThePaths:
         monkeypatch.setattr(kernel, "MODEL", "transformer")
         monkeypatch.setattr(kernel, "TOPOS", "ctc")
         command = kernel.predict_command(1)
-        assert any("exp/transformer-ctc/checkpoints/best.pt" in a for a in command)
+        assert any("exp/transformer-ctc/checkpoints/avg10.pt" in a for a in command)
         assert not any("rnnp" in a for a in command), (
             "a path still names rnnp, so this would score another " "model's checkpoint"
         )
+
+    @pytest.mark.parametrize("count, name", [("0", "best.pt"), ("5", "avg5.pt")])
+    def test_an_average_on_the_dispatch_wins(self, kernel, monkeypatch, count, name):
+        monkeypatch.setattr(kernel, "RECIPE_OPTS", ("--average", count))
+        assert kernel.predicted_checkpoint() == name
+
+    def test_yesno_predicts_with_its_best_epoch(self, kernel, monkeypatch):
+        monkeypatch.setattr(kernel, "RECIPE", "egs/yesno/asr")
+        assert kernel.predicted_checkpoint() == "best.pt"
 
     def test_the_scoring_decode_reads_that_model_s_posteriors(
         self, kernel, monkeypatch
