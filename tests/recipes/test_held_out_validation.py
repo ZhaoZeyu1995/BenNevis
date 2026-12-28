@@ -139,6 +139,38 @@ class TestTheRecipe:
         assert readers == ["1737", "32", "7312", "669", "2136"]
         assert stage(1).index("local/data_prep.py") < stage(1).index(call)
 
+    @pytest.mark.parametrize(
+        "full, fixed, expected",
+        [
+            ("false", "false", "train_clean_5_tr"),
+            ("false", "true", "train_clean_5_tr"),
+            ("true", "true", "train_clean_5"),
+            ("true", "false", None),
+        ],
+    )
+    def test_training_on_every_reader_needs_a_fixed_schedule(
+        self, full, fixed, expected
+    ):
+        block = re.search(
+            r'^if \[ "\$\{full_data\}" = "true" \]; then\n.*?^fi$',
+            script(),
+            re.M | re.S,
+        ).group(0)
+        done = subprocess.run(
+            [
+                "bash",
+                "-c",
+                f"full_data={full}; fixed_schedule={fixed}\n{settings()}\n{block}\n"
+                "echo ${train_set}",
+            ],
+            capture_output=True,
+            text=True,
+        )
+        if expected is None:
+            assert done.returncode != 0
+        else:
+            assert done.stdout.strip() == expected
+
     def test_all_three_sets_get_features(self):
         loop = re.search(r"^ *for x in \$\{train_data\}.*?; do$", stage(2), re.M)
         shown = self.shell(

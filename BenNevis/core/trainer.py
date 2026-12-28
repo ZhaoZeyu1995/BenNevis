@@ -690,14 +690,9 @@ class Trainer:
         Raise the learning rate linearly over the first updates.
 
         **Why this is a mechanism rather than a scheduler in the config.**
-        `fit` steps every entry of `self.schedulers` once an epoch and
-        passes it the validation loss, which is `ReduceLROnPlateau`'s
-        signature. A warmup has to act per *update* -- there are 894
-        batches in a mini-librispeech epoch and a warmup is over within
-        one or two -- and torch's own schedulers take `step(epoch=None)`,
-        so handing one a loss would set `last_epoch` to a float. Neither
-        the cadence nor the argument fits, so warmup is applied here
-        instead of pretending to be one of them.
+        `fit` steps every entry of `self.schedulers` once an epoch, and a
+        warmup has to act per *update*: there are 894 batches in a
+        mini-librispeech epoch and a warmup is over within one or two.
 
         **It counts optimiser updates, not batches**, because
         `accum_grad_steps` makes those different: at four accumulation
@@ -1382,7 +1377,11 @@ class Trainer:
                 trim_malloc()
 
             for lrs in self.schedulers:
-                lrs.step(valid_loss)
+                # Every other scheduler would read the loss as an epoch.
+                if isinstance(lrs, torch.optim.lr_scheduler.ReduceLROnPlateau):
+                    lrs.step(valid_loss)
+                else:
+                    lrs.step()
 
             if self.gpu_id == 0:
                 wandb.log(
