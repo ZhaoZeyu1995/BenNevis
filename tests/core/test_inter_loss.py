@@ -19,6 +19,7 @@ class Inter(torch.nn.Module):
         super().__init__()
         self.final = torch.nn.Linear(4, 3)
         self.inter = torch.nn.ModuleList([torch.nn.Linear(4, 3) for _ in range(2)])
+        self.inter_layers = frozenset([1, 2])
 
     def forward(self, x, xlens):
         out = self.final(x).log_softmax(-1)
@@ -67,3 +68,54 @@ def test_a_plain_model_is_unaffected_by_the_weight(trainer_factory, make_batch):
 def test_a_weight_that_drops_the_final_loss_is_refused(trainer_factory, weight):
     with pytest.raises(ValueError, match="inter_weight"):
         trainer_factory(inter_weight=weight)
+
+
+def rnnp(etype):
+    from BenNevis.models.rnnp import Encoder
+
+    return Encoder(etype, 8, 2, 8, 8, 3, [1, 1], 0.0)
+
+
+def attention(module, name, **kwargs):
+    model = getattr(pytest.importorskip(f"BenNevis.models.{module}"), name)
+    return model(
+        n_mels=8,
+        n_ctx=50,
+        n_state=16,
+        n_head=2,
+        n_layer=2,
+        odim=3,
+        input_layer="ConvSub2",
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize(
+    "build, losses",
+    [
+        pytest.param(lambda: rnnp("blstmp"), 1, id="blstmp"),
+        pytest.param(lambda: rnnp("lstm"), 1, id="lstm"),
+        pytest.param(lambda: rnnp("vggblstmp"), 1, id="vggblstmp"),
+        pytest.param(lambda: attention("transformer", "TransformerModel"), 1, id="tf"),
+        pytest.param(lambda: attention("conformer", "ConformerModel"), 1, id="cf"),
+        pytest.param(
+            lambda: attention("conformer", "ConformerModel", inter_layers=[1]),
+            2,
+            id="cf-inter",
+        ),
+    ],
+)
+def test_every_encoder_trains_and_validates(trainer_factory, make_batch, build, losses):
+    """
+    `rnnp` returns its hidden states third, and they were taken for
+    intermediate predictions, so it could not train at all. The models above
+    return two values and could not show it.
+    """
+    loss = RecordingLoss()
+    trainer = trainer_factory(model=build(), loss_func=loss)
+    batch = make_batch(frames=20, idim=8)
+    trainer.model.train()
+    trainer._compute_loss(batch).backward()
+    assert len(loss.dtypes) == losses
+    trainer._valid_batch(batch)
+    assert len(loss.dtypes) == losses + 1

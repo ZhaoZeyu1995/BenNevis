@@ -2442,6 +2442,16 @@ To switch it on: `model.kwargs.inter_layers=[3,6]` and
 Decodes of the means: 52207417539, 52220681567 and 52256141840. The best epochs
 of the first two score 27.85% and 28.03%, runs 52214685399 and 52227401846.
 
+**The code for these losses stopped `rnnp` from training for a day, and the
+scheduled nightly is what found it.** The trainer took any third output for
+intermediate predictions, and `rnnp` has always returned its hidden states
+third. yesno's recipe trains `rnnp`, so run 52280435326 died in its first
+batch, and every librispeech and timit recipe on that encoder would have. The
+tests passed because their models return two values. The model now has to
+declare `inter_layers`, and `tests/core/test_inter_loss.py` takes a training
+and a validation step with every encoder that reads features. mini-librispeech
+trains the conformer, so none of its readings are affected.
+
 **Training on the held-out readers as well is not an established gain, so the
 recipe still holds them out.** `--full_data true` trains on all 28 readers and
 needs `--fixed_schedule true`, which halves the learning rate after epochs 22

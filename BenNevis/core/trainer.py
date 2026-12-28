@@ -604,8 +604,11 @@ class Trainer:
             target_lengths,
         )
         # A model with intermediate predictions returns them third, and only
-        # in training, so a validation loss is the final layer's alone.
-        if len(outputs) > 2:
+        # in training, so a validation loss is the final layer's alone. The
+        # model has to declare them, because `rnnp` returns its hidden states
+        # third.
+        inter_layers = getattr(self._unwrapped_model, "inter_layers", ())
+        if inter_layers and len(outputs) > 2:
             inter = [
                 self.loss_func(
                     each.float(), log_prob_lens, batch["word_ids"], target_lengths
