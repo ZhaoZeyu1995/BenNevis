@@ -52,6 +52,7 @@ Authors:
  * Zeyu Zhao (The University of Edinburgh) 2026
 """
 
+import hashlib
 import json
 import os
 import re
@@ -163,6 +164,11 @@ RECIPE_OPTS: Tuple[str, ...] = ()
 #: turned on: it ships commented out, so it is an addition rather than
 #: an override.
 HYDRA_OPTS: Tuple[str, ...] = ()
+
+#: A published checkpoint to start training from, as `(url, sha256)`. Only its
+#: weights are loaded: the optimiser, the schedule and the epoch count start
+#: afresh. Empty trains from scratch.
+INIT_CHECKPOINT: Tuple[str, ...] = ()
 
 #: How many ranks to train and predict with. **0 means every GPU the
 #: session was given**, which on Kaggle is two T4s -- the recipes default
@@ -572,6 +578,41 @@ def topologies() -> Tuple[str, ...]:
     return TOPOLOGIES or (TOPOS,)
 
 
+def initial_checkpoint_path() -> str:
+    """Where `fetch_initial_checkpoint` leaves the starting weights."""
+    return os.path.join(os.path.dirname(CHECKOUT), "init.pt")
+
+
+def fetch_initial_checkpoint() -> bool:
+    """
+    Download `INIT_CHECKPOINT` and check its digest.
+
+    Returns
+    -------
+    bool
+        Whether training may start: the file is there and is the one named,
+        or none was asked for.
+    """
+    if not INIT_CHECKPOINT:
+        return True
+    url, wanted = INIT_CHECKPOINT
+    path = initial_checkpoint_path()
+    try:
+        urllib.request.urlretrieve(url, path)
+    except OSError as error:
+        report("FAIL", f"could not download {url}: {error}")
+        return False
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    if digest.hexdigest() != wanted:
+        report("FAIL", f"{url} has sha256 {digest.hexdigest()}, not {wanted}")
+        return False
+    report("OK", f"training starts from {url}")
+    return True
+
+
 def training_command(world: int) -> List[str]:
     """
     How stage 5 is invoked, as an argument list.
@@ -594,6 +635,9 @@ def training_command(world: int) -> List[str]:
     List[str]
         The argument list, never a shell string.
     """
+    start: Tuple[str, ...] = ()
+    if INIT_CHECKPOINT:
+        start = (f"+ckpt={initial_checkpoint_path()}", "+load_weights_only=true")
     return [
         "./run.sh",
         "--stage",
@@ -608,7 +652,7 @@ def training_command(world: int) -> List[str]:
         MODEL,
         *RECIPE_OPTS,
         "--hydra_opts",
-        " ".join((f"trainer.max_epochs={MAX_EPOCHS}",) + tuple(HYDRA_OPTS)),
+        " ".join((f"trainer.max_epochs={MAX_EPOCHS}",) + start + tuple(HYDRA_OPTS)),
     ]
 
 
@@ -1899,6 +1943,9 @@ def main() -> int:
             return 1
     for name in BINARIES:
         report(name, shutil.which(name) or "absent")
+
+    if not fetch_initial_checkpoint():
+        return 1
 
     recipe = os.path.join(CHECKOUT, RECIPE)
     environment = dict(os.environ)

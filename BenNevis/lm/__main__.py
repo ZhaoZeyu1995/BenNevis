@@ -165,7 +165,48 @@ def main(argv=None) -> int:
         "with no Kaldi still gets a language directory it can train from",
     )
 
+    phone_lm = commands.add_parser(
+        "phone-lm",
+        help="a phone n-gram as OpenFST text, for the MMI denominator",
+    )
+    phone_lm.add_argument("text", type=Path, help="the training data's text")
+    phone_lm.add_argument("lexicon", type=Path, help="the dictionary's lexicon.txt")
+    phone_lm.add_argument("phones", type=Path, help="k2/phones.txt")
+    phone_lm.add_argument("--order", type=int, default=3, help="the n of the n-gram")
+    phone_lm.add_argument(
+        "--sil-prob", type=float, required=True, help="what prepare-lang was given"
+    )
+    phone_lm.add_argument(
+        "--position-dependent-phones",
+        choices=("true", "false"),
+        required=True,
+        help="what prepare-lang was given",
+    )
+    phone_lm.add_argument("--oov-word", default="<UNK>", help="the unknown word")
+
     args = parser.parse_args(argv)
+
+    if args.command == "phone-lm":
+        from BenNevis.lm.lexicon import read_lexicon
+        from BenNevis.lm.phone import (
+            build_phone_lm_text,
+            expected_counts,
+            pronunciations,
+        )
+
+        lines = args.text.read_text(encoding="utf-8").splitlines()
+        counts = expected_counts(
+            [line.split()[1:] for line in lines if line.strip()],
+            pronunciations(
+                read_lexicon(args.lexicon), args.position_dependent_phones == "true"
+            ),
+            args.order,
+            args.sil_prob,
+            optional_silence(args.lexicon, None),
+            args.oov_word,
+        )
+        sys.stdout.write(build_phone_lm_text(counts, read_table(args.phones)))
+        return 0
 
     if args.command == "prepare-lang":
         import logging

@@ -264,6 +264,9 @@ fixed_schedule=false
 # Train on all of `${full_set}`, the validation readers included. Their loss
 # then chooses nothing, so this needs `fixed_schedule`.
 full_data=false
+# Train with MMI: the denominator is the topology composed with a phone
+# trigram of the training transcripts, which stage 3 writes.
+mmi=false
 ngpu=1
 topos="ctc"
 
@@ -475,6 +478,14 @@ if want_stage 3; then
             --lexicon data/local/dict_nosp/lexicon.txt --sil-prob 0.5 --position-dependent-phones true \
             --compile-fsts ${compile_fsts} \
             --topo ${topo} ${lang} data/lang_${topo} || exit 1;
+        if [ "${mmi}" = "true" ]; then
+            # The two settings are the lexicon's, as above.
+            python3 -m BenNevis.lm phone-lm \
+                --sil-prob 0.5 --position-dependent-phones true \
+                data/${train_set}/text data/local/dict_nosp/lexicon.txt \
+                data/lang_${topo}/k2/phones.txt \
+                > data/lang_${topo}/k2/phone_lm.txt || exit 1;
+        fi
     done
 fi
 
@@ -533,7 +544,18 @@ if want_stage 5; then
             echo "$0: move them away, or pass --average 0."
             exit 1
         fi
-        if [ ${topo} == "ctc" ]; then
+        if [ "${mmi}" = "true" ]; then
+            torchrun --standalone --nproc_per_node=${ngpu} \
+                run/train.py \
+                data.lang=data/lang_${topo} \
+                data.train_ds=${train_data} \
+                data.valid_ds=data/${dev_set} \
+                model=${model} \
+                loss.kwargs.den_lm=data/lang_${topo}/k2/phone_lm.txt \
+                logger.name=${model}-${topo} \
+                hydra.run.dir=exp/${model}-${topo} \
+                ${save_opts} ${hydra_opts} || exit 1;
+        elif [ ${topo} == "ctc" ]; then
             torchrun --standalone --nproc_per_node=${ngpu} \
                 run/train.py \
                 data.lang=data/lang_${topo} \

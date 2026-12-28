@@ -5,3 +5,6 @@ kwargs:
   use_den_grad: false
   output_beam: 10.0
   reduction: mean
+  # A phone n-gram for the denominator, which makes the criterion MMI.
+  # `--mmi true` sets it.
+  den_lm: null

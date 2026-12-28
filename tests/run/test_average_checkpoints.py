@@ -58,6 +58,12 @@ class TestWhichEpochs:
         (tmp_path / "avg2.pt").write_bytes(b"not an epoch")
         assert [e.epoch for e in script.best_epochs(tmp_path, 3)] == [9, 11, 10]
 
+    def test_a_negative_loss_is_read(self, script, tmp_path):
+        """An MMI loss goes below nought once the model is good enough."""
+        for epoch, loss in ((1, 0.2), (2, -0.9), (3, -1.1)):
+            save(tmp_path, epoch, loss, [0.0])
+        assert [e.epoch for e in script.best_epochs(tmp_path, 2)] == [3, 2]
+
     def test_the_last_ones_whatever_their_loss(self, script, tmp_path):
         for epoch, loss in ((8, 2.1), (9, 2.2), (10, 2.5), (11, 2.4)):
             save(tmp_path, epoch, loss, [0.0])
