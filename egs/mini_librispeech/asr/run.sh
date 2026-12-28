@@ -244,7 +244,7 @@ kaldi_graph=false
 # weights and 1.68 worse on best epochs, so do not turn one off alone.
 #
 # Stage 2 writes `data/${train_set}_sp` and stage 5 trains on that;
-# `${train_set}` itself is left alone. The dev set is **never** perturbed:
+# `${train_set}` itself is left alone. Only it is ever perturbed:
 # a WER on resampled audio is a WER on speech nobody is going to utter.
 #
 # `trainer.max_epochs` is 30 for the perturbed data. Unperturbed trainings
@@ -264,8 +264,18 @@ corpus=./corpus
 data_url=www.openslr.org/resources/31
 lm_url=www.openslr.org/resources/11
 
-train_set=train_clean_5
-dev_set=dev_clean_2
+# **Validation is held-out training readers, not the test set.** The
+# validation loss picks the epochs that are averaged and sets the learning
+# rate, so validating on `dev_clean_2`, as this did until 28 December, let
+# the test set choose the model. Stage 1 splits `${full_set}` in two.
+#
+# These are the five readers with the least audio, three female and two
+# male: 137 of 1,519 utterances and about 9% of the audio, so the most
+# voices for the least training data.
+full_set=train_clean_5
+valid_readers="1737 32 7312 669 2136"
+train_set=${full_set}_tr
+dev_set=${full_set}_cv
 recog_sets="dev_clean_2"
 # `conformer-large` at dropout 0.2, which is what the WER ledger anchors
 # on. Its best epoch reads 26.10% against `conformer.yaml`'s 28.77%, both
@@ -399,6 +409,11 @@ if want_stage 1; then
         local/data_prep.py ${corpus}/LibriSpeech/${part} \
             data/$(echo ${part} | sed s/-/_/g) || exit 1;
     done
+    # Before stage 2 perturbs the training half, so no resampled copy of a
+    # held-out reader is trained on.
+    # shellcheck disable=SC2086
+    local/hold_out.py data/${full_set} data/${train_set} data/${dev_set} \
+        --readers ${valid_readers} || exit 1;
     local/prepare_dict.py data/local/lm data/local/dict_nosp || exit 1;
     # prepare_lang.sh in Python. The settings are prepare_lang.sh's own
     # defaults and are passed explicitly rather than left implicit,
@@ -427,7 +442,7 @@ if want_stage 2; then
     # `${train_data}` and may be the perturbed copy. The previous form
     # looped over names and prefixed `data/`, which would have needed a
     # `basename` here to undo what the variable already holds.
-    for x in ${train_data} data/${dev_set}; do
+    for x in ${train_data} data/${dev_set} $(printf 'data/%s ' ${recog_sets}); do
         run/make_fbank.py --conf conf/fbank.conf --compress \
             --write-utt2num-frames --ark-dir ${x}/${fbankdir} ${x} \
             || { echo "$0: make_fbank.py failed for ${x}" >&2; exit 1; }

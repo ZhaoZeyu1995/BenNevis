@@ -50,6 +50,24 @@ def ledgers():
     return sorted(path.stem for path in LEDGER_DIR.glob("*.json"))
 
 
+def superseded_bars(ledger):
+    """
+    What a superseded reading validated on the test set may not beat: by
+    topology, the lowest WER and the lowest `decode-faster` WER of the last
+    configuration validated that way.
+    """
+    superseded = ledger["superseded_runs"]
+    urls = superseded["validated_on_the_test_set"]["best_configuration"]
+    best = [run for run in superseded["runs"] if run["run"] in urls]
+    return {
+        topology: tuple(
+            min(run[key] for run in best if run["topology"] == topology)
+            for key in ("wer", "kaldi_wer")
+        )
+        for topology in {run["topology"] for run in best}
+    }
+
+
 def superseded_tolerance(ledger):
     """
     How far a superseded reading may beat the anchor: the spread, or nought.
@@ -678,7 +696,9 @@ class TestMiniLibrispeech:
 
         `speed_perturb`, `average` and `max_epochs` are the last three.
         Perturbation helps averaged weights and hurts a best epoch, so
-        changing any one of them alone produces another model.
+        changing any one of them alone produces another model. And
+        `valid_ds` picks the epochs, so an anchor validated on the test set
+        cannot stand for a recipe that holds readers out.
         """
         import yaml as yaml_module
 
@@ -706,6 +726,7 @@ class TestMiniLibrispeech:
             ("speed_perturb", option("speed_perturb") == "true"),
             ("average", int(option("average"))),
             ("max_epochs", trainer["max_epochs"]),
+            ("valid_ds", data["valid_ds"]),
             ("max_sum_dur", data["max_sum_dur"]),
             ("accum_grad_steps", trainer["accum_grad_steps"]),
             ("amp", trainer["amp"]),
@@ -790,10 +811,23 @@ class TestMiniLibrispeech:
         # measured spread there is no principled bound and the assertion
         # stays unconditional, which is what `tolerance` being nought
         # means for every ledger that records no spread.
+        #
+        # **A reading validated on the test set is held to its own kind.**
+        # Its epochs were chosen on the set it was scored on, so it may beat
+        # an anchor whose were not. The bar for those is the lowest reading
+        # of the last configuration validated that way, with no tolerance.
         tolerance = superseded_tolerance(ledger)
+        bars = superseded_bars(ledger)
         for run in runs:
+            on_test = run["valid_ds"] == f"data/{ledger['test_set']}"
+            if on_test:
+                wer, kaldi = bars[run["topology"]]
+                assert run["wer"] >= wer and run.get("kaldi_wer", kaldi) >= kaldi, (
+                    f"{run['run']} beats every reading of the configuration "
+                    f"that superseded it, so the reason for it is wrong"
+                )
             entry = ledger["topologies"][run["topology"]]
-            assert run["wer"] >= entry["measured_wer"] - tolerance, (
+            assert on_test or run["wer"] >= entry["measured_wer"] - tolerance, (
                 f"{run['run']} scored {run['wer']}%, which beats the "
                 f"anchor's {entry['measured_wer']}% by more than the "
                 f"{tolerance:.2f}-point spread this ledger records -- a "
@@ -808,7 +842,7 @@ class TestMiniLibrispeech:
             # required instead is that the entry says which it was, so
             # an absent figure cannot be mistaken for a lost one.
             if "kaldi_wer" in run:
-                assert run["kaldi_wer"] >= entry["kaldi_wer"], (
+                assert on_test or run["kaldi_wer"] >= entry["kaldi_wer"], (
                     f"{run['run']}'s decode-faster reading "
                     f"{run['kaldi_wer']}% beats the anchor's "
                     f"{entry['kaldi_wer']}%; it reads the posteriors and "
@@ -823,6 +857,22 @@ class TestMiniLibrispeech:
                 )
             for key in ("run", "date", "note"):
                 assert run.get(key), f"{run['run']}: {key}"
+
+    def test_the_exemption_is_only_for_the_test_set(self, ledger):
+        """
+        The anchor and its repeats may not have been validated on the test
+        set, and the bar for readings that were must be one configuration.
+        """
+        test = f"data/{ledger['test_set']}"
+        for run in [ledger["measured"], *ledger["other_runs"]]:
+            assert run["valid_ds"] not in (None, test), run["run"]
+        superseded = ledger["superseded_runs"]
+        urls = superseded["validated_on_the_test_set"]["best_configuration"]
+        best = [run for run in superseded["runs"] if run["run"] in urls]
+        assert len(best) == len(urls) == len(set(urls)) > 1
+        settings = ("topology", "valid_ds", "rescore_lm", "average", "speed_perturb")
+        settings += ("max_epochs", "dropout", "attention_dropout", "warmup_steps")
+        assert len({tuple(run[key] for key in settings) for run in best}) == 1
 
     def test_the_anchor_is_the_best_reading_on_record(self, ledger):
         """
