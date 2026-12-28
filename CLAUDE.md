@@ -2378,36 +2378,69 @@ reports `failure` because 30.42% is over the gate, which is set for the
 average.
 
 **The recipe validates on held-out training readers now, and the ledger
-anchors at 26.18% rather than 24.39%.** The validation loss picks the epochs
+anchors at 25.49% rather than 24.39%.** The validation loss picks the epochs
 that are averaged and sets the learning rate, and it was measured on
 `dev_clean_2`, the test set. Stage 1 now holds five readers of
 `train_clean_5` out for it, 137 utterances, and trains on the other 23:
 
 | mean of 10 epochs | WER | sub | del | ins | 0.5 weight | oracle | `decode-faster` |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| held out, run 1 | **26.18%** | 3,957 | 887 | 428 | 25.65% | 22.05% | 28.6% |
+| held out, run 1 | 26.18% | 3,957 | 887 | 428 | 25.65% | 22.05% | 28.6% |
 | held out, run 2 | 26.57% | 4,026 | 846 | 478 | 26.01% | 22.46% | 28.7% |
+| held out, run 3 | **25.49%** | 3,827 | 881 | 426 | 25.04% | 21.57% | 27.3% |
 | validated on the test set, mean of six | 24.76% | -- | -- | -- | 24.27% | -- | 28.2% |
 
-**That is 1.62 points worse**, 0.68 to 3.16 over the 26 test readers, and all
-six old readings beat both new ones. Two things changed at once: 9% fewer
-utterances to train on, and a test set that no longer chooses the model.
+**That is 1.33 points worse on the means**, 0.41 to 2.85 over the 26 test
+readers, and all six old readings beat all three new ones. Two things
+changed at once: 9% fewer utterances to train on, and a test set that no
+longer chooses the model.
 Nothing here separates them.
 **So the earlier WERs from this recipe may flatter it**, by an unknown part
 of this. Comparisons between two of them are still like for like, since both
 sides were validated alike.
-**`max_wer` went up, from 27.34 to 29.13**, the same 2.95 points over the new
+**`max_wer` went up, from 27.34 to 28.44**, the same 2.95 points over the new
 anchor. The quantity changed; no run was being let through.
+**The third training widened the spread from 0.39 points to 1.08**, and moved
+the anchor from 26.18%. Two trainings that agree say little about the third.
 **The superseded readings are held to a different bar.** One validated on the
 test set may beat this anchor, so `test_ledger.py` compares it with the
 lowest readings of the last configuration validated that way. Every reading
 records its `valid_ds`, and the anchor's must not be the test set.
 **The best epoch is a worse guide than before.** Run 1's, chosen on 137
 utterances, scores 32.15% on its own and its average gains 5.97 points, 5.11
-to 6.85.
-Decodes: 52188267426 and 52177730234 for run 1, best epoch then mean, and
-52195770446 for run 2's mean. The first reports `failure` because a best
-epoch is over the gate.
+to 6.85. Run 2's scores 28.70% and gains 2.13, 1.61 to 2.64.
+Decodes, best epoch then mean: 52188267426 and 52177730234 for run 1,
+52202249270 and 52195770446 for run 2. Run 3's mean is 52249659276, and its
+best epoch is not decoded. Both best-epoch decodes report `failure`, being
+over the gate.
+
+**Intermediate CTC losses with self-conditioning are not an established gain,
+so they stay off.** Losses after blocks 3 and 6 of `conformer-large`, each
+prediction fed back into the next block, against the held-out trainings
+above. Three trainings of each, means of ten epochs:
+
+| | WER | 0.5 weight | oracle | `decode-faster` |
+| --- | --- | --- | --- | --- |
+| with, run 1 | 25.08% | 24.61% | 20.92% | 26.2% |
+| with, run 2 | 25.88% | 25.48% | 21.94% | 26.9% |
+| with, run 3 | 25.86% | 25.25% | 21.74% | 26.9% |
+| mean with | **25.61%** | 25.11% | 21.53% | **26.7%** |
+| mean without | 26.08% | 25.57% | 22.03% | 28.2% |
+
+**The gain is 0.47 points, -0.32 to 1.07 over the test readers**, and 0.45 at
+the 0.5 weight. It shrank with each comparison: 1.29 points for one training
+against two, 0.89 for two against two, 0.47 for three against three.
+**`decode-faster` sees more, 1.52 points**, 0.60 to 2.19, with 24 of 26
+readers improving. So the acoustic model is probably better, and rescoring
+with `tglarge` seems to recover many of the same errors without it.
+**One reader goes against the rest.** Reader 84 gets worse in all three
+trainings, 643 errors of 839 words on average against 591.
+Two things were changed at once, the losses and the feedback, and nothing here
+separates them. A training takes 71 to 76 minutes against 53.
+To switch it on: `model.kwargs.inter_layers=[3,6]` and
+`model.kwargs.self_condition=true`, with `trainer.inter_weight` at 0.5.
+Decodes of the means: 52207417539, 52220681567 and 52256141840. The best epochs
+of the first two score 27.85% and 28.03%, runs 52214685399 and 52227401846.
 
 **wav2vec 2.0 scores 5.17% on the same five transcribed hours, and it is not
 comparable with anything else here.** `wav2vec2-base` starts from
