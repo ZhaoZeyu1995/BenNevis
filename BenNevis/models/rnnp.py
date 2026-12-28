@@ -388,6 +388,7 @@ class Encoder(torch.nn.Module):
         It follows the regular expression "^(vgg)?(b)?(lstm|gru)(p)?$"
         Namely, the optional prefix "vgg", optional bidirectional "b",
         the mandatory "lstm" or "gru" and the optional post fix "p".
+        With "p" every layer is projected to eprojs, without it only the last.
     idim : int
         Input dimension
     elayers : int
@@ -399,7 +400,7 @@ class Encoder(torch.nn.Module):
     odim : int
         Output dimension
     subsample : Union[List[int], Tuple[int], np.ndarray]
-        List of subsampling numbers
+        List of subsampling numbers. Used only by the types ending in "p".
     dropout : float
         Dropout rate in RNN layers and after the projection layers
     in_channel : int
@@ -409,7 +410,7 @@ class Encoder(torch.nn.Module):
 
     def __init__(
         self,
-        etype: int,
+        etype: str,
         idim: int,
         elayers: int,
         eunits: int,
@@ -420,99 +421,37 @@ class Encoder(torch.nn.Module):
         in_channel: int = 1,
     ):
         super(Encoder, self).__init__()
-        typ = etype.lstrip("vgg").rstrip("p")
+        # `lstrip("vgg")` strips characters rather than a prefix, and turned
+        # "gru" into "ru".
+        typ = etype.removeprefix("vgg").removesuffix("p")
         assert typ in [
             "lstm",
             "gru",
             "blstm",
             "bgru",
-        ], "Error: need to specify an appropriate encoder architecture"
+        ], f"Error: need to specify an appropriate encoder architecture, not {etype}"
 
+        self.enc = torch.nn.ModuleList()
+        self.conv_subsampling_factor = 1
         if etype.startswith("vgg"):
-            if etype[-1] == "p":
-                self.enc = torch.nn.ModuleList(
-                    [
-                        VGG2L(in_channel),
-                        RNNP(
-                            get_vgg2l_odim(idim, in_channel=in_channel),
-                            elayers,
-                            eunits,
-                            eprojs,
-                            subsample,
-                            dropout,
-                            typ=typ,
-                        ),
-                    ]
-                )
-                logging.info("Use CNN-VGG + " + typ.upper() + "P for encoder")
-                self.layernorm = torch.nn.LayerNorm(eprojs)
-                self.olayer = torch.nn.Sequential(
-                    torch.nn.Linear(eprojs, eprojs),
-                    torch.nn.LeakyReLU(),
-                    torch.nn.Linear(eprojs, odim),
-                )
-            else:
-                self.enc = torch.nn.ModuleList(
-                    [
-                        VGG2L(in_channel),
-                        RNN(
-                            get_vgg2l_odim(idim, in_channel=in_channel),
-                            elayers,
-                            eunits,
-                            eprojs,
-                            dropout,
-                            typ=typ,
-                        ),
-                    ]
-                )
-                logging.info("Use CNN-VGG + " + typ.upper() + " for encoder")
-                if typ.startswith("b"):
-                    self.layernorm = torch.nn.LayerNorm(2 * eunits)
-                    self.olayer = torch.nn.Sequential(
-                        torch.nn.Linear(2 * eunits, 2 * eunits),
-                        torch.nn.LeakyReLU(),
-                        torch.nn.Linear(2 * eunits, odim),
-                    )
-                else:
-                    self.layernorm = torch.nn.LayerNorm(eunits)
-                    self.olayer = torch.nn.Sequential(
-                        torch.nn.Linear(eunits, eunits),
-                        torch.nn.LeakyReLU(),
-                        torch.nn.Linear(eunits, odim),
-                    )
+            self.enc.append(VGG2L(in_channel))
+            idim = get_vgg2l_odim(idim, in_channel=in_channel)
             self.conv_subsampling_factor = 4
+        if etype.endswith("p"):
+            self.enc.append(
+                RNNP(idim, elayers, eunits, eprojs, subsample, dropout, typ=typ)
+            )
         else:
-            if etype[-1] == "p":
-                self.enc = torch.nn.ModuleList(
-                    [RNNP(idim, elayers, eunits, eprojs, subsample, dropout, typ=typ)]
-                )
-                logging.info(typ.upper() + " with every-layer projection for encoder")
-                self.layernorm = torch.nn.LayerNorm(eprojs)
-                self.olayer = torch.nn.Sequential(
-                    torch.nn.Linear(eprojs, eprojs),
-                    torch.nn.LeakyReLU(),
-                    torch.nn.Linear(eprojs, odim),
-                )
-            else:
-                self.enc = torch.nn.ModuleList(
-                    [RNN(idim, elayers, eunits, eprojs, dropout, typ=typ)]
-                )
-                logging.info(typ.upper() + " without projection for encoder")
-                if typ.startswith("b"):
-                    self.layernorm = torch.nn.LayerNorm(2 * eunits)
-                    self.olayer = torch.nn.Sequential(
-                        torch.nn.Linear(2 * eunits, 2 * eunits),
-                        torch.nn.LeakyReLU(),
-                        torch.nn.Linear(2 * eunits, odim),
-                    )
-                else:
-                    self.layernorm = torch.nn.LayerNorm(eunits)
-                    self.olayer = torch.nn.Sequential(
-                        torch.nn.Linear(eunits, eunits),
-                        torch.nn.LeakyReLU(),
-                        torch.nn.Linear(eunits, odim),
-                    )
-            self.conv_subsampling_factor = 1
+            self.enc.append(RNN(idim, elayers, eunits, eprojs, dropout, typ=typ))
+        logging.info(f"Use {etype} for encoder")
+
+        # Both `RNNP` and `RNN` end in a projection to `eprojs`.
+        self.layernorm = torch.nn.LayerNorm(eprojs)
+        self.olayer = torch.nn.Sequential(
+            torch.nn.Linear(eprojs, eprojs),
+            torch.nn.LeakyReLU(),
+            torch.nn.Linear(eprojs, odim),
+        )
 
     def forward(
         self,
