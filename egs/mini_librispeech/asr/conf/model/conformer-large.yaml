@@ -111,7 +111,7 @@
 #
 # **Every figure above is a best epoch without speed perturbation.** The
 # recipe perturbs and averages ten epochs since 27 December, and scores
-# 26.18% and 26.57% over two trainings.
+# 25.49% to 26.57% over three trainings.
 #
 # The two dropouts move together, as they did in the measurement: nothing
 # has measured them apart, so splitting them here would be a setting with
