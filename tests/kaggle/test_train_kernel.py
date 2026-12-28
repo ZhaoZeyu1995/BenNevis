@@ -21,6 +21,8 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2026
 """
 
+import hashlib
+import inspect
 from pathlib import Path
 
 import pytest
@@ -1606,3 +1608,36 @@ class TestAnOracleLineIsNotAReading:
             + "WER 28.30%  [5699/20138 words, 3942 sub, 1402 del, 355 ins]\n"
         )
         assert kernel.read_results(str(path))["wer"] == 28.30
+
+
+class TestStartingFromACheckpoint:
+    def test_nothing_is_fetched_or_passed_by_default(self, kernel):
+        assert kernel.INIT_CHECKPOINT == ()
+        assert kernel.fetch_initial_checkpoint() is True
+        assert not any("ckpt" in part for part in kernel.training_command(1))
+
+    def test_the_weights_are_checked_and_handed_to_training(
+        self, kernel, monkeypatch, tmp_path
+    ):
+        source = tmp_path / "published.pt"
+        source.write_bytes(b"weights")
+        digest = hashlib.sha256(b"weights").hexdigest()
+        monkeypatch.setattr(kernel, "CHECKOUT", str(tmp_path / "BenNevis"))
+        monkeypatch.setattr(kernel, "INIT_CHECKPOINT", (source.as_uri(), digest))
+        assert kernel.fetch_initial_checkpoint() is True
+        path = kernel.initial_checkpoint_path()
+        assert Path(path).read_bytes() == b"weights"
+        command = kernel.training_command(2)
+        opts = command[command.index("--hydra_opts") + 1].split()
+        assert f"+ckpt={path}" in opts
+        assert "+load_weights_only=true" in opts
+
+    def test_other_weights_stop_the_run(self, kernel, monkeypatch, tmp_path):
+        source = tmp_path / "published.pt"
+        source.write_bytes(b"something else")
+        monkeypatch.setattr(kernel, "CHECKOUT", str(tmp_path / "BenNevis"))
+        monkeypatch.setattr(kernel, "INIT_CHECKPOINT", (source.as_uri(), "0" * 64))
+        assert kernel.fetch_initial_checkpoint() is False
+
+    def test_main_fetches_them(self, kernel):
+        assert "fetch_initial_checkpoint()" in inspect.getsource(kernel.main)

@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 from typing import List, NamedTuple, Optional
 
-NAME = re.compile(r"epoch_(\d+)_step_(\d+)_val_loss_(\d+\.\d+)\.pt")
+NAME = re.compile(r"epoch_(\d+)_step_(\d+)_val_loss_(-?\d+\.\d+)\.pt")
 
 
 class Epoch(NamedTuple):

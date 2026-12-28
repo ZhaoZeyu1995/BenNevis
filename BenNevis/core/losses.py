@@ -6,6 +6,8 @@ Authors:
     * Zeyu Zhao (The University of Edinburgh) 2024
 """
 
+import logging
+from pathlib import Path
 from typing import List, Optional
 
 import k2
@@ -46,6 +48,13 @@ class GraphLoss(torch.nn.Module):
         * "none": no reduction will be applied.
         * "mean": the output losses will be divided by the target lengths and then the mean over the batch is taken.
         * "sum": sum the output losses over batches.
+    den_lm : Optional[str]
+        A phone n-gram to compose the denominator's topology with, as
+        `python3 -m BenNevis.lm phone-lm` writes it, which makes the criterion
+        MMI. None, the default, is the topology alone. It needs `use_den` or
+        `use_den_grad`. The loss can then be negative: the n-gram's cost of the
+        transcript is in the denominator and not in the numerator, which for a
+        given transcript is a constant.
 
     """
 
@@ -56,6 +65,7 @@ class GraphLoss(torch.nn.Module):
         use_den_grad: bool = False,
         output_beam: float = 10.0,
         reduction: str = "mean",
+        den_lm: Optional[str] = None,
     ):
         super(GraphLoss, self).__init__()
         assert reduction in (
@@ -68,6 +78,9 @@ class GraphLoss(torch.nn.Module):
         self.use_den_grad = use_den_grad
         self.output_beam = output_beam
         self.reduction = reduction
+        if den_lm is not None and not (use_den or use_den_grad):
+            raise ValueError("den_lm changes nothing without a denominator")
+        self.den_lm = den_lm
         #: The denominator graph, per `(batch_size, device)`. See
         #: `get_den_graph`: the topology never changes, so neither does
         #: this, and it was being rebuilt once a batch.
@@ -298,7 +311,10 @@ class GraphLoss(torch.nn.Module):
         if topo is None:
             # Sorted once on whatever device the topology is on, then
             # moved, rather than sorted per copy on the target device.
-            topo = k2.arc_sort(self.lang.topo).to(device)
+            topo = k2.arc_sort(self.lang.topo)
+            if self.den_lm is not None:
+                topo = self._compose_den_lm(topo.to("cpu"))
+            topo = topo.to(device)
             self._sorted_topo[str(device)] = topo
         den_decoding_graph = k2.create_fsa_vec([topo for _ in range(batch_size)])
 
@@ -314,3 +330,36 @@ class GraphLoss(torch.nn.Module):
         if len(self._den_cache) < DEN_CACHE_LIMIT:
             self._den_cache[key] = den_decoding_graph
         return den_decoding_graph
+
+    def _compose_den_lm(self, topo: k2.Fsa) -> k2.Fsa:
+        """
+        The topology composed with the phone n-gram, arc-sorted.
+
+        Arguments
+        ---------
+        topo: k2.Fsa
+            The arc-sorted topology, on the CPU.
+
+        Returns
+        -------
+        k2.Fsa
+            An acceptor over tokens, weighted by the n-gram.
+        """
+        text = Path(self.den_lm).read_text(encoding="utf-8")
+        phone_lm = k2.Fsa.from_openfst(text, acceptor=True)
+        graph = k2.compose(
+            topo,
+            k2.arc_sort(k2.add_epsilon_self_loops(phone_lm)),
+            treat_epsilons_specially=False,
+        )
+        graph = k2.arc_sort(k2.connect(graph))
+        if graph.num_arcs == 0:
+            raise ValueError(f"{self.den_lm} and the topology share no path")
+        # The phones are not read again, and would be copied for every arc of
+        # every denominator lattice.
+        del graph.aux_labels
+        logging.info(
+            f"Denominator: {graph.shape[0]} states and {graph.num_arcs} arcs, "
+            f"with {self.den_lm}"
+        )
+        return graph
