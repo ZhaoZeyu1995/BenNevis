@@ -58,6 +58,10 @@ scores **25.49%** to 26.57% over three trainings, with the recipe's own
 `tglarge` rescoring. One training takes about an hour on
 two Kaggle T4s.
 
+`--full_data true --fixed_schedule true` trains on the validation readers too,
+with the learning rate cut at set epochs. It scores 25.78% and 25.84%, which is
+not an established gain, so both are off.
+
 `--speed_perturb` and `--average` go together: perturbation helps averaged
 weights and hurts a best epoch. The previous recipe is
 `--speed_perturb false --average 0 --hydra_opts trainer.max_epochs=60`.

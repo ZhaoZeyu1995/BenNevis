@@ -2442,6 +2442,31 @@ To switch it on: `model.kwargs.inter_layers=[3,6]` and
 Decodes of the means: 52207417539, 52220681567 and 52256141840. The best epochs
 of the first two score 27.85% and 28.03%, runs 52214685399 and 52227401846.
 
+**Training on the held-out readers as well is not an established gain, so the
+recipe still holds them out.** `--full_data true` trains on all 28 readers and
+needs `--fixed_schedule true`, which halves the learning rate after epochs 22
+and 28 and averages the last ten, so no validation loss decides anything. The
+control has the same schedule and the usual 23 readers:
+
+| mean of the last 10 epochs | WER | 0.5 weight | oracle | `decode-faster` |
+| --- | --- | --- | --- | --- |
+| all 28 readers, run 1 | 25.78% | 25.08% | 21.49% | 28.1% |
+| all 28 readers, run 2 | 25.84% | 25.31% | 21.92% | 28.7% |
+| control, run 1 | 26.21% | 25.56% | 22.18% | 29.3% |
+| control, run 2 | 26.14% | 25.54% | 22.30% | 28.4% |
+
+**The readers are worth 0.37 points, -0.36 to 1.40 over the test readers**, with
+12 of 26 improving, and `decode-faster` sees 0.41. Both runs beat both
+controls, which two against two do by chance one time in six.
+**The fixed schedule costs nothing measurable**: the controls are 0.10 points
+worse than the three baselines on the means, -0.89 to 0.96.
+**So 10% more utterances explain little of the 1.33 points** that validating on
+held-out readers costs. Against the recipe's own baselines the full data gains
+0.27 points, -0.79 to 2.16. What is left may be the test set no longer choosing
+the model, but nothing here measures that directly.
+Decodes: 52234668168 and 52265487644, then 52241465820 and 52272405213 for the
+controls.
+
 **wav2vec 2.0 scores 5.17% on the same five transcribed hours, and it is not
 comparable with anything else here.** `wav2vec2-base` starts from
 torchaudio's `WAV2VEC2_BASE`, pretrained without transcripts on the audio of
