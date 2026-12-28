@@ -2460,10 +2460,10 @@ control has the same schedule and the usual 23 readers:
 controls, which two against two do by chance one time in six.
 **The fixed schedule costs nothing measurable**: the controls are 0.10 points
 worse than the three baselines on the means, -0.89 to 0.96.
-**So 10% more utterances explain little of the 1.33 points** that validating on
-held-out readers costs. Against the recipe's own baselines the full data gains
-0.27 points, -0.79 to 2.16. What is left may be the test set no longer choosing
-the model, but nothing here measures that directly.
+**That leaves the 1.33 points that validating on held-out readers costs
+unexplained.** 10% more utterances recover 0.37 of it as measured, and the
+interval allows none or all. Against the recipe's own baselines the full data
+gains 0.27 points, -0.79 to 2.16.
 Decodes: 52234668168 and 52265487644, then 52241465820 and 52272405213 for the
 controls.
 
