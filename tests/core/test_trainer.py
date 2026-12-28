@@ -695,6 +695,20 @@ class TestGradientSynchronisation:
             assert torch.equal(a, b)
 
 
+class TestTheModelIsToldOfAnUpdate:
+    """`TdnnfModel` constrains its weights after an update, not a batch."""
+
+    def test_once_an_accumulation_group(self, trainer_factory, make_batch):
+        batch = make_batch()
+        t = trainer_factory(accum_grad_steps=2)
+        told = []
+        t._unwrapped_model.after_update = lambda: told.append(t.step)
+        for step in range(4):
+            t.step = step
+            t._train_batch(batch)
+        assert told == [1, 3]
+
+
 class TestTheOneRankCollectiveIsSkipped:
     """
     `SUM` over one rank returns what it was given, so the collective is
