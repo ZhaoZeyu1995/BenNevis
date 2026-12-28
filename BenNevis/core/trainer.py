@@ -798,6 +798,10 @@ class Trainer:
                 self.scaler.step(opt)
                 opt.zero_grad(set_to_none=True)
             self.scaler.update()
+            # A model may constrain its weights, as `TdnnfModel` does.
+            after_update = getattr(self._unwrapped_model, "after_update", None)
+            if after_update is not None:
+                after_update()
         return self._mean_over_ranks(loss)
 
     def _valid_batch(self, batch: Dict[str, Any], pin_memory: bool = False) -> float:

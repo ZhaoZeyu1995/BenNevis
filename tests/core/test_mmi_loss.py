@@ -141,3 +141,39 @@ def test_other_topologies_compose_with_it(lang_dir, den_lm, name):
 def test_it_is_refused_without_a_denominator(lang, den_lm):
     with pytest.raises(ValueError, match="denominator"):
         GraphLoss(lang, use_den=False, den_lm=den_lm)
+
+
+def test_the_factorised_tdnn_learns_the_chain_topology(lang_dir, den_lm):
+    """
+    Kaldi's chain model in this project's parts: `TdnnfModel`, `mmictc`, which
+    is one frame of a phone's first token and then any number of its second,
+    and the n-gram denominator. It should reach the loss's lower bound on
+    three utterances, with the constraint applied as `Trainer` does.
+    """
+    from BenNevis.core.lang import Lang
+    from BenNevis.models.tdnnf import TdnnfModel
+    from BenNevis.topos import spec
+
+    tokens = ["<blk>"] + [f"{phone}_{half}" for phone in "abc" for half in (0, 1)]
+    (lang_dir / "k2" / "tokens.txt").write_text(
+        "".join(f"{token} {i}\n" for i, token in enumerate(tokens))
+    )
+    (lang_dir / "k2" / "topo.yaml").write_text(spec.spec_path("mmictc").read_text())
+    lang = Lang(str(lang_dir), load_topo=True, load_lexicon=True)
+
+    torch.manual_seed(0)
+    model = TdnnfModel(8, len(tokens), dim=32, bottleneck=8, prefinal_dim=12)
+    loss = GraphLoss(lang, reduction="none", den_lm=den_lm)
+    feats, lens = torch.randn(3, 45, 8), torch.tensor([45, 40, 31])
+    floor = torch.tensor([-lm_cost(den_lm, phones) for phones in WORD_IDS])
+    optimiser = torch.optim.AdamW(model.parameters(), lr=3e-3)
+    gaps = []
+    for _ in range(80):
+        gap = (loss(*model(feats, lens), WORD_IDS) - floor).mean()
+        optimiser.zero_grad()
+        gap.backward()
+        optimiser.step()
+        model.after_update()
+        gaps.append(gap.item())
+    assert gaps[0] > 1.0
+    assert -1e-3 < gaps[-1] < 0.05

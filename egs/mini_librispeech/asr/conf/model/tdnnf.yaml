@@ -1,0 +1,20 @@
+# The network of Kaldi's chain recipe for this corpus, run_tdnn_1j.sh, without
+# its i-vectors and its cross-entropy output. See BenNevis/models/tdnnf.py.
+#
+# It is meant for `--topos mmictc --mmi true`: `mmictc` is Kaldi's chain
+# topology, one frame of a phone's first token and then any number of its
+# second, plus an optional blank between phones that Kaldi has not got. Its output rate is a third of the input's, 30ms a frame.
+#
+# Not measured yet.
+module: BenNevis.models.tdnnf
+name: TdnnfModel
+kwargs:
+  n_mels: null  # determined by the features at training stage
+  odim: null  # determined by lang at training stage
+  dim: 768
+  bottleneck: 96
+  strides: [1, 1, 1, 0]  # in input frames, before the subsampling
+  subsampled_strides: [1, 1, 1, 1, 1, 1, 1, 1]  # in output frames, after it
+  prefinal_dim: 192
+  bypass_scale: 0.66
+  constrain_every: 4

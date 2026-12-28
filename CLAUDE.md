@@ -19,7 +19,7 @@ token-level state machine. Changes must not quietly alter topology semantics.
 | Path | Contents |
 | --- | --- |
 | `BenNevis/core/` | `Lang`, `GraphLoss`, `Dataset`/`CollateFunc`, `Trainer` |
-| `BenNevis/models/` | Encoders: rnnp, transformer, conformer, wav2vec2, plus the shared `subsampling.py` front ends |
+| `BenNevis/models/` | Encoders: rnnp, transformer, conformer, tdnnf, wav2vec2, plus the shared `subsampling.py` front ends |
 | `BenNevis/samplers/` | Duration-based dynamic batch samplers (DDP-synchronised) |
 | `BenNevis/topos/` | Declarative topology specs (`specs/*.yaml`) and the expander |
 | `BenNevis/run/` | Training, prediction, decoding and alignment entry points |
