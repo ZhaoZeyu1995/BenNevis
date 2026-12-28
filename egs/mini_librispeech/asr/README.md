@@ -54,8 +54,8 @@ Everything from the topologies onward is BenNevis's, exactly as in
 
 `conformer-large` at dropout 0.2, 30 epochs of three-fold speed-perturbed
 data, predicting with the mean of the weights of its ten best epochs. That
-scores **24.39%** at best and 24.76% on average over six trainings, with
-the recipe's own `tglarge` rescoring. One training takes about an hour on
+scores **26.18%** and 26.57% over two trainings, with the recipe's own
+`tglarge` rescoring. One training takes about an hour on
 two Kaggle T4s.
 
 `--speed_perturb` and `--average` go together: perturbation helps averaged
@@ -69,6 +69,11 @@ fine-tunes a pretrained wav2vec 2.0 instead and scores **5.17%** over one
 training. It was pretrained on 960 hours of LibriSpeech audio, so it is not
 comparable with the figures here and is not in the ledger. That training
 validated on five held-out training readers rather than on `dev_clean_2`.
+
+Validation is five readers held out of `train_clean_5`, so the model trains
+on the other 23. Until 28 December the recipe validated on `dev_clean_2`,
+its test set, and trained on all 28. That scored 24.39% at best and 24.76%
+on average over six trainings, with the test set choosing the epochs.
 
 The two sections below are the record of tuning the first model, `rnnp`.
 
@@ -139,15 +144,15 @@ model to suit a budget that no longer trains the model at all.
 
 ## The WER ledger
 
-`tests/golden/wer/mini_librispeech.json` anchors on the best of the six
+`tests/golden/wer/mini_librispeech.json` anchors on the better of the two
 averaged trainings, decoded in CI from its published checkpoint:
 
 | | WER | sub | del | ins |
 | --- | --- | --- | --- | --- |
-| BenNevis's search, rescored | **24.39%** | 3,759 | 756 | 397 |
-| Kaldi `decode-faster`, which cannot rescore | 27.6% | 19.6% | 6.2% | 1.8% |
+| BenNevis's search, rescored | **26.18%** | 3,957 | 887 | 428 |
+| Kaldi `decode-faster`, which cannot rescore | 28.6% | 20.5% | 6.1% | 2.0% |
 
-`max_wer` is 27.34 and the six trainings span 0.90 points. Only `ctc` is
+`max_wer` is 29.13 and the two trainings span 0.39 points. Only `ctc` is
 recorded, so a topology absent from the ledger is unmeasured rather than
 passing.
 

@@ -266,7 +266,7 @@ lm_url=www.openslr.org/resources/11
 
 # **Validation is held-out training readers, not the test set.** The
 # validation loss picks the epochs that are averaged and sets the learning
-# rate, so validating on `dev_clean_2`, as this did until 27 December, let
+# rate, so validating on `dev_clean_2`, as this did until 28 December, let
 # the test set choose the model. Stage 1 splits `${full_set}` in two.
 #
 # These are the five readers with the least audio, three female and two

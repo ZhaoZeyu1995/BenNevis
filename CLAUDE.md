@@ -2377,6 +2377,38 @@ Decodes, best epoch then mean: 52135692553 and 52127982239 for run 5,
 reports `failure` because 30.42% is over the gate, which is set for the
 average.
 
+**The recipe validates on held-out training readers now, and the ledger
+anchors at 26.18% rather than 24.39%.** The validation loss picks the epochs
+that are averaged and sets the learning rate, and it was measured on
+`dev_clean_2`, the test set. Stage 1 now holds five readers of
+`train_clean_5` out for it, 137 utterances, and trains on the other 23:
+
+| mean of 10 epochs | WER | sub | del | ins | 0.5 weight | oracle | `decode-faster` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| held out, run 1 | **26.18%** | 3,957 | 887 | 428 | 25.65% | 22.05% | 28.6% |
+| held out, run 2 | 26.57% | 4,026 | 846 | 478 | 26.01% | 22.46% | 28.7% |
+| validated on the test set, mean of six | 24.76% | -- | -- | -- | 24.27% | -- | 28.2% |
+
+**That is 1.62 points worse**, 0.68 to 3.16 over the 26 test readers, and all
+six old readings beat both new ones. Two things changed at once: 9% fewer
+utterances to train on, and a test set that no longer chooses the model.
+Nothing here separates them.
+**So the earlier WERs from this recipe may flatter it**, by an unknown part
+of this. Comparisons between two of them are still like for like, since both
+sides were validated alike.
+**`max_wer` went up, from 27.34 to 29.13**, the same 2.95 points over the new
+anchor. The quantity changed; no run was being let through.
+**The superseded readings are held to a different bar.** One validated on the
+test set may beat this anchor, so `test_ledger.py` compares it with the
+lowest readings of the last configuration validated that way. Every reading
+records its `valid_ds`, and the anchor's must not be the test set.
+**The best epoch is a worse guide than before.** Run 1's, chosen on 137
+utterances, scores 32.15% on its own and its average gains 5.97 points, 5.11
+to 6.85.
+Decodes: 52188267426 and 52177730234 for run 1, best epoch then mean, and
+52195770446 for run 2's mean. The first reports `failure` because a best
+epoch is over the gate.
+
 **wav2vec 2.0 scores 5.17% on the same five transcribed hours, and it is not
 comparable with anything else here.** `wav2vec2-base` starts from
 torchaudio's `WAV2VEC2_BASE`, pretrained without transcripts on the audio of
