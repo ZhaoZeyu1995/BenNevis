@@ -2377,6 +2377,41 @@ Decodes, best epoch then mean: 52135692553 and 52127982239 for run 5,
 reports `failure` because 30.42% is over the gate, which is set for the
 average.
 
+**wav2vec 2.0 scores 5.17% on the same five transcribed hours, and it is not
+comparable with anything else here.** `wav2vec2-base` starts from
+torchaudio's `WAV2VEC2_BASE`, pretrained without transcripts on the audio of
+LibriSpeech's 960 training hours, 190 times this recipe's own. That holds
+none of `dev_clean_2`. One training, decoded as the recipe decodes:
+
+| wav2vec 2.0 base | WER | sub | del | ins | 0.5 weight | oracle | `decode-faster` |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| **mean of 10 epochs** | **5.17%** | 797 | 139 | 106 | 5.13% | 4.25% | **5.0%** |
+| best epoch, 4 of 30 | 6.05% | 787 | 339 | 92 | 5.85% | 4.85% | 5.9% |
+
+**So the graph and the search are not what holds the models trained from
+scratch above 20%**: the same ones reach 5.17% with a better encoder. The
+ten-model vote is 21.55%.
+**It is below the 7.17% of Kaldi's chain TDNN with `tglarge` and does not
+beat it like for like**: that model saw five hours of audio in all. From
+scratch the figure to compare is still 24.39%.
+**It is outside the ledger and the vote**, which are about models trained
+from scratch.
+**Averaging is worth 0.87 points**, 0.67 to 1.08 over the 26 readers, with
+25 improving, and it is all deletions.
+**Rescoring may buy nothing here**: `decode-faster` with `tgmed` alone reads
+slightly lower than our rescored search on both checkpoints. Our own
+unrescored reading, which would settle it, has not been taken. `lm_scale` has
+never been tuned, and 1 may be too much for a model this accurate.
+The training validated on five held-out readers of `train_clean_5`, so it
+learnt from 1,382 utterances rather than 1,519 and no epoch was chosen on
+`dev_clean_2`. All 12 layers were fine-tuned, at 5e-5 against 1e-3 for the
+output layers, on three-fold perturbed audio; neither the rates nor the
+masking is tuned. Validation loss was best at epoch 4 and rose from there, so
+30 epochs is probably too many. It took 76 minutes on two T4s.
+Commit `54557ec`, release `models/mini-librispeech-wav2vec2-base-run1-ep4`.
+Decodes, best epoch then mean: 52170041954 and 52158026119. They took 64 and
+100 minutes, against about an hour for the conformer.
+
 **Speed perturbation is not an established gain on best epochs, and the
 figures first written here said it was.** The entry above has what changes
 once weights are averaged. They were 0.67 points over the better
