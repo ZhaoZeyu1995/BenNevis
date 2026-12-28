@@ -5,7 +5,8 @@ Average the weights of one training's best epochs into one checkpoint.
 `Trainer` keeps the `save_top_k` epochs with the lowest validation loss,
 each named `epoch_<e>_step_<s>_val_loss_<v>.pt`. This takes the best
 `--count` of them and writes `avg<count>.pt` beside them, which
-`run/predict.sh` loads like any other checkpoint.
+`run/predict.sh` loads like any other checkpoint. `--last` takes the latest
+epochs instead, for a training with no validation data of its own.
 
 The epochs must come from **one** training. Weights of separate trainings
 do not correspond, and their mean is not a model.
@@ -38,7 +39,7 @@ class Epoch(NamedTuple):
     path: Path
 
 
-def best_epochs(directory: Path, count: int) -> List[Epoch]:
+def best_epochs(directory: Path, count: int, last: bool = False) -> List[Epoch]:
     """
     The `count` saved epochs with the lowest validation loss.
 
@@ -48,11 +49,14 @@ def best_epochs(directory: Path, count: int) -> List[Epoch]:
         A training's `checkpoints` directory.
     count: int
         How many epochs to take.
+    last: bool
+        Take the latest epochs instead, whatever their loss. They must be
+        consecutive: a gap means the trainer deleted one for its loss.
 
     Returns
     -------
     List[Epoch]
-        Best first. Raises ValueError when fewer were saved, or when one
+        Best first, or latest first with `last`. Raises ValueError when fewer were saved, or when one
         epoch was saved twice, which means two trainings share the
         directory.
     """
@@ -70,7 +74,15 @@ def best_epochs(directory: Path, count: int) -> List[Epoch]:
             f"{directory} holds {len(found)} epochs and {count} were asked for; "
             "train with trainer.save_top_k at least that"
         )
-    return sorted(found)[:count]
+    if not last:
+        return sorted(found)[:count]
+    found.sort(key=lambda entry: entry.epoch, reverse=True)
+    if found[0].epoch - found[count - 1].epoch != count - 1:
+        raise ValueError(
+            f"{directory} does not hold the last {count} epochs; train with "
+            "trainer.save_top_k at least the number of epochs"
+        )
+    return found[:count]
 
 
 def average(paths: List[Path]) -> dict:
@@ -123,12 +135,15 @@ def main(argv: Optional[List[str]] = None) -> int:
     )
     parser.add_argument("directory", type=Path, help="the checkpoints directory")
     parser.add_argument("--count", type=int, default=10)
+    parser.add_argument(
+        "--last", action="store_true", help="the latest epochs, not the best"
+    )
     args = parser.parse_args(argv)
 
     import torch
 
     try:
-        chosen = best_epochs(args.directory, args.count)
+        chosen = best_epochs(args.directory, args.count, args.last)
         averaged = average([entry.path for entry in chosen])
     except ValueError as problem:
         print(problem, file=sys.stderr)

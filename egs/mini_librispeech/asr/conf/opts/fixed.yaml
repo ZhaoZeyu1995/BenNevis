@@ -1,0 +1,18 @@
+# `default.yaml` with the learning rate cut at set epochs, for a training with
+# no validation data to watch. Use it through `--fixed_schedule true`.
+#
+# The two held-out baselines of 27 December, 30 epochs each, had their rate
+# halved after epochs 21 and 26 and after 24 and 30. These are the rounded
+# means. Meant for 30 epochs.
+- module: torch.optim
+  name: AdamW
+  nickname: model.AdamW
+  param: null  # for the whole model
+  kwargs:
+    lr: 3e-4
+  lr_schedulers:
+    - module: torch.optim.lr_scheduler
+      name: MultiStepLR
+      kwargs:
+        milestones: [22, 28]
+        gamma: 0.5

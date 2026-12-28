@@ -257,6 +257,13 @@ speed_perturb=true
 # is what a decode of a downloaded `best.pt` needs. The WER ledger's
 # anchor is measured at these two defaults. See CLAUDE.md.
 average=10
+
+# Train with nothing decided by a validation loss: `conf/opts/fixed.yaml`
+# cuts the learning rate at set epochs and `average` takes the last ones.
+fixed_schedule=false
+# Train on all of `${full_set}`, the validation readers included. Their loss
+# then chooses nothing, so this needs `fixed_schedule`.
+full_data=false
 ngpu=1
 topos="ctc"
 
@@ -332,6 +339,15 @@ skip_stages=
 #
 # Anything derived from an option belongs below this line.
 test_lang=data/lang_nosp_test_${lm}
+
+if [ "${full_data}" = "true" ]; then
+    if [ "${fixed_schedule}" != "true" ]; then
+        echo "$0: --full_data true trains on the validation readers, so it"
+        echo "$0: needs --fixed_schedule true."
+        exit 1
+    fi
+    train_set=${full_set}
+fi
 
 # **Whether stages 1 and 3 compile the binary FSTs, which follows from
 # whether Kaldi's lane will read them.** `prepare-lang` and
@@ -412,7 +428,7 @@ if want_stage 1; then
     # Before stage 2 perturbs the training half, so no resampled copy of a
     # held-out reader is trained on.
     # shellcheck disable=SC2086
-    local/hold_out.py data/${full_set} data/${train_set} data/${dev_set} \
+    local/hold_out.py data/${full_set} data/${full_set}_tr data/${dev_set} \
         --readers ${valid_readers} || exit 1;
     local/prepare_dict.py data/local/lm data/local/dict_nosp || exit 1;
     # prepare_lang.sh in Python. The settings are prepare_lang.sh's own
@@ -491,9 +507,20 @@ fi
 # Before ${hydra_opts} on the command line, so an explicit value there wins.
 checkpoint=best.pt
 save_opts=""
+average_opts=""
 if [ ${average} -gt 0 ]; then
     checkpoint=avg${average}.pt
     save_opts="trainer.save_top_k=${average}"
+fi
+if [ "${fixed_schedule}" = "true" ]; then
+    if [ ${average} -eq 0 ]; then
+        echo "$0: --fixed_schedule true needs --average, since best.pt is"
+        echo "$0: chosen by the validation loss."
+        exit 1
+    fi
+    # Every epoch is kept, because the trainer deletes by validation loss.
+    save_opts="opts=fixed trainer.save_top_k=1000"
+    average_opts="--last"
 fi
 
 if want_stage 5; then
@@ -529,7 +556,7 @@ if want_stage 5; then
                 ${save_opts} ${hydra_opts} || exit 1;
         fi
         if [ ${average} -gt 0 ]; then
-            ./run/average_checkpoints.py --count ${average} \
+            ./run/average_checkpoints.py --count ${average} ${average_opts} \
                 exp/${model}-${topo}/checkpoints || exit 1;
         fi
     done
