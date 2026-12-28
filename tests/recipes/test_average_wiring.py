@@ -38,7 +38,14 @@ def stages(corpus: str) -> str:
     return text[text.index("\ncheckpoint=best.pt") : text.index("if want_stage 7;")]
 
 
-def run(tmp_path: Path, corpus: str, average: int, topos: str, hydra_opts: str = ""):
+def run(
+    tmp_path: Path,
+    corpus: str,
+    average: int,
+    topos: str,
+    hydra_opts: str = "",
+    fixed: str = "false",
+):
     (tmp_path / "run").mkdir(exist_ok=True)
     for name in ("average_checkpoints.py", "predict.sh"):
         stub = tmp_path / "run" / name
@@ -48,6 +55,7 @@ def run(tmp_path: Path, corpus: str, average: int, topos: str, hydra_opts: str =
 want_stage() {{ [ "$1" = 5 ] || [ "$1" = 6 ]; }}
 torchrun() {{ echo "torchrun $*" >> calls; }}
 average={average}; topos="{topos}"; hydra_opts="{hydra_opts}"
+fixed_schedule={fixed}
 model=m; ngpu=1; train_data=t; train_set=t; dev_set=d; recog_sets=x
 """
     done = subprocess.run(
@@ -97,6 +105,21 @@ class TestTheStages:
         assert words.index("trainer.save_top_k=5") < words.index(
             "trainer.save_top_k=20"
         )
+
+
+@needs_shell
+class TestTheFixedSchedule:
+    def test_no_validation_loss_decides_anything(self, tmp_path):
+        done, calls = run(tmp_path, "mini_librispeech", 10, "ctc", fixed="true")
+        assert done.returncode == 0, done.stderr
+        train, mean, predict = calls
+        assert {"opts=fixed", "trainer.save_top_k=1000"} <= set(train.split())
+        assert mean.split()[1:4] == ["--count", "10", "--last"]
+        assert "exp/m-ctc/checkpoints/avg10.pt" in predict.split()
+
+    def test_the_best_epoch_is_refused(self, tmp_path):
+        done, calls = run(tmp_path, "mini_librispeech", 0, "ctc", fixed="true")
+        assert done.returncode != 0 and not calls
 
 
 def step(job: str, name: str) -> str:

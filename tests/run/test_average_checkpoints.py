@@ -58,6 +58,18 @@ class TestWhichEpochs:
         (tmp_path / "avg2.pt").write_bytes(b"not an epoch")
         assert [e.epoch for e in script.best_epochs(tmp_path, 3)] == [9, 11, 10]
 
+    def test_the_last_ones_whatever_their_loss(self, script, tmp_path):
+        for epoch, loss in ((8, 2.1), (9, 2.2), (10, 2.5), (11, 2.4)):
+            save(tmp_path, epoch, loss, [0.0])
+        assert [e.epoch for e in script.best_epochs(tmp_path, 3, True)] == [11, 10, 9]
+
+    def test_a_gap_in_the_last_ones_is_refused(self, script, tmp_path):
+        """The trainer deletes by loss, so a missing epoch was a bad one."""
+        for epoch in (8, 9, 11):
+            save(tmp_path, epoch, 2.0, [0.0])
+        with pytest.raises(ValueError, match="last 3"):
+            script.best_epochs(tmp_path, 3, True)
+
     def test_too_few_is_refused(self, script, tmp_path):
         """A mean of fewer would be a different measurement, unannounced."""
         save(tmp_path, 1, 2.0, [0.0])
