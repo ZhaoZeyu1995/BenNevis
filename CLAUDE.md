@@ -2477,6 +2477,46 @@ gains 0.27 points, -0.79 to 2.16.
 Decodes: 52234668168 and 52265487644, then 52241465820 and 52272405213 for the
 controls.
 
+**MMI against a phone trigram is worth 1.71 points on a trained CTC model,
+and it is off by default for now.** `--mmi true` composes the denominator's
+topology with an unsmoothed phone trigram of the training text, so the loss
+is the transcript's share of all likely phone sequences. Each held-out
+baseline's ten-epoch mean was trained for ten more epochs at a constant 1e-4,
+once with MMI and once with plain CTC as the control, and the last five epochs
+averaged. The schedule and the main comparison, MMI against the control at
+`tglarge`, were fixed before any result:
+
+| `tglarge` WER | baseline | CTC, 10 more epochs | MMI, 10 more epochs |
+| --- | --- | --- | --- |
+| from run 1 | 26.18% | 27.05% | **23.88%** |
+| from run 2 | 26.57% | 28.45% | **24.95%** |
+| from run 3 | 25.49% | 26.82% | **24.29%** |
+| mean | 26.08% | 27.44% | **24.37%** |
+| 0.5 weight, mean | 25.57% | 26.91% | **24.00%** |
+| oracle, mean | 22.03% | 23.43% | **21.75%** |
+| `decode-faster`, mean | 28.2% | 29.2% | **24.8%** |
+
+**Against the control the gain is 3.07 points**, 2.23 to 3.77 over the 26 test
+readers, with 24 improving. **Against the baselines it is 1.71**, 0.90 to 2.42,
+with 21 improving. Quote the second: more CTC training makes the model 1.36
+points worse, for all 26 readers, so the control flatters MMI. Both intervals
+cover the choice of test readers and not the choice of training, but MMI wins
+in all three pairs.
+**`decode-faster` gains 3.4 points and the oracle 0.28.** So the lists hold
+little that is new and the model ranks them better, and rescoring with
+`tglarge` already recovered about half of that.
+**The errors change shape.** Deletions fall from 871 to 322 a run on average
+and insertions rise from 444 to 763, with substitutions down 113. A model that
+inserts twice as often as it deletes may want a word insertion penalty or
+another acoustic scale. Neither has been tried, and neither should be tuned on
+`dev_clean_2`.
+23.88% is the lowest single-model WER from scratch here, and unlike the old
+24.39% no epoch was chosen on the test set.
+Decodes, MMI then control: 52370549443 and 52362455892, 52392730246 and
+52406308870, 52624160105 and 52634101937. The second control reports `failure`
+for being 0.01 points over the gate. Commit `29de052`, releases
+`models/mini-librispeech-large-conformer-{mmi,ctc}-continued-run{1,2,3}`.
+
 **wav2vec 2.0 scores 5.17% on the same five transcribed hours, and it is not
 comparable with anything else here.** `wav2vec2-base` starts from
 torchaudio's `WAV2VEC2_BASE`, pretrained without transcripts on the audio of
@@ -2493,7 +2533,7 @@ scratch above 20%**: the same ones reach 5.17% with a better encoder. The
 ten-model vote is 21.55%.
 **It is below the 7.17% of Kaldi's chain TDNN with `tglarge` and does not
 beat it like for like**: that model saw five hours of audio in all. From
-scratch the figure to compare is still 24.39%.
+scratch the figure to compare is 23.88%.
 **It is outside the ledger and the vote**, which are about models trained
 from scratch.
 **Averaging is worth 0.87 points**, 0.67 to 1.08 over the 26 readers, with
