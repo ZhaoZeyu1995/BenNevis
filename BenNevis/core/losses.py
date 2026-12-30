@@ -13,6 +13,7 @@ from typing import List, Optional
 import k2
 import torch
 
+from BenNevis.core.denominator import DenominatorGraph, total_score
 from BenNevis.core.lang import Lang
 from BenNevis.utils.platform import graph_loss_device
 
@@ -40,7 +41,8 @@ class GraphLoss(torch.nn.Module):
         On the contrary, if `use_den` is False and `use_den_grad` is True, the denominator graph will be used in the
         loss computation, but not in the gradient computation.
     output_beam : float
-        Beam for k2.intersect_dense, by default 10.0.
+        Beam for k2.intersect_dense, by default 10.0. The denominator does not
+        use it when `den_lm` is set: see `BenNevis.core.denominator`.
         You may refer to the official k2 documentation for more information.
     reduction : str
         Specifies the reduction to apply to the output:
@@ -88,6 +90,8 @@ class GraphLoss(torch.nn.Module):
         #: The arc-sorted topology, per device, which is the half of
         #: that rebuild not covered by the key above.
         self._sorted_topo: dict = {}
+        #: The denominator with the phone n-gram, per device.
+        self._exact_den: dict = {}
 
     def forward(
         self,
@@ -129,22 +133,62 @@ class GraphLoss(torch.nn.Module):
             log_probs_lens = log_probs_lens.to(device)
             if target_lengths is not None:
                 target_lengths = target_lengths.to(device)
-        batch_size = log_probs.size(0)
         num_graph = self.get_num_graph(word_ids, device)
         dense_fsa = self.get_dense_fsa(log_probs, log_probs_lens)
         num = self.compute(num_graph, dense_fsa, target_lengths)
         if not self.use_den:
             if self.use_den_grad:
                 with torch.no_grad():
-                    den_graph = self.get_den_graph(batch_size, device)
-                    den = self.compute(den_graph, dense_fsa, target_lengths)
+                    den = self.compute_den(
+                        log_probs, log_probs_lens, dense_fsa, target_lengths
+                    )
                 return num - den
             else:
                 return num
         else:
-            den_graph = self.get_den_graph(batch_size, device)
-            den = self.compute(den_graph, dense_fsa, target_lengths)
+            den = self.compute_den(log_probs, log_probs_lens, dense_fsa, target_lengths)
             return num - den
+
+    def compute_den(
+        self,
+        log_probs: torch.Tensor,
+        log_probs_lens: torch.Tensor,
+        dense_fsa_vec: k2.DenseFsaVec,
+        target_lengths: Optional[torch.Tensor] = None,
+    ) -> torch.Tensor:
+        """
+        The denominator's loss: exact with a phone n-gram, k2's without.
+
+        Arguments
+        ---------
+        log_probs : torch.Tensor
+            As `forward` takes them, on the device the loss is computed on.
+        log_probs_lens : torch.Tensor
+            Likewise.
+        dense_fsa_vec : k2.DenseFsaVec
+            The same probabilities, for k2.
+        target_lengths : Optional[torch.Tensor]
+            Required if `reduction` is `mean`.
+
+        Returns
+        -------
+        torch.Tensor
+            Reduced as `reduction` says.
+        """
+        device = log_probs.device
+        if self.den_lm is None:
+            graph = self.get_den_graph(log_probs.size(0), device)
+            return self.compute(graph, dense_fsa_vec, target_lengths)
+        exact = self._exact_den.get(str(device))
+        if exact is None:
+            graph = self._compose_den_lm(k2.arc_sort(self.lang.topo).to("cpu"))
+            exact = DenominatorGraph(
+                graph.arcs.values()[:, :3], graph.scores, graph.shape[0]
+            ).to(device)
+            self._exact_den[str(device)] = exact
+        return self._reduce(
+            -total_score(log_probs, log_probs_lens, exact), target_lengths
+        )
 
     def compute(
         self,
@@ -175,7 +219,12 @@ class GraphLoss(torch.nn.Module):
 
         lattice = k2.intersect_dense(graph, dense_fsa_vec, self.output_beam)
         tot_scores = lattice.get_tot_scores(log_semiring=True, use_double_scores=True)
-        loss = -1 * tot_scores
+        return self._reduce(-1 * tot_scores, target_lengths)
+
+    def _reduce(
+        self, loss: torch.Tensor, target_lengths: Optional[torch.Tensor]
+    ) -> torch.Tensor:
+        """Reduce a loss per utterance as `reduction` says, in float32."""
         loss = loss.to(torch.float32)
 
         if self.reduction == "none":
@@ -311,10 +360,7 @@ class GraphLoss(torch.nn.Module):
         if topo is None:
             # Sorted once on whatever device the topology is on, then
             # moved, rather than sorted per copy on the target device.
-            topo = k2.arc_sort(self.lang.topo)
-            if self.den_lm is not None:
-                topo = self._compose_den_lm(topo.to("cpu"))
-            topo = topo.to(device)
+            topo = k2.arc_sort(self.lang.topo).to(device)
             self._sorted_topo[str(device)] = topo
         den_decoding_graph = k2.create_fsa_vec([topo for _ in range(batch_size)])
 

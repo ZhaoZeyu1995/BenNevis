@@ -2517,6 +2517,20 @@ Decodes, MMI then control: 52370549443 and 52362455892, 52392730246 and
 for being 0.01 points over the gate. Commit `29de052`, releases
 `models/mini-librispeech-large-conformer-{mmi,ctc}-continued-run{1,2,3}`.
 
+**MMI's denominator is summed exactly, because k2's beam made the loss reward
+flat outputs.** `k2.intersect_dense` cuts its beam when a lattice passes 15
+million states, from 10 to about 2.5 here. A network with flat outputs makes
+the largest lattice and so lost the most of its denominator, which lowers the
+loss. `conformer-large` trained from scratch on `mmictc` had its beam cut in
+every epoch, reached a validation loss of -4.36, and died in epoch 15 on an
+illegal memory access inside k2.
+`BenNevis/core/denominator.py` sums over the whole graph instead, as Kaldi's
+`chain-denominator.cc` does, and is used whenever `den_lm` is set. The
+numerator and every other loss still use k2.
+**The readings above are not affected**: the three continued trainings never
+had a beam cut. The TDNN-F had them in epochs 1 to 3 only.
+Search a training log for `decreasing beam` before trusting a k2 loss.
+
 **wav2vec 2.0 scores 5.17% on the same five transcribed hours, and it is not
 comparable with anything else here.** `wav2vec2-base` starts from
 torchaudio's `WAV2VEC2_BASE`, pretrained without transcripts on the audio of
