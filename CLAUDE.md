@@ -2575,8 +2575,9 @@ readers, with 24 of 26 improving and all three trainings better:
 | run 3, the ledger's anchor | 25.49% | **24.69%** | 25.04% to 24.18% | 21.57% to 20.57% |
 | mean | 26.08% | **25.25%** | 25.57% to 24.70% | 22.03% to 20.99% |
 
-So all seven models decoded on both graphs are better on this one. On it MMI is worth 2.18 points over these
-baselines, 1.48 to 2.82, where it was 1.71 on the default one.
+So all seven models decoded on both graphs are better on this one. On it MMI is
+worth 2.18 points over these baselines, 1.48 to 2.82, where it was 1.71 on the
+default one.
 **Making it the default would re-anchor the ledger at 24.69%** with a spread of
 0.94 points, and `max_wer` at 27.64 with the same 2.95 points of allowance.
 That has not been decided. Decodes: 52754891101, 52763592730 and 52747580245.
@@ -2624,8 +2625,8 @@ of them except for the seven models, which take 60 at random:
 The first row at `tglarge` was named the main figure before any was scored.
 **The TDNN-F is worth 2.09 points to three conformers**, being both the best of
 the four and the only other architecture, which this cannot separate. Three
-weaker CTC models make the vote 0.81 points worse. The order matters more than in the votes above, 1.86 points, so quote
-the mean and never the best order.
+weaker CTC models make the vote 0.81 points worse. The order matters more than
+in the votes above, 1.86 points, so quote the mean and never the best order.
 It is not a ledger entry, being four trainings and four decodes.
 
 **MMI's denominator is summed exactly, because k2's beam made the loss reward
