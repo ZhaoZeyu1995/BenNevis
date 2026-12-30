@@ -177,3 +177,18 @@ def test_the_factorised_tdnn_learns_the_chain_topology(lang_dir, den_lm):
         gaps.append(gap.item())
     assert gaps[0] > 1.0
     assert -1e-3 < gaps[-1] < 0.05
+
+
+def test_the_denominator_has_no_beam(lang, den_lm):
+    """
+    k2 cuts its beam when a lattice is too large, which flat outputs make, and
+    a denominator that has lost paths rewards them for it. The first training
+    from scratch failed so. A tiny beam is that failure on a small graph.
+    """
+    logits = torch.zeros(3, FRAMES, 4)
+    lens = torch.full((3,), FRAMES, dtype=torch.int32)
+    log_probs = logits.log_softmax(-1)
+    want = exhaustive_denominator(den_lm, log_probs[0]).item()
+    loss = GraphLoss(lang, reduction="none", output_beam=0.01, den_lm=den_lm)
+    got = loss.compute_den(log_probs, lens, None)
+    assert got.tolist() == pytest.approx([want] * 3, abs=1e-4)
