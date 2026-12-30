@@ -114,6 +114,7 @@ def compose_lg(
     lexicon: k2.Fsa,
     grammar: k2.Fsa,
     first_disambig: int,
+    determinise: bool = False,
 ) -> k2.Fsa:
     """
     Compose the lexicon with the grammar and clean up after it.
@@ -123,7 +124,7 @@ def compose_lg(
     composition determinisable, and leaving them in would have the decoder
     consume a `#1` that no acoustic model ever emits.
 
-    **Deliberately not determinised, which is a departure from both
+    **Not determinised by default, which is a departure from both
     Kaldi's recipe and k2's own HLG construction.** Measured on
     mini-librispeech's 206,510-word lexicon and its pruned 3-gram:
 
@@ -204,23 +205,34 @@ def compose_lg(
         at or above it is dropped -- these are `#0` upwards in
         `phones.txt`, which `prepare_lang.sh` writes contiguously at the
         end for exactly this reason.
+    determinise: bool
+        Run `BenNevis.decode.determinize.determinize_star` on the
+        composition while the disambiguation symbols are still on it, so
+        that words sharing a prefix share its states. Without it every
+        word holds its own copy of each phone it begins with, and those
+        copies compete for the decoder's `max_active` places. The
+        semiring is tropical, so the graph gives every word sequence the
+        same cost either way.
 
     Returns
     -------
     k2.Fsa
-        The composed, determinised, cleaned graph, arc-sorted.
+        The composed, cleaned graph, arc-sorted.
     """
     logging.info("composing L with G")
     composed = k2.compose(lexicon, grammar)
     composed = k2.connect(composed)
 
-    # No `k2.determinize` here. See the docstring: 56 minutes against
-    # Kaldi's 19 for more work, and a graph 3.4 times larger.
-    #
-    # The disambiguation symbols therefore never serve their purpose and
-    # are pure noise, which is the same reason they go but a different
-    # reason from Kaldi's -- Kaldi carries them through the T composition
-    # so that *it* can determinise again, and drops them after.
+    if determinise:
+        # Never `k2.determinize`: see the docstring. This has to come
+        # before the symbols are stripped, because they are what makes
+        # the composition determinisable.
+        from BenNevis.decode.determinize import determinize_star
+
+        logging.info("determinising LG, %d arcs", composed.num_arcs)
+        composed = determinize_star(composed, use_log=False, epsilon=0)
+        logging.info("determinised LG has %d arcs", composed.num_arcs)
+
     logging.info("removing disambiguation symbols")
     labels = composed.labels.clone()
     labels[labels >= first_disambig] = 0
@@ -523,6 +535,7 @@ def build_decoding_graph(
     first_disambig: int,
     device: Optional[torch.device] = None,
     minimise_lg: bool = False,
+    determinise_lg: bool = False,
 ) -> k2.Fsa:
     """
     The decoding graph: the topology composed with the lexicon and grammar.
@@ -561,13 +574,15 @@ def build_decoding_graph(
         is **unchanged** by it -- that is the flower, not the state
         count -- so expect less than 6% of the search back, and keep the
         flag for measuring that rather than as a default.
+    determinise_lg: bool
+        Share the prefixes words have in common. See `compose_lg`.
 
     Returns
     -------
     k2.Fsa
         The decoding graph, arc-sorted, ready for `intersect_dense_pruned`.
     """
-    composed = compose_lg(lexicon, grammar, first_disambig)
+    composed = compose_lg(lexicon, grammar, first_disambig, determinise=determinise_lg)
 
     if minimise_lg:
         # **On LG, not on TLG**, and the two are not a choice between

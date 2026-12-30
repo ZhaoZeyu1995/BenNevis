@@ -636,6 +636,14 @@ def main(argv=None) -> int:
         "touch. Kept so the measurement is repeatable",
     )
     parser.add_argument(
+        "--determinise-lg",
+        action="store_true",
+        default=False,
+        help="determinise the lexicon composed with the grammar, so that "
+        "words sharing a prefix share its states instead of each taking a "
+        "place under --max-active. Every word sequence keeps its cost",
+    )
+    parser.add_argument(
         "--kaldi-graph",
         dest="kaldi_graph",
         default=None,
@@ -903,6 +911,7 @@ def main(argv=None) -> int:
             position_dependent_phones=args.position_dependent_phones,
             lexicon_structure=args.lexicon_structure,
             minimise_lg=args.minimise_lg,
+            determinise_lg=args.determinise_lg,
         )
     logging.info("decoding graph: %d states, %d arcs", graph.shape[0], graph.num_arcs)
 

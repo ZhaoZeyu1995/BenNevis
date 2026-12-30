@@ -281,6 +281,7 @@ def build_graph(
     device=None,
     lexicon_structure: str = "flower",
     minimise_lg: bool = False,
+    determinise_lg: bool = False,
 ):
     """
     A decoding graph from a recipe's own inputs.
@@ -323,6 +324,9 @@ def build_graph(
         and it is the **identical** graph that minimising the finished
         `TLG` gives, at a fifth of the cost. Off by default, because
         6.3% of the arcs is not 6.3% of the search.
+    determinise_lg: bool
+        Share the prefixes words have in common, before the
+        disambiguation symbols are stripped. See `compose_lg`.
 
     Returns
     -------
@@ -487,4 +491,5 @@ def build_graph(
         first_disambig,
         device=device,
         minimise_lg=minimise_lg,
+        determinise_lg=determinise_lg,
     )
