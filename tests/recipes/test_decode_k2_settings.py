@@ -320,6 +320,21 @@ class TestTheMinimisationFlagIsForwarded:
         assert "default=False" in window, window[:200]
 
 
+class TestTheDeterminiseFlagIsForwarded:
+    """`--determinise-lg` has to reach the builder, at every step."""
+
+    @staticmethod
+    def read(*parts):
+        return (REPO_ROOT / "BenNevis").joinpath(*parts).read_text(encoding="utf-8")
+
+    def test_each_step_passes_it_on(self):
+        entry = self.read("run", "decode_k2.py")
+        assert '"--determinise-lg"' in entry
+        assert "determinise_lg=args.determinise_lg" in entry
+        assert "determinise_lg=determinise_lg" in self.read("decode", "pipeline.py")
+        assert "determinise=determinise_lg" in self.read("decode", "graph.py")
+
+
 class TestItReadsTheLanguageDirectoryStageThreeWrote:
     """
     **Goal 2's last dependency, pinned as an absence.**

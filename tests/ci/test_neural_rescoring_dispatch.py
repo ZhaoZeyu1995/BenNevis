@@ -180,6 +180,8 @@ class TestTheTwoModelsCannotBothBeSet:
             env={
                 "RECIPE": "egs/mini_librispeech/asr",
                 "LM": "",
+                "DETERMINISE_LG": "",
+                "MAX_ACTIVE": "",
                 "RESCORE_LM": "",
                 "RESCORE_NN_URL": "https://example.invalid/lm.pt",
                 "RESCORE_NN_PATH": "/workspace/artefacts/lm/subword-lm.pt",
@@ -226,6 +228,8 @@ class TestTheTwoModelsCannotBothBeSet:
             env={
                 "RECIPE": "egs/mini_librispeech/asr",
                 "LM": "tgmed",
+                "DETERMINISE_LG": "",
+                "MAX_ACTIVE": "",
                 "RESCORE_LM": "tglarge",
                 "RESCORE_NN_URL": "",
                 "RESCORE_NN_PATH": "/workspace/artefacts/lm/subword-lm.pt",

@@ -59,6 +59,8 @@ def run_options(**environment) -> list:
     env = {
         "RECIPE": "egs/mini_librispeech/asr",
         "LM": "",
+        "DETERMINISE_LG": "",
+        "MAX_ACTIVE": "",
         "RESCORE_LM": "",
         "RESCORE_NN_URL": "",
         "RESCORE_NN_PATH": "",

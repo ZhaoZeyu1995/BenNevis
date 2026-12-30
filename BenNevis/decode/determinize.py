@@ -97,6 +97,7 @@ Authors:
 
 from __future__ import annotations
 
+import itertools
 import logging
 import math
 from collections import deque
@@ -663,19 +664,21 @@ def _build_fsa(
             cost.append(final_weight)
             rows.append(strings.sequence(final_string))
 
-    order = sorted(range(len(src)), key=lambda i: (src[i], label[i]))
-    arcs = torch.empty((len(order), 4), dtype=torch.int32)
-    values: List[int] = []
-    splits: List[int] = [0]
-    for position, index in enumerate(order):
-        arcs[position, 0] = src[index]
-        arcs[position, 1] = dst[index]
-        arcs[position, 2] = label[index]
-        arcs[position, 3] = torch.tensor([-cost[index]], dtype=torch.float32).view(
-            torch.int32
-        )[0]
-        values.extend(rows[index])
-        splits.append(len(values))
+    # Whole columns rather than one arc at a time, which on
+    # mini-librispeech's 12.7 million arcs took twice as long as the
+    # determinisation itself. No sort is needed: the arcs are already
+    # grouped by state, and `arc_sort` below orders each state's labels.
+    arcs = torch.stack(
+        [
+            torch.tensor(src, dtype=torch.int32),
+            torch.tensor(dst, dtype=torch.int32),
+            torch.tensor(label, dtype=torch.int32),
+            (-torch.tensor(cost, dtype=torch.float32)).view(torch.int32),
+        ],
+        dim=1,
+    )
+    values = [word for row in rows for word in row]
+    splits = [0, *itertools.accumulate(len(row) for row in rows)]
 
     aux = k2.RaggedTensor(
         k2.ragged.create_ragged_shape2(
