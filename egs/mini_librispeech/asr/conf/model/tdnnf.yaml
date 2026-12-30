@@ -3,9 +3,11 @@
 #
 # It is meant for `--topos mmictc --mmi true`: `mmictc` is Kaldi's chain
 # topology, one frame of a phone's first token and then any number of its
-# second, plus an optional blank between phones that Kaldi has not got. Its output rate is a third of the input's, 30ms a frame.
+# second, plus an optional blank between phones that Kaldi has not got. Its
+# output rate is a third of the input's, 30ms a frame.
 #
-# Not measured yet.
+# Measured once, trained that way: 21.22% with `--determinise_lg true` and
+# 26.75% without. Kaldi's recipe scores 7.43%. See CLAUDE.md.
 module: BenNevis.models.tdnnf
 name: TdnnfModel
 kwargs:
