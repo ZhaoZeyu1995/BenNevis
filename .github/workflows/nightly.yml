@@ -114,6 +114,18 @@ on:
           time against that.
         required: false
         default: ""
+      determinise_lg:
+        description: >-
+          "true" to share word prefixes in stage 10's decoding graph.
+          Read by egs/mini_librispeech/asr alone.
+        required: false
+        default: ""
+      max_active:
+        description: >-
+          How many tokens stage 10's search keeps a frame. Empty takes the
+          decoder's own default. Read by egs/mini_librispeech/asr alone.
+        required: false
+        default: ""
       no_openfst:
         description: >-
           Set to true to prove the recipe needs no OpenFST. Replaces
@@ -256,6 +268,8 @@ env:
   # Blank on a scheduled run, so stage 10 decodes once as it always has.
   CLOSURE_BEAMS: ${{ github.event.inputs.closure_beams || '' }}
   ACOUSTIC_SCALES: ${{ github.event.inputs.acoustic_scales || '' }}
+  DETERMINISE_LG: ${{ github.event.inputs.determinise_lg || '' }}
+  MAX_ACTIVE: ${{ github.event.inputs.max_active || '' }}
   LM: ${{ github.event.inputs.lm || '' }}
   # Beside LM for the reason the comment below gives, and separate from
   # it because the two grammars are different objects: LM is what the
@@ -1067,6 +1081,12 @@ jobs:
             egs/mini_librispeech/asr)
               if [ -n "${LM}" ]; then
                 opts+=(--lm "${LM}")
+              fi
+              if [ -n "${DETERMINISE_LG}" ]; then
+                opts+=(--determinise_lg "${DETERMINISE_LG}")
+              fi
+              if [ -n "${MAX_ACTIVE}" ]; then
+                opts+=(--max_active "${MAX_ACTIVE}")
               fi
               # **Stage 0 reads this too**, which is why it is passed to
               # the one invocation rather than to the decode alone: the

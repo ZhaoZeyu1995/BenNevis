@@ -57,6 +57,11 @@ closure_beams="default"
 # the reference words. The directory gains an `_as<scale>` suffix only
 # when a scale is named, so the gate's own path is untouched.
 acoustic_scales="default"
+# How stage 10's graph and search are set up. `determinise_lg` shares the
+# prefixes words have in common, so that they stop competing for the places
+# `max_active` allows. An empty `max_active` takes `decode_k2.py`'s default.
+determinise_lg=false
+max_active=""
 # Which language model to decode with. **`tgmed` now, and that is a
 # measured change of operating point rather than a tidy-up.** `tgsmall`
 # -- the 3-gram pruned at 3e-7, 13MB -- was this recipe's grammar from
@@ -866,6 +871,13 @@ if want_stage 10; then
                         rs_opt="${rs_opt} --nbest ${nbest}"
                         rs_opt="${rs_opt} --lattice-beam ${lattice_beam}"
                     fi
+                    search_opt=""
+                    if [ "${determinise_lg}" = "true" ]; then
+                        search_opt="--determinise-lg"
+                    fi
+                    if [ -n "${max_active}" ]; then
+                        search_opt="${search_opt} --max_active ${max_active}"
+                    fi
                     out="exp/${model}-${topo}/dec_k2_${x}${cb_tag}${as_tag}${rs_tag}"
                     echo "$0: stage 10: k2 decode, closure beam ${cb}, acoustic scale ${as}"
                     # **Stage 3's language directory, not stage 4's, and
@@ -895,6 +907,7 @@ if want_stage 10; then
                         --nj ${nj} \
                         --sil_prob 0.5 \
                         --position_dependent_phones \
+                        ${search_opt} \
                         ${cb_opt} \
                         ${as_opt} \
                         ${rs_opt} \
