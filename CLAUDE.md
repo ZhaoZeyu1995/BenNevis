@@ -2565,8 +2565,24 @@ The default and the ledger have not moved. Decodes, in the table's order:
 52710869651, 52722407820, 52735548450 and 52701543954. The probes were
 52678341102, 52685783890 and 52694211414, and the diagnostic 52662830414.
 
+**The recipe's own baselines gain 0.83 points from it**, 0.60 to 1.04 over the
+readers, with 24 of 26 improving and all three trainings better:
+
+| held-out CTC baseline | default graph | determinised | 0.5 weight | oracle |
+| --- | --- | --- | --- | --- |
+| run 1 | 26.18% | **25.43%** | 25.65% to 24.81% | 22.05% to 21.01% |
+| run 2 | 26.57% | **25.63%** | 26.01% to 25.10% | 22.46% to 21.38% |
+| run 3, the ledger's anchor | 25.49% | **24.69%** | 25.04% to 24.18% | 21.57% to 20.57% |
+| mean | 26.08% | **25.25%** | 25.57% to 24.70% | 22.03% to 20.99% |
+
+So all seven models decoded on both graphs are better on this one. On it MMI is worth 2.18 points over these
+baselines, 1.48 to 2.82, where it was 1.71 on the default one.
+**Making it the default would re-anchor the ledger at 24.69%** with a spread of
+0.94 points, and `max_wer` at 27.64 with the same 2.95 points of allowance.
+That has not been decided. Decodes: 52754891101, 52763592730 and 52747580245.
+
 **The TDNN-F trained with MMI scores 21.22%, the best model from scratch here,
-with 5.2M parameters against the conformer's 29.4M.** `conf/model/tdnnf.yaml`
+with 4.2M parameters against the conformer's 29.4M.** `conf/model/tdnnf.yaml`
 is the network of Kaldi's `run_tdnn_1j.sh` without its i-vectors and its
 cross-entropy output, trained from nothing with `--topos mmictc --mmi true`
 for 30 epochs, the last ten averaged, on the held-out split. No alignments and
@@ -2582,7 +2598,8 @@ no GMM are involved.
 **One training, so it has no spread.** k2 cut its beam in epochs 1 to 3, which
 the exact denominator below now prevents.
 **It beats the ten-model vote's 21.55%**, although that vote was over
-transcripts from the default graph and has not been repeated on this one.
+transcripts from the default graph and has not been repeated on this one. The
+next entry votes over other models on it.
 **Kaldi's chain models are still about 14 points ahead**: 7.43% for the 1j
 recipe this copies and 6.79% for `cnn_tdnn1d`, both with `tglarge`. The oracle
 is 17.11%, so most of that is the acoustic model. What Kaldi's has and this has
@@ -2591,6 +2608,25 @@ and numerators from a GMM's alignments. None has been measured here.
 Commit `7430a83`, release `models/mini-librispeech-tdnnf-mmi-run1`. Decode on
 the default graph 52651784437, on the determinised one 52701543954. Both
 report `failure` because the ledger gate looks for `ctc`.
+
+**Four MMI models voting on each word score 18.34%, the best figure from
+scratch here.** They are the TDNN-F and the three continued conformers above,
+all decoded on the determinised graph. Each figure is a mean over orders, all
+of them except for the seven models, which take 60 at random:
+
+| voters | `tglarge` | range | 0.5 weight |
+| --- | --- | --- | --- |
+| **TDNN-F and three conformers** | **18.34%** | 17.16 to 19.02 | **17.89%** |
+| TDNN-F and conformers 1 and 3 | 18.60% | 18.18 to 18.88 | 18.03% |
+| three conformers | 20.43% | 20.27 to 20.68 | 20.12% |
+| all four and the three CTC baselines | 19.15% | 18.51 to 19.62 | 18.62% |
+
+The first row at `tglarge` was named the main figure before any was scored.
+**The TDNN-F is worth 2.09 points to three conformers**, being both the best of
+the four and the only other architecture, which this cannot separate. Three
+weaker CTC models make the vote 0.81 points worse. The order matters more than in the votes above, 1.86 points, so quote
+the mean and never the best order.
+It is not a ledger entry, being four trainings and four decodes.
 
 **MMI's denominator is summed exactly, because k2's beam made the loss reward
 flat outputs.** `k2.intersect_dense` cuts its beam when a lattice passes 15
