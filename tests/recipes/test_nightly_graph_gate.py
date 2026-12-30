@@ -236,6 +236,27 @@ class TestTheSettingsMatchTheRecipe:
             f"the recipe builds (looked for {template})"
         )
 
+    @pytest.mark.skipif(os.name == "nt", reason="needs a POSIX shell")
+    @pytest.mark.parametrize("dispatched", ["", "true", "false"])
+    def test_it_compares_the_graph_stage_10_decodes_with(self, run_sh, dispatched):
+        """An empty dispatch has to mean the recipe's own default here too."""
+        import subprocess
+
+        run = _step(STEP)["run"]
+        start = run.index('determinise=""')
+        block = run[start : run.index("fi\n", start) + 3]
+        flag = subprocess.run(
+            ["bash", "-euc", block + 'echo "${determinise}"'],
+            env={"DETERMINISE_LG": dispatched, "PATH": os.environ["PATH"]},
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
+        default = re.search(r"^determinise_lg=(\w+)$", run_sh, re.M).group(1)
+        wanted = (dispatched or default) == "true"
+        assert flag == ("--determinise-lg" if wanted else "")
+        assert "${determinise} \\\n" in run
+
     def test_the_lexicon_and_model_paths_are_the_recipe_s(self, run_sh):
         gate = _step(STEP)["run"]
         for flag in ("--lexicon", "--arpa"):

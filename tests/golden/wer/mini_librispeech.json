@@ -1,14 +1,15 @@
 {
   "_comment": [
-    "The WER ledger for egs/mini_librispeech/asr, re-anchored on 28",
+    "The WER ledger for egs/mini_librispeech/asr, re-anchored on 30",
     "December to what the recipe now produces: `conformer-large` at dropout",
     "0.2, trained on three-fold speed-perturbed data, validated on five",
     "held-out training readers, and predicted with the mean of the weights of",
     "its ten best epochs.",
     "",
-    "**A third training of the same configuration scores 25.49%, so it is the",
-    "anchor and `max_wer` tightens from 29.13 to 28.44.** Nothing about the",
-    "recipe changed: the anchor is the best reading on record.",
+    "**The decoding graph changed on 30 December, and the same three",
+    "checkpoints were decoded again.** Words share their prefixes in it, which",
+    "takes the anchor from 25.49% to 24.69% and `max_wer` from 28.44 to 27.64.",
+    "Nothing about the training changed.",
     "",
     "The anchor was 24.39% until 28 December, on the same model. The",
     "validation loss picks the epochs and sets the learning rate, and it was",
@@ -51,13 +52,13 @@
   "topologies": {
     "ctc": {
       "reference_wer": null,
-      "max_wer": 28.44,
-      "measured_wer": 25.49,
-      "measured_errors": 5134,
+      "max_wer": 27.64,
+      "measured_wer": 24.69,
+      "measured_errors": 4972,
       "measured_breakdown": {
-        "substitutions": 3827,
-        "deletions": 881,
-        "insertions": 426
+        "substitutions": 3685,
+        "deletions": 907,
+        "insertions": 380
       },
       "kaldi_wer": 27.3,
       "kaldi_breakdown": {
@@ -108,8 +109,8 @@
     "note": "The curve of the training whose epochs the anchor averages, on the five held-out readers, so not comparable with an earlier entry's. 234 updates an epoch on two T4s, under two minutes each."
   },
   "measured": {
-    "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/52249659276",
-    "date": "2026-12-28",
+    "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/52747580245",
+    "date": "2026-12-30",
     "image": "ghcr.io/zhaozeyu1995/bennevis-kaldi@sha256:2966c80fb4122ebf5f43b6d2bccbf0586a7af3dcedd2124520b48a0ec8382c1a",
     "runner": "AMD EPYC 9V45, 4 cores, 16GiB",
     "decode_only": true,
@@ -117,6 +118,7 @@
     "lm": "tgmed",
     "rescore_lm": "tglarge",
     "lm_scale": 1,
+    "determinise_lg": true,
     "speed_perturb": true,
     "max_epochs": 30,
     "average": 10,
@@ -126,28 +128,29 @@
     "warmup_steps": 500,
     "dropout": 0.2,
     "attention_dropout": 0.2,
-    "note": "The mean of the weights of ten epochs, 18 to 22 and 24 to 28, of the third training validated on held-out readers. Two T4s, the recipe's defaults, commit `5627157`.",
+    "note": "The mean of the weights of ten epochs, 18 to 22 and 24 to 28, of the third training validated on held-out readers. Two T4s, the recipe's training defaults, commit `5627157`.",
     "valid_ds": "data/train_clean_5_cv"
   },
   "other_runs": [
     {
       "topology": "ctc",
-      "wer": 26.18,
-      "errors": 5272,
+      "wer": 25.43,
+      "errors": 5122,
       "breakdown": {
-        "substitutions": 3957,
-        "deletions": 887,
-        "insertions": 428
+        "substitutions": 3841,
+        "deletions": 899,
+        "insertions": 382
       },
-      "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/52177730234",
-      "date": "2026-12-27",
+      "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/52754891101",
+      "date": "2026-12-30",
       "image": "ghcr.io/zhaozeyu1995/bennevis-kaldi@sha256:2966c80fb4122ebf5f43b6d2bccbf0586a7af3dcedd2124520b48a0ec8382c1a",
-      "runner": "Intel Xeon Platinum 8573C, 4 cores, 16GiB",
+      "runner": "AMD EPYC 9V45, 4 cores, 16GiB",
       "decode_only": true,
       "checkpoint": "https://github.com/ZhaoZeyu1995/BenNevis/releases/download/models/mini-librispeech-large-conformer-heldout-run1-ep16/avg10.pt",
       "lm": "tgmed",
       "rescore_lm": "tglarge",
       "lm_scale": 1,
+      "determinise_lg": true,
       "speed_perturb": true,
       "max_epochs": 30,
       "average": 10,
@@ -167,26 +170,27 @@
         "sentence_error": 92.2
       },
       "kaldi_note": "`decode-faster`'s unrescored reading of the same posteriors. It keeps no lattice and cannot rescore, so the two are not of the same thing.",
-      "note": "The first training, and the anchor until the third. Epochs 16 to 19 and 23 to 28."
+      "note": "The first training. Epochs 16 to 19 and 23 to 28."
     },
     {
       "topology": "ctc",
-      "wer": 26.57,
-      "errors": 5350,
+      "wer": 25.63,
+      "errors": 5162,
       "breakdown": {
-        "substitutions": 4026,
-        "deletions": 846,
-        "insertions": 478
+        "substitutions": 3871,
+        "deletions": 867,
+        "insertions": 424
       },
-      "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/52195770446",
-      "date": "2026-12-28",
+      "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/52763592730",
+      "date": "2026-12-30",
       "image": "ghcr.io/zhaozeyu1995/bennevis-kaldi@sha256:2966c80fb4122ebf5f43b6d2bccbf0586a7af3dcedd2124520b48a0ec8382c1a",
-      "runner": "AMD EPYC 9V74, 4 cores, 16GiB",
+      "runner": "AMD EPYC 7763, 4 cores, 16GiB",
       "decode_only": true,
       "checkpoint": "https://github.com/ZhaoZeyu1995/BenNevis/releases/download/models/mini-librispeech-large-conformer-heldout-run2-ep25/avg10.pt",
       "lm": "tgmed",
       "rescore_lm": "tglarge",
       "lm_scale": 1,
+      "determinise_lg": true,
       "speed_perturb": true,
       "max_epochs": 30,
       "average": 10,
@@ -212,12 +216,12 @@
   "spread": {
     "runs": 3,
     "wer": [
-      25.49,
-      26.18,
-      26.57
+      24.69,
+      25.43,
+      25.63
     ],
-    "points": 1.08,
-    "note": "**Three trainings, so still a floor.** The first two spanned 0.39 points and the third widened it. The same configuration validated on the test set spanned 0.90 over six, and the one before it read 0.97 over two and 2.22 over nine."
+    "points": 0.94,
+    "note": "**Three trainings, so still a floor.** On the previous decoding graph the same three spanned 1.08 points, 0.39 of it from the first two. The same configuration validated on the test set spanned 0.90 over six, and the one before it read 0.97 over two and 2.22 over nine."
   },
   "features": {
     "measured_at": "fbank, 80 dimensions",
@@ -225,7 +229,7 @@
     "note": "The first ledger entry in this project measured on the features the recipe actually has. yesno's predates dropping pitch and says so; this one does not need the caveat."
   },
   "superseded_runs": {
-    "reason": "**Superseded by validating on held-out training readers.** The first six readings are the configuration the recipe trains now, validated on `dev_clean_2` and trained on all of `train_clean_5`: 24.39% to 25.29%, mean 24.76%. They are better than the anchor by 1.62 points on the means, and are superseded because the test set chose their epochs. No reading below was validated any other way.\n\n**Superseded by averaged weights and speed perturbation.** The next nine readings are best epochs of `conformer-large` at dropout 0.2, trained without perturbation, which the recipe produced until 27 December: 26.10% to 28.32%, mean 27.31%. The recipe predicts with the mean of ten epochs of a perturbed training now, and the worst of its six readings beats the best of these nine by 0.81 points.\n\n**Superseded by a model.** The next ones are the 6.74M conformer at dropout 0.1, which the recipe trained until 24 December.\n\n**Superseded by a change of training configuration taken at WER parity**, which is the reason `superseded_tolerance` exists. 28.56% and 28.57% are better than the fast configuration that replaced them by 0.21 points, a fifth of that model's 1.26-point training spread, so the block admits a superseded reading better than the anchor by less than the spread and nothing beyond it. That applies between readings validated alike.\n\n**The unrescored readings are superseded by a default rather than by a defect.** 30.05% and 30.06% were the anchor and its two repeats until 13 December, when `rescore_lm` became `tglarge`. They are kept because they are the evidence for that change: same checkpoint, same acoustics, same decoder, 1.50 points from the grammar alone.\n\nThey are **not** in `other_runs`, deliberately. `spread` is derived from that list, and a spread computed over a rescored and an unrescored reading would be a measurement of rescoring rather than of run-to-run variation -- the same reason the dropout re-anchoring refused to mix its two generations.\n\nFour generations of reading now, each superseded for a different reason, kept because each is the evidence for a decision.\n\n**The oldest three were measured before #161**, so with dropout active at prediction time: `F.dropout`'s `training` argument defaults to True and the functional form never consults the module's mode, so every prediction ran with 10% of the encoder's inter-layer activations zeroed and redrawn each run. Those readings are of a quantity that no longer exists.\n\n**The next two were measured on the untuned recipe** -- lr 1e-4, no gradient clipping, no SpecAugment, 8 epochs of `rnnp`. They are superseded by a deliberate change rather than by a defect, and the arithmetic of that change is in `egs/mini_librispeech/asr/conf/`: 46.56% to 35.22%, with the negative results beside the values they rule out.\n\n**And two are the 100-epoch conformer**, superseded by a shorter schedule that scored better: 30.35% against 30.05% on the same configuration, the same grammar and the same decoder. Nothing is wrong with them -- they are two decodes of one checkpoint agreeing to the word, and they are what established that the decode repeats.",
+    "reason": "**Superseded by validating on held-out training readers.** The first six readings are the configuration the recipe trains now, validated on `dev_clean_2` and trained on all of `train_clean_5`: 24.39% to 25.29%, mean 24.76%. They are better than the held-out readings on the same graph by 1.33 points on the means, and are superseded because the test set chose their epochs. No reading below was validated any other way, except the last three.\n\n**Superseded by averaged weights and speed perturbation.** The next nine readings are best epochs of `conformer-large` at dropout 0.2, trained without perturbation, which the recipe produced until 27 December: 26.10% to 28.32%, mean 27.31%. The recipe predicts with the mean of ten epochs of a perturbed training now, and the worst of its six readings beats the best of these nine by 0.81 points.\n\n**Superseded by a model.** The next ones are the 6.74M conformer at dropout 0.1, which the recipe trained until 24 December.\n\n**Superseded by a change of training configuration taken at WER parity**, which is the reason `superseded_tolerance` exists. 28.56% and 28.57% are better than the fast configuration that replaced them by 0.21 points, a fifth of that model's 1.26-point training spread, so the block admits a superseded reading better than the anchor by less than the spread and nothing beyond it. That applies between readings validated alike.\n\n**The unrescored readings are superseded by a default rather than by a defect.** 30.05% and 30.06% were the anchor and its two repeats until 13 December, when `rescore_lm` became `tglarge`. They are kept because they are the evidence for that change: same checkpoint, same acoustics, same decoder, 1.50 points from the grammar alone.\n\nThey are **not** in `other_runs`, deliberately. `spread` is derived from that list, and a spread computed over a rescored and an unrescored reading would be a measurement of rescoring rather than of run-to-run variation -- the same reason the dropout re-anchoring refused to mix its two generations.\n\nFour generations of reading now, each superseded for a different reason, kept because each is the evidence for a decision.\n\n**The oldest three were measured before #161**, so with dropout active at prediction time: `F.dropout`'s `training` argument defaults to True and the functional form never consults the module's mode, so every prediction ran with 10% of the encoder's inter-layer activations zeroed and redrawn each run. Those readings are of a quantity that no longer exists.\n\n**The next two were measured on the untuned recipe** -- lr 1e-4, no gradient clipping, no SpecAugment, 8 epochs of `rnnp`. They are superseded by a deliberate change rather than by a defect, and the arithmetic of that change is in `egs/mini_librispeech/asr/conf/`: 46.56% to 35.22%, with the negative results beside the values they rule out.\n\n**And two are the 100-epoch conformer**, superseded by a shorter schedule that scored better: 30.35% against 30.05% on the same configuration, the same grammar and the same decoder. Nothing is wrong with them -- they are two decodes of one checkpoint agreeing to the word, and they are what established that the decode repeats.\n\n**And the last three are superseded by the decoding graph.** They are the three checkpoints this ledger still records, decoded before words shared their prefixes: 25.49%, 26.18% and 26.57%, each 0.74 to 0.93 points worse than on the graph the recipe builds now.",
     "runs": [
       {
         "topology": "ctc",
@@ -1032,6 +1036,126 @@
         "date": "2026-12-06",
         "note": "**The second decode of that checkpoint, reproducing it to the word** -- 4,196 substitutions, 1,579 deletions and 337 insertions, every figure identical. It is the pair that made the old `spread` 0.00, and both of its runs were AMD EPYC 7763, so that 0.00 was a within-vendor figure in the same way the dropout fix's 'moves no word' was.",
         "valid_ds": "data/dev_clean_2"
+      },
+      {
+        "topology": "ctc",
+        "wer": 25.49,
+        "errors": 5134,
+        "breakdown": {
+          "substitutions": 3827,
+          "deletions": 881,
+          "insertions": 426
+        },
+        "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/52249659276",
+        "date": "2026-12-28",
+        "image": "ghcr.io/zhaozeyu1995/bennevis-kaldi@sha256:2966c80fb4122ebf5f43b6d2bccbf0586a7af3dcedd2124520b48a0ec8382c1a",
+        "runner": "AMD EPYC 9V45, 4 cores, 16GiB",
+        "decode_only": true,
+        "checkpoint": "https://github.com/ZhaoZeyu1995/BenNevis/releases/download/models/mini-librispeech-large-conformer-heldout-run3-ep25/avg10.pt",
+        "lm": "tgmed",
+        "rescore_lm": "tglarge",
+        "lm_scale": 1,
+        "speed_perturb": true,
+        "max_epochs": 30,
+        "average": 10,
+        "max_sum_dur": 120.0,
+        "accum_grad_steps": 1,
+        "amp": true,
+        "warmup_steps": 500,
+        "dropout": 0.2,
+        "attention_dropout": 0.2,
+        "determinise_lg": false,
+        "valid_ds": "data/train_clean_5_cv",
+        "kaldi_wer": 27.3,
+        "kaldi_breakdown": {
+          "correct": 74.7,
+          "substitutions": 19.4,
+          "deletions": 5.9,
+          "insertions": 2.0,
+          "sentence_error": 91.4
+        },
+        "kaldi_note": "`decode-faster`'s unrescored reading of the same posteriors. It keeps no lattice and cannot rescore, so the two are not of the same thing.",
+        "note": "The third training, and the anchor until the decoding graph changed."
+      },
+      {
+        "topology": "ctc",
+        "wer": 26.18,
+        "errors": 5272,
+        "breakdown": {
+          "substitutions": 3957,
+          "deletions": 887,
+          "insertions": 428
+        },
+        "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/52177730234",
+        "date": "2026-12-27",
+        "image": "ghcr.io/zhaozeyu1995/bennevis-kaldi@sha256:2966c80fb4122ebf5f43b6d2bccbf0586a7af3dcedd2124520b48a0ec8382c1a",
+        "runner": "Intel Xeon Platinum 8573C, 4 cores, 16GiB",
+        "decode_only": true,
+        "checkpoint": "https://github.com/ZhaoZeyu1995/BenNevis/releases/download/models/mini-librispeech-large-conformer-heldout-run1-ep16/avg10.pt",
+        "lm": "tgmed",
+        "rescore_lm": "tglarge",
+        "lm_scale": 1,
+        "speed_perturb": true,
+        "max_epochs": 30,
+        "average": 10,
+        "max_sum_dur": 120.0,
+        "accum_grad_steps": 1,
+        "amp": true,
+        "warmup_steps": 500,
+        "dropout": 0.2,
+        "attention_dropout": 0.2,
+        "valid_ds": "data/train_clean_5_cv",
+        "kaldi_wer": 28.6,
+        "kaldi_breakdown": {
+          "correct": 73.4,
+          "substitutions": 20.5,
+          "deletions": 6.1,
+          "insertions": 2.0,
+          "sentence_error": 92.2
+        },
+        "kaldi_note": "`decode-faster`'s unrescored reading of the same posteriors. It keeps no lattice and cannot rescore, so the two are not of the same thing.",
+        "determinise_lg": false,
+        "note": "The first training, and the anchor until the third. Epochs 16 to 19 and 23 to 28."
+      },
+      {
+        "topology": "ctc",
+        "wer": 26.57,
+        "errors": 5350,
+        "breakdown": {
+          "substitutions": 4026,
+          "deletions": 846,
+          "insertions": 478
+        },
+        "run": "https://github.com/ZhaoZeyu1995/BenNevis/actions/runs/52195770446",
+        "date": "2026-12-28",
+        "image": "ghcr.io/zhaozeyu1995/bennevis-kaldi@sha256:2966c80fb4122ebf5f43b6d2bccbf0586a7af3dcedd2124520b48a0ec8382c1a",
+        "runner": "AMD EPYC 9V74, 4 cores, 16GiB",
+        "decode_only": true,
+        "checkpoint": "https://github.com/ZhaoZeyu1995/BenNevis/releases/download/models/mini-librispeech-large-conformer-heldout-run2-ep25/avg10.pt",
+        "lm": "tgmed",
+        "rescore_lm": "tglarge",
+        "lm_scale": 1,
+        "speed_perturb": true,
+        "max_epochs": 30,
+        "average": 10,
+        "max_sum_dur": 120.0,
+        "accum_grad_steps": 1,
+        "amp": true,
+        "warmup_steps": 500,
+        "dropout": 0.2,
+        "attention_dropout": 0.2,
+        "valid_ds": "data/train_clean_5_cv",
+        "kaldi_wer": 28.7,
+        "kaldi_breakdown": {
+          "correct": 73.5,
+          "substitutions": 20.5,
+          "deletions": 6.0,
+          "insertions": 2.2,
+          "sentence_error": 91.8
+        },
+        "kaldi_note": "`decode-faster`'s unrescored reading of the same posteriors. It keeps no lattice and cannot rescore, so the two are not of the same thing.",
+        "determinise_lg": false,
+        "note": "The second training, identical to the anchor's. Epochs 14, 17, 19, 22, 24 to 27, 29 and 30."
       }
     ],
     "validated_on_the_test_set": {

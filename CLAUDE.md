@@ -2378,9 +2378,10 @@ reports `failure` because 30.42% is over the gate, which is set for the
 average.
 
 **The recipe validates on held-out training readers now, and the ledger
-anchors at 25.49% rather than 24.39%.** The validation loss picks the epochs
-that are averaged and sets the learning rate, and it was measured on
-`dev_clean_2`, the test set. Stage 1 now holds five readers of
+anchored at 25.49% rather than 24.39%.** It is 24.69% now, on another decoding
+graph; every figure in this entry is on the old one. The validation loss picks
+the epochs that are averaged and sets the learning rate, and it was measured
+on `dev_clean_2`, the test set. Stage 1 now holds five readers of
 `train_clean_5` out for it, 137 utterances, and trains on the other 23:
 
 | mean of 10 epochs | WER | sub | del | ins | 0.5 weight | oracle | `decode-faster` |
@@ -2511,21 +2512,22 @@ inserts twice as often as it deletes may want a word insertion penalty or
 another acoustic scale. Neither has been tried, and neither should be tuned on
 `dev_clean_2`.
 Unlike the old 24.39%, no epoch was chosen on the test set. These are on the
-default decoding graph; the entry below has them on a better one.
+old decoding graph; the entry below has them on the current one.
 Decodes, MMI then control: 52370549443 and 52362455892, 52392730246 and
 52406308870, 52624160105 and 52634101937. The second control reports `failure`
 for being 0.01 points over the gate. Commit `29de052`, releases
 `models/mini-librispeech-large-conformer-{mmi,ctc}-continued-run{1,2,3}`.
 
 **Sharing word prefixes in the decoding graph is worth 1.30 points on the MMI
-conformers and 5.53 on the TDNN-F, and it is off by default for now.** Without
+conformers and 5.53 on the TDNN-F, and it is the recipe's default.** Without
 determinisation every word keeps its own copy of its opening phones, and those
 copies compete for the 5,000 tokens `max_active` allows a frame.
-`--determinise_lg true` merges them with `determinize_star` before the
-disambiguation symbols are stripped. It runs in the tropical semiring, so every
-word sequence keeps its cost. Each row decodes one checkpoint on both graphs:
+`--determinise_lg true`, the default since 30 December, merges them with
+`determinize_star` before the disambiguation symbols are stripped. It runs in
+the tropical semiring, so every word sequence keeps its cost. Each row decodes
+one checkpoint on both graphs:
 
-| `tglarge` WER | default graph | determinised | 0.5 weight | oracle |
+| `tglarge` WER | old graph | determinised | 0.5 weight | oracle |
 | --- | --- | --- | --- | --- |
 | MMI conformer, run 1 | 23.88% | **22.61%** | 23.48% to 22.17% | 21.15% to 19.69% |
 | MMI conformer, run 2 | 24.95% | **23.66%** | 24.69% to 23.34% | 22.33% to 20.78% |
@@ -2548,7 +2550,7 @@ Every eighth utterance, unrescored, at several caps:
 | **ours, determinised** | **21.88%** | 21.73% | 21.71% |
 | Kaldi's | 21.76% | 21.71% | not run |
 
-On our default graph 91 of the 137 utterances ended on a dearer path than the
+On our old graph 91 of the 137 utterances ended on a dearer path than the
 search found on Kaldi's graph at 15,000, and 6 did on the determinised one.
 Raising the cap to 45,000 recovers most of the loss at 2.5 times the search
 time.
@@ -2558,17 +2560,17 @@ Dropping spent factoring states before the cap does not: 26.38%, since they are
 minutes, while the conformers' rose from 27, 31 and 29 minutes to 35, 37 and
 34. The runners differ, so neither is a clean timing. Building the graph costs
 about two minutes more.
-**Any comparison decoded on the default graph includes its search errors**, and
-they differ between models: there the TDNN-F looked 2.4 points worse than the
+**Any comparison decoded on the old graph includes its search errors**, and they
+differ between models: there the TDNN-F looked 2.4 points worse than the
 MMI conformers, and here it is 1.9 better.
-The default and the ledger have not moved. Decodes, in the table's order:
+Decodes, in the table's order:
 52710869651, 52722407820, 52735548450 and 52701543954. The probes were
 52678341102, 52685783890 and 52694211414, and the diagnostic 52662830414.
 
 **The recipe's own baselines gain 0.83 points from it**, 0.60 to 1.04 over the
 readers, with 24 of 26 improving and all three trainings better:
 
-| held-out CTC baseline | default graph | determinised | 0.5 weight | oracle |
+| held-out CTC baseline | old graph | determinised | 0.5 weight | oracle |
 | --- | --- | --- | --- | --- |
 | run 1 | 26.18% | **25.43%** | 25.65% to 24.81% | 22.05% to 21.01% |
 | run 2 | 26.57% | **25.63%** | 26.01% to 25.10% | 22.46% to 21.38% |
@@ -2577,10 +2579,13 @@ readers, with 24 of 26 improving and all three trainings better:
 
 So all seven models decoded on both graphs are better on this one. On it MMI is
 worth 2.18 points over these baselines, 1.48 to 2.82, where it was 1.71 on the
-default one.
-**Making it the default would re-anchor the ledger at 24.69%** with a spread of
-0.94 points, and `max_wer` at 27.64 with the same 2.95 points of allowance.
-That has not been decided. Decodes: 52754891101, 52763592730 and 52747580245.
+old one.
+**So the ledger anchors at 24.69%**, with a spread of 0.94 points over the same
+three checkpoints, and `max_wer` tightens from 28.44 to 27.64 with the same 2.95
+points of allowance. The old readings are in `superseded_runs`. The nightly
+compares this graph with Kaldi's, and `--determinise_lg false` gives the old
+one back. `decode_k2.py` itself still defaults to the old graph, so the other
+recipes are unchanged. Decodes: 52754891101, 52763592730 and 52747580245.
 
 **The TDNN-F trained with MMI scores 21.22%, the best model from scratch here,
 with 4.2M parameters against the conformer's 29.4M.** `conf/model/tdnnf.yaml`
@@ -2599,7 +2604,7 @@ no GMM are involved.
 **One training, so it has no spread.** k2 cut its beam in epochs 1 to 3, which
 the exact denominator below now prevents.
 **It beats the ten-model vote's 21.55%**, although that vote was over
-transcripts from the default graph and has not been repeated on this one. The
+transcripts from the old graph and has not been repeated on this one. The
 next entry votes over other models on it.
 **Kaldi's chain models are still about 14 points ahead**: 7.43% for the 1j
 recipe this copies and 6.79% for `cnn_tdnn1d`, both with `tglarge`. The oracle
@@ -2607,7 +2612,7 @@ is 17.11%, so most of that is the acoustic model. What Kaldi's has and this has
 not: i-vectors, about 2,300 context-dependent outputs, a cross-entropy branch,
 and numerators from a GMM's alignments. None has been measured here.
 Commit `7430a83`, release `models/mini-librispeech-tdnnf-mmi-run1`. Decode on
-the default graph 52651784437, on the determinised one 52701543954. Both
+the old graph 52651784437, on the determinised one 52701543954. Both
 report `failure` because the ledger gate looks for `ctc`.
 
 **Four MMI models voting on each word score 18.34%, the best figure from
@@ -3074,10 +3079,10 @@ to ask. The ARPA is a download, not a commit.
 **`fstdeterminizestar` is written in Python now, read off the source
 rather than reconstructed.** `BenNevis/decode/determinize.py` is the one
 stage of Kaldi's chain the pipeline skips, and the whole of the remaining
-decoding gap. **`--determinise-lg` runs it on the real graph now**, off by
-default, and it is worth 1.30 to 5.53 points of WER: see the entry on
-sharing word prefixes. The algorithm is verified against an exhaustive
-enumeration in both semirings.
+decoding gap. **`--determinise-lg` runs it on the real graph now**, which
+mini-librispeech's recipe does by default, and it is worth 1.30 to 5.53 points
+of WER: see the entry on sharing word prefixes. The algorithm is verified
+against an exhaustive enumeration in both semirings.
 Four things in `src/fstext/determinize-star-inl.h` decide the answer and
 none is guessable from the shell. They are recorded because reading them
 is what made this tractable, after a first design that got two of the
@@ -5020,8 +5025,8 @@ comparison that has already taken most of it, and loses.
 **The conclusion below is wrong, and it is kept because of how.** It judged
 determinisation by its speed, on a model at 68% WER. On the models trained
 since, sharing word prefixes is worth 1.30 to 5.53 points, because the
-default graph loses the right path to `max_active`. The 1.21 points our graph
-won by here did not carry over to better models.
+undeterminised graph loses the right path to `max_active`. The 1.21 points our
+graph won by here did not carry over to better models.
 **So wiring `DeterminizeStar` in is discharged rather than shelved.**
 The module, its oracle and the scaling probe all stay -- the algorithm
 is correct, it was read off the source properly and the record of that
