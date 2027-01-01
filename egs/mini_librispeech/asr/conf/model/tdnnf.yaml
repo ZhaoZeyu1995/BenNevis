@@ -6,7 +6,7 @@
 # second, plus an optional blank between phones that Kaldi has not got. Its
 # output rate is a third of the input's, 30ms a frame.
 #
-# Measured once, trained that way: 21.22% with `--determinise_lg true` and
+# Measured once, trained that way: 21.25% with `--determinise_lg true` and
 # 26.75% without. Kaldi's recipe scores 7.43%. See CLAUDE.md.
 module: BenNevis.models.tdnnf
 name: TdnnfModel

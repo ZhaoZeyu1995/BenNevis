@@ -59,7 +59,7 @@ closure_beams="default"
 acoustic_scales="default"
 # How stage 10's graph and search are set up. `determinise_lg` shares the
 # prefixes words have in common, so that they stop competing for the places
-# `max_active` allows. It takes this recipe's model from 25.49% to 24.69%, and
+# `max_active` allows. It takes this recipe's model from 25.49% to 24.68%, and
 # the ledger was measured with it, so changing it means re-anchoring. An empty
 # `max_active` takes `decode_k2.py`'s default.
 determinise_lg=true

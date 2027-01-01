@@ -666,7 +666,7 @@ class TestMiniLibrispeech:
 
     def test_every_reading_is_on_the_recipes_own_decoding_graph(self, ledger):
         """
-        The two decoding graphs score one checkpoint 0.74 to 0.93 points
+        The two decoding graphs score one checkpoint 0.67 to 0.88 points
         apart, so readings on both would make `spread` measure the graph.
         """
         import re
