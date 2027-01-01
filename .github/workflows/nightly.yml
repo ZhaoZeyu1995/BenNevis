@@ -116,7 +116,8 @@ on:
         default: ""
       determinise_lg:
         description: >-
-          "true" to share word prefixes in stage 10's decoding graph.
+          Whether words share their prefixes in stage 10's decoding graph,
+          "true" or "false". Empty takes the recipe's default, "true".
           Read by egs/mini_librispeech/asr alone.
         required: false
         default: ""
@@ -1480,7 +1481,12 @@ jobs:
           # this was first written into the argument list.
           topo="${TOPOS%% *}"
           topo="${topo:-ctc}"
-          echo "comparing the ${topo} graphs"
+          # The graph stage 10 decoded with, so the gate tests what ships.
+          determinise=""
+          if [ "${DETERMINISE_LG:-true}" = "true" ]; then
+            determinise="--determinise-lg"
+          fi
+          echo "comparing the ${topo} graphs ${determinise}"
           docker run --rm \
             -v "$PWD:/workspace" \
             -w /workspace \
@@ -1494,7 +1500,7 @@ jobs:
               --arpa "data/local/lm/lm_${LM:-tgmed}.arpa.gz" \
               --topo "${topo}" \
               --sil-prob 0.5 \
-              --position-dependent-phones \
+              --position-dependent-phones ${determinise} \
             2>&1 | tee artefacts/graph-comparison.log
 
       - name: Upload the Kaldi reference

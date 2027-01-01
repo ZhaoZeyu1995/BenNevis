@@ -664,6 +664,19 @@ class TestMiniLibrispeech:
                 f"configuration the recipe does not produce"
             )
 
+    def test_every_reading_is_on_the_recipes_own_decoding_graph(self, ledger):
+        """
+        The two decoding graphs score one checkpoint 0.67 to 0.88 points
+        apart, so readings on both would make `spread` measure the graph.
+        """
+        import re
+
+        recipe = REPO_ROOT / "egs" / "mini_librispeech" / "asr" / "run.sh"
+        text = recipe.read_text(encoding="utf-8")
+        declared = re.search(r"^determinise_lg=(true|false)$", text, re.M).group(1)
+        for run in [ledger["measured"], *ledger["other_runs"]]:
+            assert run["determinise_lg"] is (declared == "true"), run["run"]
+
     def test_the_anchor_was_measured_at_the_recipes_own_training_settings(self, ledger):
         """
         The grammar's coupling, extended to what the recipe *trains*

@@ -6,31 +6,39 @@ and nothing about what it says: the same words at the same cost, with one
 arc where several words begin with the same phone.
 """
 
+import itertools
+
 import pytest
 
 torch = pytest.importorskip("torch")
 k2 = pytest.importorskip("k2")
 
-from BenNevis.decode.graph import compose_lg, load_openfst_text  # noqa: E402
+from BenNevis.decode.graph import (  # noqa: E402
+    LabelProbe,
+    compose_lg,
+    load_openfst_text,
+)
 from BenNevis.decode.viterbi import SearchGraph, ViterbiDecoder  # noqa: E402
 from BenNevis.lm import build_fst_text, read_arpa  # noqa: E402
 from BenNevis.lm.lexicon import build_disambig_fst_text  # noqa: E402
 
 pytestmark = pytest.mark.k2
 
-#: Three words sharing a prefix, a homophone, and a word that is itself a
-#: prefix of another: everything the disambiguation symbols are for.
+#: Three words sharing a prefix, two homophones of one of them, and a word that
+#: is itself a prefix of another: everything the disambiguation symbols are for.
+#: The grammar has no bigram for `KAT` or `CATT`, so both lead to one state.
 LEXICON = [
     ("SIL", ("SIL",)),
     ("CAT", ("K", "AE", "T")),
     ("KAT", ("K", "AE", "T")),
+    ("CATT", ("K", "AE", "T")),
     ("CAB", ("K", "AE", "B")),
     ("CATS", ("K", "AE", "T", "S")),
     ("AT", ("AE", "T")),
 ]
 
 ARPA = """\\data\\
-ngram 1=7
+ngram 1=8
 ngram 2=4
 
 \\1-grams:
@@ -38,6 +46,7 @@ ngram 2=4
 -0.9 </s>
 -0.7 CAT -0.2
 -1.1 KAT
+-1.3 CATT
 -0.8 CAB -0.4
 -0.9 CATS
 -1.0 AT
@@ -51,8 +60,9 @@ ngram 2=4
 \\end\\
 """
 
-PHONES = ["<eps>", "SIL", "K", "AE", "T", "B", "S", "#0", "#1", "#2", "#3"]
-WORDS = ["<eps>", "SIL", "CAT", "KAT", "CAB", "CATS", "AT", "#0", "<s>", "</s>"]
+PHONES = ["<eps>", "SIL", "K", "AE", "T", "B", "S", "#0", "#1", "#2", "#3", "#4"]
+SPOKEN = ["CAT", "KAT", "CATT", "CAB", "CATS", "AT"]
+WORDS = ["<eps>", "SIL", *SPOKEN, "#0", "<s>", "</s>"]
 
 
 @pytest.fixture(scope="module")
@@ -84,12 +94,12 @@ def arcs_beginning(graph, phone):
 
 def test_words_with_one_prefix_share_its_arc(graphs):
     """
-    Four words begin with `K`, and `CAT` can also follow `<s>` without
-    backing off. So the plain graph offers five `K` arcs at the start and
+    Five words begin with `K`, and `CAT` can also follow `<s>` without
+    backing off. So the plain graph offers six `K` arcs at the start and
     the determinised one two: its own, and the one behind the back-off.
     """
     plain, shared = graphs
-    assert arcs_beginning(plain, "K") == 5
+    assert arcs_beginning(plain, "K") == 6
     assert arcs_beginning(shared, "K") == 2
 
 
@@ -98,6 +108,20 @@ def test_no_disambiguation_symbol_or_epsilon_survives(graphs):
     labels = shared.labels
     assert int((labels >= PHONES.index("#0")).sum()) == 0
     assert int((labels == 0).sum()) == 0
+
+
+def test_every_word_sequence_keeps_its_cost(graphs):
+    """
+    Including the dearer of two homophones. A decode's best path never needs
+    it, so only this test and rescoring notice when it is missing.
+    """
+    plain, shared = (LabelProbe(k2.invert(graph), epsilon=0) for graph in graphs)
+    for length in (1, 2, 3):
+        for sentence in itertools.product(SPOKEN, repeat=length):
+            ids = [WORDS.index(word) for word in sentence]
+            wanted = plain.weight(ids)
+            assert wanted is not None
+            assert shared.weight(ids) == pytest.approx(wanted, abs=1e-4), sentence
 
 
 def test_every_decode_is_unchanged(graphs):

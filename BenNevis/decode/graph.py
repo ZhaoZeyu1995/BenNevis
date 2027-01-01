@@ -110,6 +110,65 @@ def load_openfst_text(text: str, acceptor: bool = False) -> k2.Fsa:
     return k2.arc_sort(k2.Fsa.from_openfst("\n".join(lines) + "\n", acceptor=acceptor))
 
 
+def _words_onto_phones(graph: k2.Fsa) -> k2.Fsa:
+    """
+    Move each word off an epsilon arc and onto the phone arcs before it.
+
+    In a determinised graph a homophone is told apart only by its
+    disambiguation symbol, so that arc carries the word. Once the symbol is
+    an epsilon, `k2.remove_epsilon` keeps the cheapest of the epsilon arcs
+    between two states and drops the rest, whatever word they carry. Two
+    homophones the grammar treats alike would then become one, and
+    rescoring could never choose the other.
+
+    Arguments
+    ---------
+    graph: k2.Fsa
+        The determinised graph, its disambiguation symbols already epsilons,
+        with a ragged `aux_labels`.
+
+    Returns
+    -------
+    k2.Fsa
+        The same function, with no word on an epsilon arc.
+    """
+    arcs = graph.arcs.values()
+    source, target, label = arcs[:, 0].long(), arcs[:, 1].long(), arcs[:, 2]
+    scores = graph.scores.detach()
+    splits = graph.aux_labels.shape.row_splits(1).long()
+    has_word = splits[1:] > splits[:-1]
+
+    moving = (label == 0) & has_word
+    # `arcs` are grouped by state, so each state's moving arcs are one run.
+    words = moving.nonzero(as_tuple=True)[0]
+    per_state = torch.bincount(source[words], minlength=graph.shape[0])
+    first = torch.cumsum(per_state, 0) - per_state
+
+    before = (per_state[target] > 0).nonzero(as_tuple=True)[0]
+    if per_state[0] or (label[before] == 0).any() or has_word[before].any():
+        raise ValueError(
+            "a word on an epsilon arc has no plain phone arc before it to "
+            "move onto; is this a determinised LG?"
+        )
+    copies = per_state[target[before]]
+    phone = torch.repeat_interleave(before, copies)
+    offset = torch.arange(len(phone)) - torch.repeat_interleave(
+        torch.cumsum(copies, 0) - copies, copies
+    )
+    word = words[first[target[phone]] + offset]
+
+    kept = (~moving).nonzero(as_tuple=True)[0]
+    start = torch.cat([source[kept], source[phone]])
+    end = torch.cat([target[kept], target[word]])
+    labels = torch.cat([label[kept], label[phone]])
+    costs = torch.cat([scores[kept], scores[phone] + scores[word]])
+    origin = torch.cat([kept, word])
+    order = torch.argsort(start, stable=True)
+    columns = [start.int(), end.int(), labels.int(), costs.float().view(torch.int32)]
+    aux_labels, _ = graph.aux_labels.index(origin[order].int(), axis=0)
+    return k2.Fsa(torch.stack(columns, dim=1)[order], aux_labels=aux_labels)
+
+
 def compose_lg(
     lexicon: k2.Fsa,
     grammar: k2.Fsa,
@@ -237,6 +296,10 @@ def compose_lg(
     labels = composed.labels.clone()
     labels[labels >= first_disambig] = 0
     composed.labels = labels
+
+    if determinise:
+        composed = _words_onto_phones(composed)
+        logging.info("%d arcs with every word on a phone", composed.num_arcs)
 
     composed = k2.remove_epsilon(composed)
     composed = k2.connect(composed)

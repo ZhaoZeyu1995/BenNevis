@@ -339,6 +339,11 @@ def main() -> int:
         "wrong builds a lexicon that is wrong rather than broken",
     )
     parser.add_argument(
+        "--determinise-lg",
+        action="store_true",
+        help="build our graphs as `decode_k2.py --determinise-lg` does",
+    )
+    parser.add_argument(
         "--fstprint",
         default=None,
         help="the fstprint executable; found the way capture.py finds it "
@@ -458,7 +463,9 @@ def main() -> int:
     grammar = load_openfst_text(build_fst_text(read_arpa(arpa_path), words))
     say("built our G", started)
     started = time.time()
-    our_lg = compose_lg(lexicon_fsa, grammar, first_disambig)
+    our_lg = compose_lg(
+        lexicon_fsa, grammar, first_disambig, determinise=args.determinise_lg
+    )
     say("built our LG", started)
     size("our LG", our_lg)
 
@@ -497,6 +504,7 @@ def main() -> int:
             args.topo,
             sil_prob=args.sil_prob,
             position_dependent_phones=args.position_dependent_phones,
+            determinise_lg=args.determinise_lg,
         )
         say("built our TLG", started)
         size("our TLG", our_tlg)
