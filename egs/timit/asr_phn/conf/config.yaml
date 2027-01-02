@@ -5,3 +5,8 @@ defaults:
   - opts: default
   - trainer: default
   - logger: default
+
+# Decides the initial weights, the dropout and the sampler's shuffling. Give
+# repeats of one configuration different seeds, or they start from the same
+# weights and may understate how much its WER varies.
+seed: 1368
