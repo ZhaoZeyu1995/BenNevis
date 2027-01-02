@@ -337,6 +337,7 @@ def build_graph(
     from BenNevis.lm import build_fst_text, read_arpa
     from BenNevis.lm.lexicon import build_disambig_fst_text, read_lexicon
     from BenNevis.topos import build as topo_build
+    from BenNevis.topos import context as topo_context
     from BenNevis.topos import spec as topo_spec
 
     lang_dir = Path(lang_dir)
@@ -470,12 +471,13 @@ def build_graph(
         out_phone_list = phone_list
 
     topology_fsa = load_openfst_text(
-        topo_build.build_openfst_int_text(
+        topo_context.build_k2_text(
             loaded,
             variant,
             out_phone_list,
             isymbols=tokens,
             osymbols=osymbols,
+            context=topo_context.load_context(lang_dir / "k2"),
         )
     )
     logging.info(

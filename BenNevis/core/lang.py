@@ -27,6 +27,7 @@ Usually the `k2` directory contains the following files:
     - k2/tokens.txt
     - k2/T.fst
     - k2/topo.yaml
+    - k2/context.json (only where tokens depend on the phone before)
     - k2/L_inv.pt
 The `L_inv.pt` file is created after loading `L.fst` and is used to
 calculate loss values with k2.
@@ -56,6 +57,7 @@ import k2
 import torch
 
 from BenNevis.topos import build as topo_build
+from BenNevis.topos import context as topo_context
 from BenNevis.topos import spec as topo_spec
 from BenNevis.utils.data import read_dict, read_keys
 
@@ -243,12 +245,13 @@ class Lang(object):
         logging.info(f"Building topo from {spec_path}")
         topology = topo_spec.load_spec(Path(spec_path))
         k2_dir = Path(self._lang_dir) / "k2"
-        openfst_txt = topo_build.build_openfst_int_text(
+        openfst_txt = topo_context.build_k2_text(
             topology,
             "k2",
             topo_build.read_phone_table(k2_dir / "phones.txt"),
             isymbols=topo_build.read_symbol_table(k2_dir / "tokens.txt"),
             osymbols=topo_build.read_symbol_table(k2_dir / "phones.txt"),
+            context=topo_context.load_context(k2_dir),
         )
         topo = k2.Fsa.from_openfst(openfst_txt, acceptor=False)
         logging.info(

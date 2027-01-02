@@ -274,6 +274,11 @@ full_data=false
 # Train with MMI: the denominator is the topology composed with a phone
 # trigram of the training transcripts, which stage 3 writes.
 mmi=false
+# Give a phone different tokens after different phones. Stage 3 ties the
+# pairs by how often each occurs in the training transcripts, so a network
+# trained with this needs it again to decode. Kaldi's own decoder is skipped:
+# its graph has one token set for each phone.
+context_dependent=false
 ngpu=1
 topos="ctc"
 
@@ -391,6 +396,16 @@ if [ "${kaldi_graph}" = "true" ] && [ "${kaldi_decode}" != "true" ]; then
     exit 1
 fi
 
+# Kaldi's decoder, which has no graph for context-dependent tokens.
+kaldi_search=${kaldi_decode}
+if [ "${context_dependent}" = "true" ]; then
+    if [ "${kaldi_graph}" = "true" ]; then
+        echo "$0: --kaldi_graph true cannot decode context-dependent tokens" >&2
+        exit 1
+    fi
+    kaldi_search=false
+fi
+
 # The training directory stage 5 reads, which is the perturbed copy when
 # there is one. Derived here rather than written out at each use, so that
 # a stage cannot be converted to the perturbed data while another is left
@@ -480,10 +495,16 @@ fi
 
 if want_stage 3; then
     echo "$0: stage 3: topologies"
+    context_opts=""
+    if [ "${context_dependent}" = "true" ]; then
+        # The unperturbed text, so that the tying is the same with or
+        # without `speed_perturb`.
+        context_opts="--context-text data/${train_set}/text"
+    fi
     for topo in ${topos}; do
         run/prepare_topo.sh \
             --lexicon data/local/dict_nosp/lexicon.txt --sil-prob 0.5 --position-dependent-phones true \
-            --compile-fsts ${compile_fsts} \
+            --compile-fsts ${compile_fsts} ${context_opts} \
             --topo ${topo} ${lang} data/lang_${topo} || exit 1;
         if [ "${mmi}" = "true" ]; then
             # The two settings are the lexicon's, as above.
@@ -628,7 +649,7 @@ fi
 
 if want_stage 7; then
     echo "$0: stage 7: decode"
-    if [ "${kaldi_decode}" != "true" ]; then
+    if [ "${kaldi_search}" != "true" ]; then
         echo "$0: stage 7 is Kaldi's decode_faster and is off; pass"
         echo "$0: --kaldi_decode true to run it. Stage 10 is ours."
     else
@@ -672,7 +693,7 @@ fi
 
 if want_stage 9; then
     echo "$0: stage 9: align against the decoding output"
-    if [ "${kaldi_decode}" != "true" ]; then
+    if [ "${kaldi_search}" != "true" ]; then
         echo "$0: stage 9 aligns Kaldi's decode, which is off. Ours is"
         echo "$0: aligned by stage 10, where the hypothesis exists."
     else

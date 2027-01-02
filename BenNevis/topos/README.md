@@ -99,3 +99,13 @@ text directly, shared their logic by copy and paste, and had to be registered
 in `prepare_topo.sh` by hand along with an `awk` pipeline to derive the token
 inventory. The specs reproduce every one of those scripts' output byte for
 byte; `tests/golden/topos/` holds the recorded output and is what pins that.
+
+## Context-dependent tokens
+
+`prepare_topo.sh --context-text <training text>` makes the `k2` variant's
+tokens biphones, tied by how often each occurs in that text. It gives the
+topology a hub for each left phone, writes the tying to `k2/context.json` and
+the units' tokens to `k2/tokens.txt`, and leaves everything that composes with
+the topology as it is. It needs phones that are entered from the hub and left
+to it, so `mmictc` and its like can take it and `ctc` cannot. See
+[`context.py`](context.py).

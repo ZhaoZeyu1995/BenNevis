@@ -137,6 +137,11 @@ def compare(ours: Path, theirs: Path, tables: Sequence[str] = TABLES) -> List[st
         which is this project's most-repeated defect.
     """
     problems = []
+    if (ours / "k2" / "context.json").is_file():
+        # Stage 4 builds no context-dependent tokens, so there is no second
+        # copy of this table to compare. Every other one is still the same.
+        print("k2/tokens.txt: not compared, our tokens depend on the context")
+        tables = [name for name in tables if name != "k2/tokens.txt"]
     for name in tables:
         here, there = ours / name, theirs / name
         if not here.is_file():
