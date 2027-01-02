@@ -65,6 +65,24 @@ class TestTying:
         kept = tied(counts, phones)
         assert kept.classes["B_E"] == "B_E"
 
+    def test_word_position_can_be_kept(self):
+        phones = ["SIL", "A0_B", "A1_B", "A0_E", "A1_E", "A1_S", "Z_E"]
+        counts = {
+            ("SIL",): {"A1_B": 50, "A0_B": 3, "A1_S": 4},
+            ("A1_B",): {"A1_E": 30, "A0_E": 25},
+            ("A0_E",): {"A1_B": 40},
+        }
+        context = ctx.tie(counts, phones, ["SIL"], 10, True, "SIL", keep_position=True)
+        assert set(context.units) == {"SIL", "A", "Z"}
+        # Position tells these apart and stress does where both are common.
+        row = context.units["A"]
+        assert (row["A1_B"], row["A1_E"], row["A0_E"]) == ("A1_B", "A1_E", "A0_E")
+        # A rare stress joins one in its own position, and a rare position
+        # joins the phone's commonest variant.
+        assert context.units["SIL"]["A0_B"] == "SIL/A1_B"
+        assert context.units["SIL"]["A1_S"] == "SIL/A1_B"
+        assert row["Z_E"] == "Z_E"
+
     def test_every_phone_has_a_unit_after_every_context(self):
         context = tied({})
         assert set(context.units) == {"SIL", "A", "B"}

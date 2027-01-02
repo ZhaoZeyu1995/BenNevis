@@ -10,7 +10,8 @@ denominator and the decoding graph are composed with it exactly as before.
 Pairs are too many for the data to train a token each, so they are tied:
 
 - A left context is a phone without its stress and word position.
-- A phone keeps its stress, unless that variant of it is rare.
+- A phone keeps its stress, unless that variant of it is rare. It keeps its
+  word position as well where `keep_position` asks for it.
 - A pair seen `min_count` times has a unit of its own. The others share one
   unit for their phone.
 - A silence phone has one unit, whatever is before it.
@@ -84,6 +85,7 @@ def tie(
     min_count: float,
     position_dependent: bool,
     sil_phone: str,
+    keep_position: bool = False,
 ) -> Context:
     """
     Tie the biphones by how often they occur.
@@ -102,6 +104,10 @@ def tie(
         Whether the phones carry `_B`, `_I`, `_E` and `_S`.
     sil_phone: str
         The phone an utterance is taken to start after.
+    keep_position: bool
+        Whether a phone's units differ by its position in the word. A rare
+        stress then joins a commoner one in the same position, and a position
+        that is rare in every stress joins its phone's commonest variant.
 
     Returns
     -------
@@ -110,11 +116,15 @@ def tie(
     if min_count <= 0:
         raise ValueError(f"min_count must be positive, not {min_count}")
 
+    def split(phone: str) -> Tuple[str, str]:
+        found = re.fullmatch("(.+)_([BIES])", phone) if position_dependent else None
+        return (found[1], found[2]) if found else (phone, "")
+
     def variant(phone: str) -> str:
-        return re.sub("_[BIES]$", "", phone) if position_dependent else phone
+        return phone if keep_position else split(phone)[0]
 
     def left(phone: str) -> str:
-        return re.sub(r"(?<=\D)\d$", "", variant(phone))
+        return re.sub(r"(?<=\D)\d$", "", split(phone)[0])
 
     start = left(sil_phone)
     seen: Dict[str, Dict[str, float]] = defaultdict(lambda: defaultdict(float))
@@ -124,16 +134,26 @@ def tie(
             if phone in phones:
                 seen[variant(phone)][before] += count
 
-    # A rare stress joins its phone's commonest one.
-    variants: Dict[str, List[str]] = defaultdict(list)
+    # A rare variant joins its phone's commonest one, in its own position if
+    # the variants there are common enough together.
+    variants: Dict[str, Dict[str, List[str]]] = defaultdict(lambda: defaultdict(list))
     for name in sorted({variant(phone) for phone in phones}):
-        variants[left(name)].append(name)
+        variants[left(name)][split(name)[1]].append(name)
+    total = {
+        name: sum(seen[name].values())
+        for group in variants.values()
+        for names in group.values()
+        for name in names
+    }
     joined = {}
-    for names in variants.values():
-        commonest = max(names, key=lambda name: sum(seen[name].values()))
-        for name in names:
-            rare = sum(seen[name].values()) < min_count
-            joined[name] = commonest if rare else name
+    for group in variants.values():
+        commonest = max(sum(group.values(), []), key=total.__getitem__)
+        for names in group.values():
+            target = max(names, key=total.__getitem__)
+            if sum(total[name] for name in names) < min_count:
+                target = commonest
+            for name in names:
+                joined[name] = target if total[name] < min_count else name
     pooled: Dict[str, Dict[str, float]] = defaultdict(lambda: defaultdict(float))
     for name, target in joined.items():
         for before, count in seen[name].items():

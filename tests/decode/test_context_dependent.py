@@ -60,9 +60,12 @@ TEXT = ["CAT SAT", "TACK CATS", "SAT TACK CAT", "CATS SAT CAT"]
 SETTINGS = ["--sil-prob", "0.5", "--position-dependent-phones", "true"]
 
 
-@pytest.fixture(scope="module")
-def built(tmp_path_factory):
-    """The same corpus prepared without a context and with one."""
+@pytest.fixture(scope="module", params=["false", "true"])
+def built(tmp_path_factory, request):
+    """
+    The same corpus prepared without a context and with one, whose units keep
+    the phone's position in the word or not.
+    """
     root = tmp_path_factory.mktemp("cd")
     source = root / "dict"
     source.mkdir()
@@ -83,7 +86,10 @@ def built(tmp_path_factory):
     dirs = []
     for name, extra in (
         ("plain", []),
-        ("context", ["--context-text", str(root / "text")]),
+        (
+            "context",
+            ["--context-text", str(root / "text"), "--context-position", request.param],
+        ),
     ):
         out = root / name
         args = ["--topo", "mmictc", "--lexicon", str(source / "lexicon.txt")]
@@ -123,7 +129,8 @@ def scores(built, frames=14, batch=3, seed=0):
 
 def test_there_are_biphones(built):
     tokens = tokens_of(built[2])
-    assert {"K/AE1_0", "S/AE1_1"} <= set(tokens)
+    wanted = [{"K/AE1_0", "S/AE1_1"}, {"K/AE1_I_0", "S/AE1_I_1"}]
+    assert [names <= set(tokens) for names in wanted].count(True) == 1
     assert Lang(str(built[2])).num_nn_output == len(tokens)
 
 

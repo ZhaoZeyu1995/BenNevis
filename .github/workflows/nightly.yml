@@ -129,6 +129,14 @@ on:
           egs/mini_librispeech/asr alone.
         required: false
         default: ""
+      context_position:
+        description: >-
+          Whether those tokens also depend on the phone's position in the
+          word, "true" or "false", as the checkpoint was trained. Empty takes
+          the recipe's default, "false". Read by egs/mini_librispeech/asr
+          alone.
+        required: false
+        default: ""
       max_active:
         description: >-
           How many tokens stage 10's search keeps a frame. Empty takes the
@@ -280,6 +288,7 @@ env:
   DETERMINISE_LG: ${{ github.event.inputs.determinise_lg || '' }}
   MAX_ACTIVE: ${{ github.event.inputs.max_active || '' }}
   CONTEXT_DEPENDENT: ${{ github.event.inputs.context_dependent || '' }}
+  CONTEXT_POSITION: ${{ github.event.inputs.context_position || '' }}
   LM: ${{ github.event.inputs.lm || '' }}
   # Beside LM for the reason the comment below gives, and separate from
   # it because the two grammars are different objects: LM is what the
@@ -1097,6 +1106,9 @@ jobs:
               fi
               if [ -n "${CONTEXT_DEPENDENT}" ]; then
                 opts+=(--context_dependent "${CONTEXT_DEPENDENT}")
+              fi
+              if [ -n "${CONTEXT_POSITION}" ]; then
+                opts+=(--context_position "${CONTEXT_POSITION}")
               fi
               if [ -n "${MAX_ACTIVE}" ]; then
                 opts+=(--max_active "${MAX_ACTIVE}")

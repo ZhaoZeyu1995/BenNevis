@@ -124,6 +124,13 @@ def parse(argv: Optional[List[str]] = None) -> argparse.Namespace:
         default=50.0,
         help="how often a biphone must occur to have tokens of its own",
     )
+    parser.add_argument(
+        "--context-position",
+        choices=BOOLEANS,
+        default="false",
+        help="whether the biphones also differ by the phone's position in the "
+        "word. It has to match what the network was trained with",
+    )
     return parser.parse_args(argv)
 
 
@@ -244,6 +251,7 @@ def write_context(args: argparse.Namespace, des: Path) -> None:
         args.context_min_count,
         position_dependent,
         sil_phone,
+        keep_position=args.context_position == "true",
     )
     context.write(des / "k2" / topo_context.CONTEXT_FILE)
     tokens = topo_context.context_tokens(topology, context)
