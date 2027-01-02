@@ -158,3 +158,8 @@ amp: true
 # The intermediate losses' share of the training loss. Does nothing while
 # the model's `inter_layers` is empty, as it is by default.
 inter_weight: 0.5
+
+# Start each training utterance at a random one of this many frames. 1 is off.
+# Kaldi's chain recipes train on every phase their subsampling allows, which
+# here is 3 for `tdnnf` and 2 for the conformers. Not measured yet.
+frame_phases: 1

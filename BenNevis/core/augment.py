@@ -42,6 +42,11 @@ Classes
 SpecAugment
     Frequency and time masking of a padded feature batch.
 
+Functions
+---------
+shift_phase
+    Start each utterance at a random frame, for a model that subsamples.
+
 Authors:
     * Zeyu Zhao (The University of Edinburgh) 2026
 """
@@ -53,7 +58,45 @@ from typing import Optional
 import torch
 from torch import nn
 
-__all__ = ["SpecAugment"]
+__all__ = ["SpecAugment", "shift_phase"]
+
+
+def shift_phase(
+    features: torch.Tensor, lengths: torch.Tensor, phases: int
+) -> torch.Tensor:
+    """
+    Start each utterance at a random one of its first `phases` frames.
+
+    A model that subsamples by `n` only ever sees one of the `n` ways its
+    frames can line up with an utterance. Kaldi's chain recipes train on all
+    of them, a shifted copy of the data for each. Here it is drawn again every
+    time an utterance is seen, so an epoch is no longer than it was.
+
+    The last frame is repeated to keep the length. Dropping frames instead
+    could leave an utterance too short for its transcript, and its loss
+    infinite.
+
+    Arguments
+    ---------
+    features: torch.Tensor
+        `(batch, frames, channels)`, padded.
+    lengths: torch.Tensor
+        `(batch,)` valid frame counts.
+    phases: int
+        How many starts to draw from, normally the model's subsampling
+        factor.
+
+    Returns
+    -------
+    torch.Tensor
+        A new tensor of the same shape. The padding is unchanged.
+    """
+    batch, frames, channels = features.shape
+    last = lengths.to(features.device).long().clamp(min=1).unsqueeze(1) - 1
+    shift = torch.randint(0, phases, (batch, 1), device=features.device)
+    index = torch.arange(frames, device=features.device).unsqueeze(0)
+    source = torch.where(index <= last, torch.minimum(index + shift, last), index)
+    return features.gather(1, source.unsqueeze(2).expand(-1, -1, channels))
 
 
 class SpecAugment(nn.Module):
