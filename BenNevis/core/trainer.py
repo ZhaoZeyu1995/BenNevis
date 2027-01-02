@@ -83,6 +83,9 @@ class Trainer:
         The share of the training loss given to the mean of a model's
         intermediate losses. Used only by a model that returns intermediate
         predictions, which `ConformerModel` does with `inter_layers`.
+    frame_phases: int
+        Start each training utterance at a random one of this many frames,
+        default 1 for the first. See `BenNevis.core.augment.shift_phase`.
     warmup_steps: Optional[int]
         Raise the learning rate linearly from zero to the configured one
         over this many **optimiser updates**, default None for no
@@ -104,6 +107,7 @@ class Trainer:
         warmup_steps: Optional[int] = None,
         amp: bool = False,
         inter_weight: float = 0.5,
+        frame_phases: int = 1,
         loss_func: Optional["GraphLoss"] = None,
         spec_augment: Optional[Dict[str, Any]] = None,
         exp_dir: Optional[str] = None,
@@ -170,6 +174,9 @@ class Trainer:
         if not 0.0 <= inter_weight < 1.0:
             raise ValueError(f"inter_weight must be in [0, 1), got {inter_weight}")
         self.inter_weight = inter_weight
+        if frame_phases < 1:
+            raise ValueError(f"frame_phases must be at least 1, got {frame_phases}")
+        self.frame_phases = frame_phases
         # SpecAugment, built from the configuration rather than passed in
         # already constructed, so that `conf/trainer/*.yaml` is the only
         # place it is described. None means off, which is what every
@@ -565,6 +572,10 @@ class Trainer:
         #
         # Only on features. For `Wav2Vec2Model` the input is a waveform,
         # where masking mel channels is meaningless.
+        if self.frame_phases > 1 and self.model.training and "feats" in batch:
+            from BenNevis.core.augment import shift_phase
+
+            inputs = shift_phase(inputs, input_lens, self.frame_phases)
         if self.spec_augment is not None and "feats" in batch:
             inputs = self.spec_augment(inputs, input_lens)
 
