@@ -24,6 +24,71 @@ from BenNevis.utils.platform import graph_loss_device
 DEN_CACHE_LIMIT = 8
 
 
+def compose_den_lm(topo: k2.Fsa, den_lm: str) -> k2.Fsa:
+    """
+    A topology composed with a phone n-gram, arc-sorted, on the CPU.
+
+    Arguments
+    ---------
+    topo: k2.Fsa
+        The topology, from `Lang`.
+    den_lm: str
+        The n-gram, as `python3 -m BenNevis.lm phone-lm` writes it.
+
+    Returns
+    -------
+    k2.Fsa
+        An acceptor over tokens, weighted by the n-gram.
+    """
+    text = Path(den_lm).read_text(encoding="utf-8")
+    phone_lm = k2.Fsa.from_openfst(text, acceptor=True)
+    graph = k2.compose(
+        k2.arc_sort(topo).to("cpu"),
+        k2.arc_sort(k2.add_epsilon_self_loops(phone_lm)),
+        treat_epsilons_specially=False,
+    )
+    graph = k2.arc_sort(k2.connect(graph))
+    if graph.num_arcs == 0:
+        raise ValueError(f"{den_lm} and the topology share no path")
+    # The phones are not read again, and would be copied for every arc of
+    # every denominator lattice.
+    del graph.aux_labels
+    logging.info(
+        f"Denominator: {graph.shape[0]} states and {graph.num_arcs} arcs, "
+        f"with {den_lm}"
+    )
+    return graph
+
+
+def untrained_tokens(topo: k2.Fsa, den_lm: str, num_tokens: int) -> torch.Tensor:
+    """
+    The tokens that MMI training with `den_lm` says nothing about.
+
+    The n-gram holds only the phones of the training text. A token of any
+    other phone is in neither the numerator nor the denominator, so
+    probability put there is never penalised. The decoding graph does allow
+    those tokens, so they have to be blocked before decoding.
+
+    Arguments
+    ---------
+    topo: k2.Fsa
+        The topology, from `Lang`.
+    den_lm: str
+        The n-gram the model was trained with.
+    num_tokens: int
+        The network's output size.
+
+    Returns
+    -------
+    torch.Tensor
+        Their indices, in ascending order.
+    """
+    labels = compose_den_lm(topo, den_lm).labels
+    untrained = torch.ones(num_tokens, dtype=torch.bool)
+    untrained[labels[labels >= 0].long()] = False
+    return untrained.nonzero(as_tuple=True)[0]
+
+
 class GraphLoss(torch.nn.Module):
     """
     Graph Loss computation in k2.
@@ -181,7 +246,7 @@ class GraphLoss(torch.nn.Module):
             return self.compute(graph, dense_fsa_vec, target_lengths)
         exact = self._exact_den.get(str(device))
         if exact is None:
-            graph = self._compose_den_lm(k2.arc_sort(self.lang.topo).to("cpu"))
+            graph = compose_den_lm(self.lang.topo, self.den_lm)
             exact = DenominatorGraph(
                 graph.arcs.values()[:, :3], graph.scores, graph.shape[0]
             ).to(device)
@@ -376,36 +441,3 @@ class GraphLoss(torch.nn.Module):
         if len(self._den_cache) < DEN_CACHE_LIMIT:
             self._den_cache[key] = den_decoding_graph
         return den_decoding_graph
-
-    def _compose_den_lm(self, topo: k2.Fsa) -> k2.Fsa:
-        """
-        The topology composed with the phone n-gram, arc-sorted.
-
-        Arguments
-        ---------
-        topo: k2.Fsa
-            The arc-sorted topology, on the CPU.
-
-        Returns
-        -------
-        k2.Fsa
-            An acceptor over tokens, weighted by the n-gram.
-        """
-        text = Path(self.den_lm).read_text(encoding="utf-8")
-        phone_lm = k2.Fsa.from_openfst(text, acceptor=True)
-        graph = k2.compose(
-            topo,
-            k2.arc_sort(k2.add_epsilon_self_loops(phone_lm)),
-            treat_epsilons_specially=False,
-        )
-        graph = k2.arc_sort(k2.connect(graph))
-        if graph.num_arcs == 0:
-            raise ValueError(f"{self.den_lm} and the topology share no path")
-        # The phones are not read again, and would be copied for every arc of
-        # every denominator lattice.
-        del graph.aux_labels
-        logging.info(
-            f"Denominator: {graph.shape[0]} states and {graph.num_arcs} arcs, "
-            f"with {self.den_lm}"
-        )
-        return graph

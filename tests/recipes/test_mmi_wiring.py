@@ -52,9 +52,13 @@ def test_it_is_off_by_default():
     assert re.search(r"^mmi=false$", RECIPE.read_text(encoding="utf-8"), re.M)
 
 
-def test_without_it_no_phone_lm_is_built_or_used(tmp_path):
+def test_without_it_the_phone_lm_is_built_but_not_trained_with(tmp_path):
+    """Prediction reads it for an MMI checkpoint trained elsewhere."""
     lines = calls(tmp_path, "false", "ctc 2state")
-    assert not any("den_lm" in line or "phone-lm" in line for line in lines)
+    assert not any("den_lm" in line for line in lines)
+    for topo in ("ctc", "2state"):
+        lm = tmp_path / f"data/lang_{topo}/k2/phone_lm.txt"
+        assert lm.read_text() == "an-lm\n"
 
 
 def test_each_topology_trains_against_the_lm_stage_3_wrote(tmp_path):

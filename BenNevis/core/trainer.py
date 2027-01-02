@@ -37,6 +37,10 @@ if TYPE_CHECKING:
     # requirement just to import this module.
     from BenNevis.core.losses import GraphLoss
 
+#: The log probability of a token that must not be decoded. Finite, because
+#: a search that subtracts costs cannot take an infinity.
+BLOCKED_LOG_PROB = -1000.0
+
 
 class Trainer:
     """
@@ -158,6 +162,8 @@ class Trainer:
         # afterwards, so this changes no run's behaviour.
         self.epoch = 0
         self.step = 0
+        # Set by `predict`, for a model with tokens it must not emit.
+        self.blocked_tokens = None
         # Captured before training touches anything, because the warmup
         # scales *these* rather than whatever the rate happens to be when
         # it runs -- reading the live rate would compound the scale every
@@ -890,6 +896,9 @@ class Trainer:
         with torch.inference_mode():
             outputs = self.model(inputs, input_lens)
         log_probs, log_prob_lens = outputs[0], outputs[1]
+        if self.blocked_tokens is not None:
+            index = self.blocked_tokens.to(log_probs.device)
+            log_probs = log_probs.index_fill(-1, index, BLOCKED_LOG_PROB)
         return {
             "log_probs": log_probs.cpu().detach().numpy(),
             "log_prob_lens": log_prob_lens.cpu().detach().numpy(),
@@ -1411,6 +1420,7 @@ class Trainer:
         predict_dl: DataLoader,
         output_dir: str = None,
         checkpoint: str = None,
+        blocked_tokens: Optional[torch.Tensor] = None,
     ) -> None:
         """
         Perform prediction on the given DataLoader on each device (GPU).
@@ -1429,8 +1439,12 @@ class Trainer:
             The directory to save the predictions.
         checkpoint: str
             The path to the checkpoint to load.
+        blocked_tokens: Optional[torch.Tensor]
+            Indices of tokens to write as `BLOCKED_LOG_PROB` whatever the
+            model says. See `BenNevis.core.losses.untrained_tokens`.
         """
         self.predict_dl = predict_dl
+        self.blocked_tokens = blocked_tokens
         assert isinstance(
             self.predict_dl.sampler, DistributedSampler
         ), f"RANK {self.gpu_id}: Unsupported sampler for prediction. \

@@ -36,10 +36,17 @@ def run(tmp_path: Path, *options: str):
     for name in ("parse_options.sh", "stage.sh"):
         source = REPO_ROOT / "BenNevis/run" / name
         (tmp_path / "run" / name).write_text(source.read_text(encoding="utf-8"))
+    # What `prepare_topo.sh` would have made, and the phone n-gram's builder.
+    (tmp_path / "data/lang_mmictc/k2").mkdir(parents=True)
+    (tmp_path / "bin").mkdir()
+    python = tmp_path / "bin/python3"
+    python.write_text("#!/bin/bash\n")
+    python.chmod(0o755)
     wanted = ["--stage", "3", "--stop_stage", "9", "--skip_stages", "4 5 6 8"]
     done = subprocess.run(
         ["bash", "run.sh", *wanted, "--topos", "mmictc", *options],
         cwd=tmp_path,
+        env={**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"},
         capture_output=True,
         text=True,
     )

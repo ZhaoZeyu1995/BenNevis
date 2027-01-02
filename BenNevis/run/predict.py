@@ -32,6 +32,7 @@ Authors:
 import argparse
 import logging
 import os
+from typing import Optional
 
 import torch
 import torch.distributed as dist
@@ -39,6 +40,7 @@ from omegaconf import OmegaConf
 from torch.utils.data.distributed import DistributedSampler
 
 from BenNevis.core.dataset import CollateFunc, Dataset
+from BenNevis.core.lang import Lang
 from BenNevis.core.trainer import Trainer
 from BenNevis.utils.misc import dynamic_import
 from BenNevis.utils.platform import (
@@ -46,6 +48,41 @@ from BenNevis.utils.platform import (
     resolve_device,
     resolve_dist_backend,
 )
+
+
+def blocked_tokens(conf, lang_dir: str) -> Optional[torch.Tensor]:
+    """
+    The tokens an MMI model was never trained on, or None for any other model.
+
+    Arguments
+    ---------
+    conf: DictConfig
+        The checkpoint's configuration.
+    lang_dir: str
+        The language directory, whose `k2/phone_lm.txt` stands for the
+        training machine's.
+
+    Returns
+    -------
+    Optional[torch.Tensor]
+        Indices into the network's output.
+    """
+    if OmegaConf.select(conf, "loss.kwargs.den_lm") is None:
+        return None
+    phone_lm = os.path.join(lang_dir, "k2", "phone_lm.txt")
+    if not os.path.exists(phone_lm):
+        raise FileNotFoundError(
+            f"{phone_lm} is missing. The checkpoint was trained with MMI, and "
+            "without that file the tokens it was never trained on cannot be "
+            "told from the rest. The recipe's stage 3 writes it."
+        )
+    # Imported here because only an MMI checkpoint needs k2 to predict.
+    from BenNevis.core.losses import untrained_tokens
+
+    lang = Lang(lang_dir, load_topo=True)
+    blocked = untrained_tokens(lang.topo, phone_lm, lang.num_nn_output)
+    logging.info(f"Blocking {len(blocked)} of {lang.num_nn_output} untrained tokens")
+    return blocked
 
 
 def main(args):
@@ -106,6 +143,7 @@ def main(args):
         predict_dl,
         output_dir=args.output_dir,
         checkpoint=args.ckpt_path,
+        blocked_tokens=blocked_tokens(conf, args.lang_dir),
     )
 
     if world_size > 1:
