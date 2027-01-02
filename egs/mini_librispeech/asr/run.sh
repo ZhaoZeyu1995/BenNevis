@@ -511,14 +511,13 @@ if want_stage 3; then
             --lexicon data/local/dict_nosp/lexicon.txt --sil-prob 0.5 --position-dependent-phones true \
             --compile-fsts ${compile_fsts} ${context_opts} \
             --topo ${topo} ${lang} data/lang_${topo} || exit 1;
-        if [ "${mmi}" = "true" ]; then
-            # The two settings are the lexicon's, as above.
-            python3 -m BenNevis.lm phone-lm \
-                --sil-prob 0.5 --position-dependent-phones true \
-                data/${train_set}/text data/local/dict_nosp/lexicon.txt \
-                data/lang_${topo}/k2/phones.txt \
-                > data/lang_${topo}/k2/phone_lm.txt || exit 1;
-        fi
+        # Without `mmi` as well, because predicting with an MMI checkpoint
+        # reads it. The two settings are the lexicon's, as above.
+        python3 -m BenNevis.lm phone-lm \
+            --sil-prob 0.5 --position-dependent-phones true \
+            data/${train_set}/text data/local/dict_nosp/lexicon.txt \
+            data/lang_${topo}/k2/phones.txt \
+            > data/lang_${topo}/k2/phone_lm.txt || exit 1;
     done
 fi
 
