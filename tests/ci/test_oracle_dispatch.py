@@ -94,6 +94,7 @@ def run_options(**environment) -> list:
         "DETERMINISE_LG": "",
         "MAX_ACTIVE": "",
         "CONTEXT_DEPENDENT": "",
+        "CONTEXT_POSITION": "",
         "RESCORE_LM": "",
         "RESCORE_NN_URL": "",
         "RESCORE_NN_PATH": "",

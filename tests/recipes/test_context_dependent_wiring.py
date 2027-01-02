@@ -88,3 +88,13 @@ def test_kaldis_graph_is_refused(tmp_path):
     done, calls = run(tmp_path, "--context_dependent", "true", *options)
     assert done.returncode != 0
     assert calls == []
+
+
+def test_the_word_position_reaches_the_tying(tmp_path):
+    for position in ("true", "false"):
+        where = tmp_path / position
+        where.mkdir()
+        options = ("--context_dependent", "true", "--context_position", position)
+        done, calls = run(where, *options)
+        assert done.returncode == 0, done.stderr
+        assert f"--context-position {position} " in calls[0]

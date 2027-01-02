@@ -62,6 +62,7 @@ def decoder_flags(determinise_lg, max_active):
         ("DETERMINISE_LG", "true"),
         ("MAX_ACTIVE", "15000"),
         ("CONTEXT_DEPENDENT", "true"),
+        ("CONTEXT_POSITION", "true"),
     ],
 )
 def test_the_dispatch_hands_the_recipe_an_option_it_declares(name, value):

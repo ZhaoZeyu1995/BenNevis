@@ -279,6 +279,10 @@ mmi=false
 # trained with this needs it again to decode. Kaldi's own decoder is skipped:
 # its graph has one token set for each phone.
 context_dependent=false
+# Whether those tokens also differ by the phone's position in the word, which
+# a network trained with it needs again to decode. Nothing without
+# `context_dependent`.
+context_position=false
 ngpu=1
 topos="ctc"
 
@@ -500,6 +504,7 @@ if want_stage 3; then
         # The unperturbed text, so that the tying is the same with or
         # without `speed_perturb`.
         context_opts="--context-text data/${train_set}/text"
+        context_opts="${context_opts} --context-position ${context_position}"
     fi
     for topo in ${topos}; do
         run/prepare_topo.sh \
