@@ -678,7 +678,7 @@ class TestEachDecodeIsAlignedByTheStageThatMadeIt:
         off rather than failing on a directory nobody built.
         """
         body = self.stages()[9]
-        assert 'if [ "${kaldi_decode}" != "true" ]' in body, (
+        assert 'if [ "${kaldi_search}" != "true" ]' in body, (
             "stage 9 aligns Kaldi's decode but does not check that the " "lane ran"
         )
         assert (
@@ -744,14 +744,16 @@ class TestKaldisLaneIsOptional:
     def test_both_kaldi_stages_are_gated(self):
         """
         Stage 4 and stage 7, by the one flag. A stage left ungated would
-        reach for OpenFST in a run that asked for none.
+        reach for OpenFST in a run that asked for none. `kaldi_search` is
+        that flag, except that context-dependent tokens turn it off.
         """
         text = self.RECIPE.read_text(encoding="utf-8")
         bodies = TestOnlyKaldisOwnLaneReadsStageFour.stage_bodies(text)
-        for stage in (4, 7):
+        assert "\nkaldi_search=${kaldi_decode}\n" in text
+        for stage, flag in ((4, "kaldi_decode"), (7, "kaldi_search")):
             assert (
-                'if [ "${kaldi_decode}" != "true" ]' in bodies[stage]
-            ), f"stage {stage} is not gated on kaldi_decode"
+                f'if [ "${{{flag}}}" != "true" ]' in bodies[stage]
+            ), f"stage {stage} is not gated on {flag}"
 
     def test_stage_eleven_requires_the_lane(self):
         """

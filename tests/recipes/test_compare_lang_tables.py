@@ -112,6 +112,19 @@ class TestItCanFail:
         assert len(problems) == 1, problems
         assert table in problems[0]
 
+    def test_context_dependent_tokens_excuse_their_own_table_alone(
+        self, tool, tmp_path
+    ):
+        """Kaldi's stage builds no such tokens, and every other table's copy."""
+        changed = {"k2/tokens.txt": "<blk> 0\nSIL/AH0 1\n", "k2/context.json": "{}"}
+        theirs = lang(tmp_path, "theirs", **DEFAULTS)
+        ours = lang(tmp_path, "ours", **dict(DEFAULTS, **changed))
+        assert tool.compare(ours, theirs) == []
+        changed["phones.txt"] = "<eps> 0\nAH0_E 1\n"
+        ours = lang(tmp_path, "ours", **dict(DEFAULTS, **changed))
+        (problem,) = tool.compare(ours, theirs)
+        assert problem.startswith("phones.txt")
+
     def test_a_single_renumbered_symbol_is_caught(self, tool, tmp_path):
         """
         The difference that would actually bite: a token table whose ids

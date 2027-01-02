@@ -109,6 +109,21 @@ def parse(argv: Optional[List[str]] = None) -> argparse.Namespace:
         help="whether to compile T.fst and k2/T.fst, which only Kaldi's "
         "prepare_graph.sh and Lang's legacy fallback read",
     )
+    parser.add_argument(
+        "--context-text",
+        type=Path,
+        default=None,
+        help="a training text. Given, the tokens are biphones, tied by how "
+        "often each occurs in it, and k2/context.json records the tying. "
+        "Needs --lexicon. Kaldi's T.fst keeps a token set per phone, so its "
+        "decoder cannot read a network trained this way",
+    )
+    parser.add_argument(
+        "--context-min-count",
+        type=float,
+        default=50.0,
+        help="how often a biphone must occur to have tokens of its own",
+    )
     return parser.parse_args(argv)
 
 
@@ -193,6 +208,57 @@ def write_lexicon_text(args: argparse.Namespace, des: Path) -> None:
     )
 
 
+def write_context(args: argparse.Namespace, des: Path) -> None:
+    """`k2/context.json`, and the `k2/tokens.txt` that goes with it."""
+    from BenNevis.lm.__main__ import optional_silence
+    from BenNevis.lm.lexicon import read_lexicon
+    from BenNevis.lm.phone import expected_counts, pronunciations
+    from BenNevis.topos import build as topo_build
+    from BenNevis.topos import context as topo_context
+    from BenNevis.topos import spec as topo_spec
+
+    topology = topo_spec.load(args.topo)
+    position_dependent = args.position_dependent_phones == "true"
+    sil_phone = optional_silence(args.lexicon, None)
+    lines = args.context_text.read_text(encoding="utf-8").splitlines()
+    counts = expected_counts(
+        [line.split()[1:] for line in lines if line.strip()],
+        pronunciations(read_lexicon(args.lexicon), position_dependent),
+        2,
+        args.sil_prob,
+        sil_phone,
+        (des / "oov.txt").read_text(encoding="utf-8").strip(),
+    )
+    ids = topo_build.read_symbol_table(des / "phones.txt")
+    silence = {
+        int(line) for line in (des / "phones" / "silence.int").read_text().split()
+    }
+    context = topo_context.tie(
+        counts,
+        [
+            phone
+            for phone in topo_build.read_phone_table(des / "k2" / "phones.txt")
+            if phone not in topology.skip_phones
+        ],
+        [phone for phone, index in ids.items() if index in silence],
+        args.context_min_count,
+        position_dependent,
+        sil_phone,
+    )
+    context.write(des / "k2" / topo_context.CONTEXT_FILE)
+    tokens = topo_context.context_tokens(topology, context)
+    (des / "k2" / "tokens.txt").write_text(
+        topo_build.write_symbol_table(tokens), encoding="utf-8"
+    )
+    units = context.names()
+    logging.info(
+        "%d biphone units and %d for a phone alone, %d tokens",
+        sum("/" in unit for unit in units),
+        sum("/" not in unit for unit in units),
+        len(tokens),
+    )
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(message)s")
     _ensure_importable()
@@ -213,6 +279,9 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 1
     if args.lexicon is not None and not args.lexicon.is_file():
         logging.error("--lexicon %s does not exist", args.lexicon)
+        return 1
+    if args.context_text is not None and args.lexicon is None:
+        logging.error("--context-text needs --lexicon, to read it as phones")
         return 1
 
     compile_fsts = args.compile_fsts
@@ -260,6 +329,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             des / "k2" / "L.fst.txt",
         )
 
+    if args.context_text is not None:
+        write_context(args, des)
+
     if compile_fsts == "true":
         loaded = topo_spec.load(args.topo)
         phones = topo_build.read_phone_table(des / "phones.txt")
@@ -270,15 +342,18 @@ def main(argv: Optional[List[str]] = None) -> int:
             osymbols=des / "phones.txt",
             keep_symbols=False,
         )
-        k2_phones = topo_build.read_phone_table(des / "k2" / "phones.txt")
-        compile_fst(
-            topo_build.build_openfst_text(loaded, "k2", k2_phones),
-            des / "k2" / "T.fst",
-            isymbols=des / "k2" / "tokens.txt",
-            osymbols=des / "k2" / "phones.txt",
-            keep_symbols=True,
-        )
-        logging.info("wrote %s and %s", des / "T.fst", des / "k2" / "T.fst")
+        logging.info("wrote %s", des / "T.fst")
+        # Its input symbols are `k2/tokens.txt`, which a context replaces.
+        if args.context_text is None:
+            k2_phones = topo_build.read_phone_table(des / "k2" / "phones.txt")
+            compile_fst(
+                topo_build.build_openfst_text(loaded, "k2", k2_phones),
+                des / "k2" / "T.fst",
+                isymbols=des / "k2" / "tokens.txt",
+                osymbols=des / "k2" / "phones.txt",
+                keep_symbols=True,
+            )
+            logging.info("wrote %s", des / "k2" / "T.fst")
     return 0
 
 
