@@ -45,7 +45,7 @@ from BenNevis.utils.platform import (
     resolve_device,
     resolve_dist_backend,
 )
-from BenNevis.utils.random import setup_seed
+from BenNevis.utils.random import DEFAULT_SEED, sampler_seed, setup_seed
 
 
 def get_opt(
@@ -144,6 +144,7 @@ def get_lr_schedulers(
 
 def get_dl(
     data_conf: dict,
+    seed: int = DEFAULT_SEED,
 ) -> Tuple[torch.utils.data.DataLoader, torch.utils.data.DataLoader]:
     """
     Get the training and validation dataloaders.
@@ -152,6 +153,8 @@ def get_dl(
     ---------
     data_conf : dict
         The configuration for the dataset.
+    seed : int
+        The training seed, from which the training sampler's is derived.
 
     Returns
     -------
@@ -194,6 +197,7 @@ def get_dl(
                 train_ds,
                 shuffle=True,
                 max_sum_dur=data_conf["max_sum_dur"],
+                seed=sampler_seed(seed),
             ),
             collate_fn=collate_fn,
             num_workers=data_conf["num_workers"],
@@ -208,7 +212,9 @@ def get_dl(
             shuffle=False,
             batch_size=data_conf["train_batch_size"],
             sampler=DistributedSampler(
-                train_ds, shuffle=getattr(data_conf, "shuffle", True)
+                train_ds,
+                shuffle=getattr(data_conf, "shuffle", True),
+                seed=sampler_seed(seed),
             ),
             collate_fn=collate_fn,
             num_workers=data_conf["num_workers"],
@@ -231,7 +237,9 @@ def get_dl(
     config_name="config",
 )
 def main(cfg):
-    setup_seed(1368)
+    # A configuration written before `seed` existed trains as it always did.
+    seed = cfg.get("seed", DEFAULT_SEED)
+    setup_seed(seed)
     # LOCAL_RANK is the device index within the node; RANK is the global
     # index and only coincides with it on a single node. Selecting a device by
     # global rank picks a nonexistent one on multi-node runs.
@@ -250,6 +258,7 @@ def main(cfg):
     if local_rank == 0:
         logging.info(f"Platform: {describe_platform()}")
         logging.info(f"Training on device {device}")
+        logging.info(f"Training seed {seed}")
 
     lang = Lang(cfg.data["lang"], load_topo=True, load_lexicon=True)
 
@@ -305,7 +314,7 @@ def main(cfg):
         optimisers.append(opt)
         lr_schedulers.extend(lrs)
 
-    train_dl, valid_dl = get_dl(cfg.data)
+    train_dl, valid_dl = get_dl(cfg.data, seed)
 
     trainer = Trainer(
         model=model,
